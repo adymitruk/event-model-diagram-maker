@@ -586,8 +586,13 @@ impl EmdBoardView {
 
         // UBA rows for visible slices only
         for (u_idx, usr) in self.state.usrs.iter().enumerate() {
-            let row_y = self.layout.uba_y[u_idx] - oy;
-            let row_h = self.layout.uba_h[u_idx];
+            let Some(&uba_y) = self.layout.uba_y.get(u_idx) else {
+                continue;
+            };
+            let Some(&row_h) = self.layout.uba_h.get(u_idx) else {
+                continue;
+            };
+            let row_y = uba_y - oy;
             if row_y + row_h < -40.0 || row_y > self.viewport_h + 40.0 {
                 continue;
             }
@@ -764,8 +769,13 @@ impl EmdBoardView {
         // LBA rows for visible slices only
         let tile = self.config.tile;
         for (svc_idx, svc) in self.state.svcs.iter().enumerate() {
-            let row_y = self.layout.lba_y[svc_idx] - oy;
-            let row_h = self.layout.lba_h[svc_idx];
+            let Some(&lba_y) = self.layout.lba_y.get(svc_idx) else {
+                continue;
+            };
+            let Some(&row_h) = self.layout.lba_h.get(svc_idx) else {
+                continue;
+            };
+            let row_y = lba_y - oy;
             if row_y + row_h < -40.0 || row_y > self.viewport_h + 40.0 {
                 continue;
             }
@@ -885,6 +895,9 @@ impl EmdBoardView {
         let vis_end = *vis.end();
         if !vis.is_empty() {
             for w in &self.state.wfls {
+                if w.end < w.start || w.start == 0 || w.end > self.layout.slices {
+                    continue;
+                }
                 if w.end < vis_start || w.start > vis_end {
                     continue;
                 }
@@ -952,13 +965,17 @@ impl EmdBoardView {
         };
 
         for (i, u) in self.state.usrs.iter().enumerate() {
-            let y = self.layout.uba_y[i];
+            let Some(&y) = self.layout.uba_y.get(i) else {
+                continue;
+            };
             if y - oy > self.layout.config.wfl_h - 16.0 && y - oy < self.viewport_h {
                 out.push(chip(y, &u.name));
             }
         }
         for (i, s) in self.state.svcs.iter().enumerate() {
-            let y = self.layout.lba_y[i];
+            let Some(&y) = self.layout.lba_y.get(i) else {
+                continue;
+            };
             if y - oy > self.layout.config.wfl_h - 16.0 && y - oy < self.viewport_h {
                 out.push(chip(y, &s.name));
             }

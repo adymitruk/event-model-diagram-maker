@@ -241,6 +241,27 @@ fn layout_router_and_500_slice_performance_budget() {
     let scrub_ns_per_op = t4.elapsed().as_nanos() / 10_000;
     assert!(step_sum > 0);
 
+    // Regression: 0-slice board with added User & Service lanes must populate uba_y / lba_y safely
+    let blank_with_lanes = BoardState::project_events(&[
+        BoardEvent::UserAdded {
+            name: "Alex (User)".to_string(),
+            lane: None,
+        },
+        BoardEvent::ServiceAdded {
+            name: "Service 1".to_string(),
+            lane: None,
+        },
+        BoardEvent::WorkflowAdded {
+            goal: "Empty WFL".to_string(),
+        },
+    ]);
+    let blank_replay = RmoReplayIndex::build(&blank_with_lanes);
+    let blank_layout = BoardLayout::compute(&blank_with_lanes, &blank_replay, &LayoutConfig::default());
+    assert_eq!(blank_layout.slices, 0);
+    assert_eq!(blank_layout.uba_y.len(), 1);
+    assert_eq!(blank_layout.lba_y.len(), 1);
+    assert!(blank_layout.visible_slices(0.0, 1280.0).is_empty());
+
     println!(
         "[500-slice bench] events={} cards={} joins={} | project={}us replay_idx={}us layout+route={}us | cull={}ns/op | rmo_scrub={}ns/op",
         evs.len(),

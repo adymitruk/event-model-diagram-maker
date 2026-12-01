@@ -225,26 +225,64 @@ impl BoardLayout {
         let corridors = CorridorPlan::compute(state);
 
         if slices == 0 {
+            let uba_row_h = (88.0 * s_scale).max(48.0);
+            let lba_row_h = (100.0 * s_scale).max(64.0);
+            let mut cur_y = config.wfl_h;
+            let mut uba_y = Vec::with_capacity(state.usrs.len());
+            let mut uba_h = Vec::with_capacity(state.usrs.len());
+            for _ in &state.usrs {
+                uba_y.push(cur_y);
+                uba_h.push(uba_row_h);
+                cur_y += uba_row_h;
+            }
+            let upper_conn_y = cur_y;
+            let upper_band_h = tile * 3.0;
+            cur_y += upper_band_h;
+            let mba_y = cur_y;
+            let mba_h = (120.0 * s_scale).max(80.0);
+            cur_y += mba_h;
+            let lower_conn_y = cur_y;
+            let lower_band_h = tile * 3.0;
+            cur_y += lower_band_h;
+            let mut lba_y = Vec::with_capacity(state.svcs.len());
+            let mut lba_h = Vec::with_capacity(state.svcs.len());
+            for _ in &state.svcs {
+                lba_y.push(cur_y);
+                lba_h.push(lba_row_h);
+                cur_y += lba_row_h;
+            }
+            let gwt_y = cur_y;
+            let gwt_h = 40.0 * s_scale;
+            let board_h = (cur_y + gwt_h + 80.0).max(400.0);
+
             return Self {
                 config: config.clone(),
                 slices: 0,
                 col_w: Vec::new(),
                 col_x: vec![config.lane_gutter],
                 wfl_y: 0.0,
-                uba_y: Vec::new(),
-                uba_h: Vec::new(),
-                upper_conn_y: config.wfl_h,
-                upper_band: ConnectorBand::default(),
-                mba_y: config.wfl_h,
-                mba_h: 0.0,
-                lower_conn_y: config.wfl_h,
-                lower_band: ConnectorBand::default(),
-                lba_y: Vec::new(),
-                lba_h: Vec::new(),
-                gwt_y: config.wfl_h,
-                gwt_h: 0.0,
+                uba_y,
+                uba_h,
+                upper_conn_y,
+                upper_band: ConnectorBand {
+                    band_height: upper_band_h,
+                    y_top: upper_conn_y,
+                    ..ConnectorBand::default()
+                },
+                mba_y,
+                mba_h,
+                lower_conn_y,
+                lower_band: ConnectorBand {
+                    band_height: lower_band_h,
+                    y_top: lower_conn_y,
+                    ..ConnectorBand::default()
+                },
+                lba_y,
+                lba_h,
+                gwt_y,
+                gwt_h,
                 board_w: config.lane_gutter + 400.0,
-                board_h: 400.0,
+                board_h,
                 card_rects: Vec::new(),
                 cell_cards: HashMap::new(),
                 rmo_tapes: HashMap::new(),
