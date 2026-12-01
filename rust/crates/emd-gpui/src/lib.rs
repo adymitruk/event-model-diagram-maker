@@ -1,0 +1,20 @@
+pub mod board_view;
+pub mod connectors_view;
+pub mod rmo_scrubber;
+pub mod theme;
+pub mod wireframe;
+
+pub use board_view::{BoardLaunchOptions, EmdBoardView};
+
+use gpui_kit::App;
+use std::borrow::Cow;
+
+pub const PATRICK_HAND_TTF: &[u8] =
+    include_bytes!("../../../../diagram/fonts/PatrickHand-Regular.ttf");
+
+/// Registers bundled diagram fonts (Patrick Hand for Balsamiq wireframes).
+pub fn register_fonts(cx: &App) {
+    let _ = cx
+        .text_system()
+        .add_fonts(vec![Cow::Borrowed(PATRICK_HAND_TTF)]);
+}

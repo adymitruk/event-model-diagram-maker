@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>EMD GPUI Editor (WASM)</title>
+  <style>
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #ffffff;
+    }
+  </style>
+</head>
+<body>
+  <script type="module">
+    import init, { mount_emd_editor } from "./pkg/emd_web.js";
+    async function boot() {
+      await init();
+      mount_emd_editor("[]", "browser wasm");
+    }
+    boot();
+  </script>
+</body>
+</html>

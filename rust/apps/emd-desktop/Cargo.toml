@@ -1,0 +1,12 @@
+[package]
+name = "emd-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+emd-core.workspace = true
+emd-layout.workspace = true
+emd-gpui.workspace = true
+serde_json.workspace = true
+gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }

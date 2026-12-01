@@ -10,3 +10,8 @@ compare-slices.html
 instruction-rebuild/
 lucid-chart/
 diagram/diagram.emd.html
+
+# Rust workspace artifacts
+rust/target/
+rust/**/pkg/
+rust/**/dist/

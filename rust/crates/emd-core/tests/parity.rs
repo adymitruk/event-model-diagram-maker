@@ -1,0 +1,227 @@
+use emd_core::{
+    BoardEvent, BoardState, EventLog, FlatFileEventStore, RmoReplayIndex, parse_events_json,
+    render_standalone_html, render_state_to_board_html, state_to_emd_markdown,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn compile_unconference_events_via_node() -> Vec<BoardEvent> {
+    let root = repo_root();
+    let out = Command::new("node")
+        .current_dir(&root)
+        .args([
+            "-e",
+            "const fs=require('fs'),c=require('./diagram/compile.js');process.stdout.write(JSON.stringify(c.emdToEvents(fs.readFileSync('projects/unconference-organizer/EMD.md','utf8'))));",
+        ])
+        .output()
+        .expect("run node to emit unconference events");
+    assert!(
+        out.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json = String::from_utf8(out.stdout).expect("utf8 json");
+    parse_events_json(&json).expect("parse events json in Rust")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CellCorridor {
+    has_art: bool,
+    has_map: bool,
+    gaps: Vec<&'static str>,
+    order: Vec<&'static str>,
+}
+
+fn extract_cell_corridors(html: &str) -> HashMap<String, CellCorridor> {
+    let mut map = HashMap::new();
+    let mut pos = 0usize;
+    while let Some(rel) = html[pos..].find(r#"<div class="cell "#) {
+        let start = pos + rel;
+        let tag_end = html[start..].find('>').map(|i| start + i + 1).unwrap_or(html.len());
+        let tag = &html[start..tag_end];
+        let band = if tag.contains("class=\"cell uba") {
+            "uba"
+        } else if tag.contains("class=\"cell mba") {
+            "mba"
+        } else if tag.contains("class=\"cell lba") {
+            "lba"
+        } else {
+            pos = tag_end;
+            continue;
+        };
+
+        let next_cell = html[tag_end..]
+            .find(r#"<div class="cell "#)
+            .map(|i| tag_end + i)
+            .unwrap_or_else(|| {
+                html[tag_end..]
+                    .find("</div>\n</div>")
+                    .map(|i| tag_end + i)
+                    .unwrap_or(html.len())
+            });
+        let chunk = &html[start..next_cell];
+
+        let slc = attr_val(tag, "data-slc").unwrap_or("0");
+        let lane = attr_val(tag, "data-lane").unwrap_or("-");
+
+        let has_art = chunk.contains("<article ");
+        let has_map = chunk.contains(r#"<p class="map""#);
+
+        let mut gaps = Vec::new();
+        let mut gpos = 0usize;
+        while let Some(gi) = chunk[gpos..].find(r#"<div class="gap">"#) {
+            let gstart = gpos + gi + r#"<div class="gap">"#.len();
+            let gend = find_next_sibling_boundary(&chunk[gstart..]).unwrap_or(chunk.len() - gstart) + gstart;
+            let gbody = chunk[gstart..gend].trim();
+            if gbody.is_empty() || gbody == "</div>" {
+                gaps.push("EMPTY_GAP");
+            } else {
+                let up = gbody.contains("arrow-up");
+                let down = gbody.contains("arrow-down");
+                let shaft = gbody.contains("shaft");
+                let tok = match (up, down, shaft) {
+                    (true, false, true) => "UP+SHAFT",
+                    (false, true, true) => "DOWN+SHAFT",
+                    (false, false, true) => "SHAFT",
+                    _ => "EMPTY_GAP",
+                };
+                gaps.push(tok);
+            }
+            gpos = gend;
+        }
+
+        let mut order = Vec::new();
+        let mut idx = 0usize;
+        while idx < chunk.len() {
+            let rest = &chunk[idx..];
+            if rest.starts_with("<article ") {
+                order.push("article");
+                idx += 9;
+            } else if rest.starts_with(r#"<p class="map""#) {
+                order.push("p class=\"map\"");
+                idx += 14;
+            } else if rest.starts_with(r#"<div class="gap""#) {
+                order.push("div class=\"gap\"");
+                idx += 16;
+            } else {
+                idx += rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+            }
+        }
+
+        map.insert(
+            format!("SLC{slc}:{band}:{lane}"),
+            CellCorridor {
+                has_art,
+                has_map,
+                gaps,
+                order,
+            },
+        );
+        pos = next_cell;
+    }
+    map
+}
+
+fn find_next_sibling_boundary(s: &str) -> Option<usize> {
+    let mut min_pos: Option<usize> = None;
+    for pat in ["<article ", r#"<p class="map""#, r#"<div class="gap">"#] {
+        if let Some(p) = s.find(pat) {
+            min_pos = Some(min_pos.map_or(p, |m| m.min(p)));
+        }
+    }
+    min_pos
+}
+
+fn attr_val<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("{key}=\"");
+    let start = tag.find(&pat)? + pat.len();
+    let end = tag[start..].find('"')? + start;
+    Some(&tag[start..end])
+}
+
+#[test]
+fn flat_file_store_round_trip_and_unconference_corridor_parity() {
+    let events = compile_unconference_events_via_node();
+    assert!(events.len() > 200, "expected full unconference event stream");
+
+    // Flat-file event store round-trip
+    let tmp = std::env::temp_dir().join(format!("emd-flat-store-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let mut store = FlatFileEventStore::open(&tmp).expect("open store");
+    store.append_batch(&events).expect("append batch");
+
+    assert_eq!(store.len_on_disk().unwrap(), events.len());
+    let loaded = store.read_all().expect("read_all flat files");
+    assert_eq!(loaded.len(), events.len());
+    assert_eq!(loaded[0].seq, 1);
+    assert_eq!(loaded.last().unwrap().seq as usize, events.len());
+
+    let mid = (events.len() / 2) as u64;
+    let delta = store.read_from(mid).expect("read_from");
+    assert_eq!(delta.len(), events.len() - mid as usize);
+
+    // EventLog checkpoint equivalence
+    let raw_events: Vec<BoardEvent> = loaded.into_iter().map(|s| s.event).collect();
+    let log = EventLog::from_events(raw_events.clone());
+    for cursor in [0usize, 15, 64, 65, 128, 200, raw_events.len()] {
+        let s_cp = log.state_at(cursor);
+        let s_full = BoardState::project_events(&raw_events[..cursor]);
+        assert_eq!(s_cp.slices, s_full.slices);
+        assert_eq!(s_cp.cards.len(), s_full.cards.len());
+        assert_eq!(s_cp.joins.len(), s_full.joins.len());
+    }
+
+    // 318/318 corridor parity against reference unconference HTML
+    let state = log.current_state();
+    assert_eq!(state.slices, 53);
+    assert_eq!(state.joins.len(), 82);
+    let rust_html = render_state_to_board_html(state);
+    let ref_html = std::fs::read_to_string(
+        repo_root().join("projects/unconference-organizer/unconference-organizer.emd.html"),
+    )
+    .expect("read reference HTML");
+
+    let ref_corridors = extract_cell_corridors(&ref_html);
+    let rust_corridors = extract_cell_corridors(&rust_html);
+    assert_eq!(ref_corridors.len(), 318);
+    for (k, expected) in &ref_corridors {
+        assert_eq!(
+            rust_corridors.get(k),
+            Some(expected),
+            "Corridor parity mismatch at {k}"
+        );
+    }
+
+    // RMO Replay Index finds all 8 MBA RMOs
+    let replay_idx = RmoReplayIndex::build(state);
+    assert_eq!(replay_idx.by_rmo_card_idx.len(), 8);
+    for fam in replay_idx.by_rmo_card_idx.values() {
+        assert!(fam.steps.len() >= 2, "expected replay steps for {}", fam.title);
+        let last_step = fam.steps.last().unwrap();
+        assert!(!last_step.active_cards.is_empty());
+    }
+
+    // Standalone .emd.html + AST markdown serialization round-trip
+    let standalone = render_standalone_html(state, Some(&raw_events), "../../diagram/");
+    assert!(standalone.contains(r#"id="emd-events""#));
+    let extracted = emd_core::extract_embedded_events_from_html(&standalone).unwrap();
+    assert_eq!(extracted.len(), raw_events.len());
+
+    let md = state_to_emd_markdown(state);
+    assert!(md.starts_with("# EMD: Unconference organizer"));
+    assert!(md.contains("## Joins"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

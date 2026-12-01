@@ -1,0 +1,17 @@
+[package]
+name = "emd-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+emd-core.workspace = true
+emd-layout.workspace = true
+emd-gpui.workspace = true
+gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"

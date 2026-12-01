@@ -1,0 +1,1036 @@
+use crate::events::{BoardEvent, Collection, GwtCard, Prop, WireNode};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Sym(pub u32);
+
+#[derive(Debug, Default, Clone)]
+pub struct Interner {
+    strings: Vec<String>,
+    by_str: HashMap<String, Sym>,
+}
+
+impl Interner {
+    pub fn intern(&mut self, s: &str) -> Sym {
+        if let Some(&sym) = self.by_str.get(s) {
+            return sym;
+        }
+        let sym = Sym(self.strings.len() as u32);
+        let owned = s.to_owned();
+        self.strings.push(owned.clone());
+        self.by_str.insert(owned, sym);
+        sym
+    }
+
+    pub fn lookup(&self, s: &str) -> Option<Sym> {
+        self.by_str.get(s).copied()
+    }
+
+    pub fn resolve(&self, sym: Sym) -> &str {
+        self.strings.get(sym.0 as usize).map(String::as_str).unwrap_or("")
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BitSet {
+    words: Vec<u64>,
+}
+
+impl BitSet {
+    pub fn with_capacity(bits: usize) -> Self {
+        Self {
+            words: vec![0; bits.div_ceil(64)],
+        }
+    }
+
+    pub fn set(&mut self, idx: usize) {
+        let word = idx / 64;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] |= 1u64 << (idx % 64);
+    }
+
+    #[inline]
+    pub fn contains(&self, idx: usize) -> bool {
+        let word = idx / 64;
+        word < self.words.len() && (self.words[word] & (1u64 << (idx % 64))) != 0
+    }
+
+    pub fn clear(&mut self) {
+        self.words.fill(0);
+    }
+
+    pub fn union_with(&mut self, other: &BitSet) {
+        if other.words.len() > self.words.len() {
+            self.words.resize(other.words.len(), 0);
+        }
+        for (dst, src) in self.words.iter_mut().zip(&other.words) {
+            *dst |= *src;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.iter().all(|&w| w == 0)
+    }
+
+    pub fn count_ones(&self) -> usize {
+        self.words.iter().map(|w| w.count_ones() as usize).sum()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lane {
+    pub name: String,
+    pub lane: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workflow {
+    pub n: usize,
+    pub goal: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub id: String,
+    pub slc: usize,
+    pub band: String,
+    pub lane: String,
+    pub kind: String,
+    pub title: String,
+    pub props: Vec<Prop>,
+    pub collections: Vec<Collection>,
+    pub wire: Option<WireNode>,
+    pub emd_gwt_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapNote {
+    pub slc: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct JoinPair {
+    pub from_id: String,
+    pub to_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GwtTimeline {
+    pub slc: usize,
+    pub id: String,
+    pub is_emd: bool,
+    pub rmo_id: String,
+    pub cards: Vec<GwtCard>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BoardState {
+    pub title: String,
+    pub usrs: Vec<Lane>,
+    pub svcs: Vec<Lane>,
+    pub wfls: Vec<Workflow>,
+    pub slices: usize,
+    pub slice_types: HashMap<usize, String>,
+    pub cards: Vec<Card>,
+    pub card_by_id: HashMap<String, usize>,
+    pub maps: Vec<MapNote>,
+    pub joins: Vec<JoinPair>,
+    pub gwts: Vec<GwtTimeline>,
+    pub snapshot_html: Option<String>,
+}
+
+pub fn kebab(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_dash = false;
+    for ch in s.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "item".to_string()
+    } else {
+        out
+    }
+}
+
+pub fn lane_key_of(label: &str) -> String {
+    let base = match label.find('(') {
+        Some(i) => label[..i].trim(),
+        None => label.trim(),
+    };
+    kebab(if base.is_empty() { label } else { base })
+}
+
+impl Default for BoardState {
+    fn default() -> Self {
+        Self {
+            title: "EMD".to_string(),
+            usrs: Vec::new(),
+            svcs: Vec::new(),
+            wfls: Vec::new(),
+            slices: 0,
+            slice_types: HashMap::new(),
+            cards: Vec::new(),
+            card_by_id: HashMap::new(),
+            maps: Vec::new(),
+            joins: Vec::new(),
+            gwts: Vec::new(),
+            snapshot_html: None,
+        }
+    }
+}
+
+impl BoardState {
+    pub fn card(&self, id: &str) -> Option<&Card> {
+        self.card_by_id.get(id).and_then(|&i| self.cards.get(i))
+    }
+
+    pub fn card_mut(&mut self, id: &str) -> Option<&mut Card> {
+        self.card_by_id
+            .get(id)
+            .copied()
+            .and_then(|i| self.cards.get_mut(i))
+    }
+
+    fn unique_card_id(&self, prefix: &str, title: &str) -> String {
+        let base = format!("{prefix}-{}", kebab(title));
+        if !self.card_by_id.contains_key(&base) {
+            return base;
+        }
+        let mut n = 2usize;
+        loop {
+            let cand = format!("{base}-{n}");
+            if !self.card_by_id.contains_key(&cand) {
+                return cand;
+            }
+            n += 1;
+        }
+    }
+
+    fn unique_lane_key(list: &[Lane], base: &str) -> String {
+        let used: HashSet<&str> = list.iter().map(|l| l.lane.as_str()).collect();
+        if !used.contains(base) {
+            return base.to_string();
+        }
+        let mut n = 2usize;
+        loop {
+            let cand = format!("{base}-{n}");
+            if !used.contains(cand.as_str()) {
+                return cand;
+            }
+            n += 1;
+        }
+    }
+
+    fn insert_card(&mut self, card: Card) {
+        if let Some(&existing_idx) = self.card_by_id.get(&card.id) {
+            self.cards[existing_idx] = card;
+        } else {
+            let idx = self.cards.len();
+            self.card_by_id.insert(card.id.clone(), idx);
+            self.cards.push(card);
+        }
+    }
+
+    fn remove_card(&mut self, id: &str) {
+        let Some(idx) = self.card_by_id.remove(id) else {
+            return;
+        };
+        self.cards.remove(idx);
+        for (i, c) in self.cards.iter().enumerate() {
+            if i >= idx {
+                self.card_by_id.insert(c.id.clone(), i);
+            }
+        }
+        self.joins
+            .retain(|j| j.from_id != id && j.to_id != id);
+    }
+
+    pub fn apply_event(&mut self, ev: &BoardEvent) {
+        if let BoardEvent::BoardSnapshotRecorded { html } = ev {
+            self.snapshot_html = if html.is_empty() {
+                None
+            } else {
+                Some(html.clone())
+            };
+            return;
+        }
+        self.snapshot_html = None;
+
+        match ev {
+            BoardEvent::BoardTitleSet { title } => {
+                self.title = if title.is_empty() {
+                    "EMD".to_string()
+                } else {
+                    title.clone()
+                };
+            }
+            BoardEvent::UserAdded { name, lane } => {
+                let name = if name.trim().is_empty() {
+                    "User (Role)".to_string()
+                } else {
+                    name.trim().to_string()
+                };
+                let desired = lane
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| lane_key_of(&name));
+                if !self
+                    .usrs
+                    .iter()
+                    .any(|u| u.lane == desired && u.name == name)
+                {
+                    let final_lane = if self.usrs.iter().any(|u| u.lane == desired) {
+                        Self::unique_lane_key(&self.usrs, &desired)
+                    } else {
+                        desired
+                    };
+                    self.usrs.push(Lane {
+                        name,
+                        lane: final_lane,
+                    });
+                }
+            }
+            BoardEvent::ServiceAdded { name, lane } => {
+                let name = if name.trim().is_empty() {
+                    "Service".to_string()
+                } else {
+                    name.trim().to_string()
+                };
+                let desired = lane
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| lane_key_of(&name));
+                if !self
+                    .svcs
+                    .iter()
+                    .any(|s| s.lane == desired && s.name == name)
+                {
+                    let final_lane = if self.svcs.iter().any(|s| s.lane == desired) {
+                        Self::unique_lane_key(&self.svcs, &desired)
+                    } else {
+                        desired
+                    };
+                    self.svcs.push(Lane {
+                        name,
+                        lane: final_lane,
+                    });
+                }
+            }
+            BoardEvent::LaneRenamed { band, lane, name } => {
+                let list = if band == "svc" {
+                    &mut self.svcs
+                } else {
+                    &mut self.usrs
+                };
+                if let Some(item) = list.iter_mut().find(|l| l.lane == *lane)
+                    && !name.is_empty()
+                {
+                    item.name = name.clone();
+                }
+            }
+            BoardEvent::WorkflowAdded { goal } => {
+                let start = self.slices + 1;
+                self.wfls.push(Workflow {
+                    n: self.wfls.len() + 1,
+                    goal: if goal.is_empty() {
+                        "New workflow".to_string()
+                    } else {
+                        goal.clone()
+                    },
+                    start,
+                    end: start.saturating_sub(1),
+                });
+            }
+            BoardEvent::WorkflowRenamed { wfl_index, goal } => {
+                if let Some(w) = self.wfls.get_mut(*wfl_index)
+                    && !goal.is_empty()
+                {
+                    w.goal = goal.clone();
+                }
+            }
+            BoardEvent::SliceAdded {
+                wfl_index,
+                slice_type,
+                at,
+                auto_placeholder,
+            } => {
+                let count = self.slices;
+                let target_wfl_idx = wfl_index
+                    .filter(|&i| i < self.wfls.len())
+                    .or_else(|| self.wfls.len().checked_sub(1));
+                let at = at.unwrap_or(count + 1).clamp(1, count + 1);
+
+                if at <= count {
+                    let mut next_types = HashMap::with_capacity(self.slice_types.len() + 1);
+                    for (&k, v) in &self.slice_types {
+                        next_types.insert(if k >= at { k + 1 } else { k }, v.clone());
+                    }
+                    self.slice_types = next_types;
+
+                    for c in &mut self.cards {
+                        if c.slc >= at {
+                            c.slc += 1;
+                        }
+                    }
+                    for m in &mut self.maps {
+                        if m.slc >= at {
+                            m.slc += 1;
+                        }
+                    }
+                    for g in &mut self.gwts {
+                        if g.slc >= at {
+                            g.slc += 1;
+                        }
+                    }
+                    for (idx, w) in self.wfls.iter_mut().enumerate() {
+                        if Some(idx) == target_wfl_idx {
+                            continue;
+                        }
+                        if w.start >= at {
+                            w.start += 1;
+                        }
+                        if w.end >= at {
+                            w.end += 1;
+                        }
+                    }
+                }
+
+                self.slices = count + 1;
+                let st = slice_type
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("blank")
+                    .to_string();
+                self.slice_types.insert(at, st.clone());
+
+                if let Some(wi) = target_wfl_idx
+                    && let Some(wfl) = self.wfls.get_mut(wi)
+                {
+                    if wfl.end < wfl.start {
+                        wfl.start = at;
+                        wfl.end = at;
+                    } else {
+                        if at < wfl.start {
+                            wfl.start = at;
+                        }
+                        wfl.end += 1;
+                    }
+                }
+
+                if auto_placeholder.unwrap_or(false) && st != "blank" {
+                    if self.usrs.is_empty() {
+                        self.usrs.push(Lane {
+                            name: "User (Role)".to_string(),
+                            lane: "user".to_string(),
+                        });
+                    }
+                    let usr_lane = self.usrs[0].lane.clone();
+                    if st == "com" || st == "err" || st == "pro" {
+                        if self.svcs.is_empty() {
+                            self.svcs.push(Lane {
+                                name: "Service".to_string(),
+                                lane: "service".to_string(),
+                            });
+                        }
+                        let svc_lane = self.svcs[0].lane.clone();
+                        let uba_kind = if st == "pro" { "pro" } else { "scr" };
+                        let uba_title = if st == "pro" { "Processor" } else { "Screen" };
+                        let uba_id = self.unique_card_id(uba_kind, uba_title);
+                        self.insert_card(Card {
+                            id: uba_id,
+                            slc: at,
+                            band: "uba".to_string(),
+                            lane: usr_lane,
+                            kind: uba_kind.to_string(),
+                            title: uba_title.to_string(),
+                            props: Vec::new(),
+                            collections: Vec::new(),
+                            wire: if uba_kind == "scr" {
+                                Some(WireNode::Col {
+                                    children: vec![WireNode::Heading {
+                                        text: "Heading".to_string(),
+                                    }],
+                                })
+                            } else {
+                                None
+                            },
+                            emd_gwt_id: String::new(),
+                        });
+                        let com_id = self.unique_card_id("com", "Command");
+                        self.insert_card(Card {
+                            id: com_id,
+                            slc: at,
+                            band: "mba".to_string(),
+                            lane: String::new(),
+                            kind: "com".to_string(),
+                            title: "Command".to_string(),
+                            props: vec![Prop {
+                                name: "name".to_string(),
+                                value: "value".to_string(),
+                            }],
+                            collections: Vec::new(),
+                            wire: None,
+                            emd_gwt_id: String::new(),
+                        });
+                        let lba_kind = if st == "err" { "err" } else { "evt" };
+                        let lba_title = if st == "err" { "Error" } else { "Event" };
+                        let lba_id = self.unique_card_id(lba_kind, lba_title);
+                        self.insert_card(Card {
+                            id: lba_id,
+                            slc: at,
+                            band: "lba".to_string(),
+                            lane: svc_lane,
+                            kind: lba_kind.to_string(),
+                            title: lba_title.to_string(),
+                            props: vec![Prop {
+                                name: "name".to_string(),
+                                value: "value".to_string(),
+                            }],
+                            collections: Vec::new(),
+                            wire: None,
+                            emd_gwt_id: String::new(),
+                        });
+                    } else if st == "rmo" {
+                        let scr_id = self.unique_card_id("scr", "Screen");
+                        self.insert_card(Card {
+                            id: scr_id,
+                            slc: at,
+                            band: "uba".to_string(),
+                            lane: usr_lane,
+                            kind: "scr".to_string(),
+                            title: "Screen".to_string(),
+                            props: Vec::new(),
+                            collections: Vec::new(),
+                            wire: Some(WireNode::Col {
+                                children: vec![WireNode::Heading {
+                                    text: "Heading".to_string(),
+                                }],
+                            }),
+                            emd_gwt_id: String::new(),
+                        });
+                        let rmo_id = self.unique_card_id("rmo", "Read model");
+                        self.insert_card(Card {
+                            id: rmo_id,
+                            slc: at,
+                            band: "mba".to_string(),
+                            lane: String::new(),
+                            kind: "rmo".to_string(),
+                            title: "Read model".to_string(),
+                            props: vec![Prop {
+                                name: "name".to_string(),
+                                value: "value".to_string(),
+                            }],
+                            collections: Vec::new(),
+                            wire: None,
+                            emd_gwt_id: String::new(),
+                        });
+                    } else if st == "nav" {
+                        let scr_id = self.unique_card_id("scr", "Screen");
+                        self.insert_card(Card {
+                            id: scr_id,
+                            slc: at,
+                            band: "uba".to_string(),
+                            lane: usr_lane,
+                            kind: "scr".to_string(),
+                            title: "Screen".to_string(),
+                            props: Vec::new(),
+                            collections: Vec::new(),
+                            wire: Some(WireNode::Col {
+                                children: vec![WireNode::Heading {
+                                    text: "Heading".to_string(),
+                                }],
+                            }),
+                            emd_gwt_id: String::new(),
+                        });
+                    }
+                }
+            }
+            BoardEvent::SliceRemoved { slc } => {
+                let slc = *slc;
+                if slc < 1 || slc > self.slices {
+                    return;
+                }
+                let removed_ids: HashSet<String> = self
+                    .cards
+                    .iter()
+                    .filter(|c| c.slc == slc)
+                    .map(|c| c.id.clone())
+                    .collect();
+                for id in &removed_ids {
+                    self.remove_card(id);
+                }
+                for c in &mut self.cards {
+                    if c.slc > slc {
+                        c.slc -= 1;
+                    }
+                }
+
+                let mut next_types = HashMap::with_capacity(self.slice_types.len());
+                for (&n, v) in &self.slice_types {
+                    if n == slc {
+                        continue;
+                    }
+                    next_types.insert(if n > slc { n - 1 } else { n }, v.clone());
+                }
+                self.slice_types = next_types;
+
+                self.maps.retain(|m| m.slc != slc);
+                for m in &mut self.maps {
+                    if m.slc > slc {
+                        m.slc -= 1;
+                    }
+                }
+
+                self.gwts.retain(|g| g.slc != slc);
+                for g in &mut self.gwts {
+                    if g.slc > slc {
+                        g.slc -= 1;
+                    }
+                }
+
+                self.joins.retain(|j| {
+                    !removed_ids.contains(&j.from_id) && !removed_ids.contains(&j.to_id)
+                });
+
+                for w in &mut self.wfls {
+                    if slc < w.start {
+                        w.start -= 1;
+                        w.end -= 1;
+                    } else if slc <= w.end {
+                        w.end = w.end.saturating_sub(1);
+                    }
+                }
+                self.wfls.retain(|w| w.end >= w.start);
+                self.slices = self.slices.saturating_sub(1);
+            }
+            BoardEvent::CardAdded {
+                id,
+                slc,
+                band,
+                lane,
+                kind,
+                title,
+                props,
+                collections,
+                wire,
+                emd_gwt_id,
+            } => {
+                let kind_str = kind.as_deref().filter(|s| !s.is_empty()).unwrap_or("com");
+                let final_id = id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| {
+                        self.unique_card_id(
+                            kind_str,
+                            if title.is_empty() { "Card" } else { title },
+                        )
+                    });
+                let band_str = band
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(if kind_str == "scr" || kind_str == "pro" {
+                        "uba"
+                    } else if kind_str == "evt" || kind_str == "err" {
+                        "lba"
+                    } else {
+                        "mba"
+                    })
+                    .to_string();
+                let slc_num = slc.unwrap_or(1).max(1);
+                if band_str == "mba" && (kind_str == "com" || kind_str == "rmo") {
+                    let cur = self.slice_types.get(&slc_num).map(String::as_str);
+                    if cur.is_none() || cur == Some("blank") {
+                        self.slice_types.insert(slc_num, kind_str.to_string());
+                    }
+                }
+                self.insert_card(Card {
+                    id: final_id,
+                    slc: slc_num,
+                    band: band_str,
+                    lane: lane.clone().unwrap_or_default(),
+                    kind: kind_str.to_string(),
+                    title: title.clone(),
+                    props: props.clone(),
+                    collections: collections.clone(),
+                    wire: wire.clone(),
+                    emd_gwt_id: emd_gwt_id.clone().unwrap_or_default(),
+                });
+            }
+            BoardEvent::CardRemoved { card_id } => {
+                self.remove_card(card_id);
+            }
+            BoardEvent::CardRenamed { card_id, title } => {
+                if let Some(c) = self.card_mut(card_id) {
+                    c.title = title.clone();
+                }
+            }
+            BoardEvent::CardMovedLane { card_id, lane } => {
+                if let Some(c) = self.card_mut(card_id) {
+                    c.lane = lane.clone();
+                }
+            }
+            BoardEvent::CardPropsSet { card_id, props } => {
+                if let Some(c) = self.card_mut(card_id) {
+                    c.props = props.clone();
+                }
+            }
+            BoardEvent::CardCollectionsSet {
+                card_id,
+                collections,
+            } => {
+                if let Some(c) = self.card_mut(card_id) {
+                    c.collections = collections.clone();
+                }
+            }
+            BoardEvent::ScreenWireSet { card_id, wire } => {
+                if let Some(c) = self.card_mut(card_id) {
+                    c.wire = wire.clone();
+                }
+            }
+            BoardEvent::MapAdded { slc, text } => {
+                self.maps.push(MapNote {
+                    slc: (*slc).max(1),
+                    text: text.clone(),
+                });
+            }
+            BoardEvent::JoinAdded { from_id, to_id } => {
+                if !from_id.is_empty()
+                    && !to_id.is_empty()
+                    && !self
+                        .joins
+                        .iter()
+                        .any(|j| j.from_id == *from_id && j.to_id == *to_id)
+                {
+                    self.joins.push(JoinPair {
+                        from_id: from_id.clone(),
+                        to_id: to_id.clone(),
+                    });
+                }
+            }
+            BoardEvent::JoinsSet {
+                target_id,
+                source_ids,
+            } => {
+                self.joins.retain(|j| j.to_id != *target_id);
+                for s in source_ids {
+                    if !self
+                        .joins
+                        .iter()
+                        .any(|j| j.from_id == *s && j.to_id == *target_id)
+                    {
+                        self.joins.push(JoinPair {
+                            from_id: s.clone(),
+                            to_id: target_id.clone(),
+                        });
+                    }
+                }
+            }
+            BoardEvent::GwtTimelineAdded {
+                slc,
+                id,
+                is_emd,
+                rmo_id,
+                cards,
+            } => {
+                let rmo_id_str = rmo_id.clone().unwrap_or_default();
+                let tl_id = id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| {
+                        if *is_emd && !rmo_id_str.is_empty() {
+                            format!("emd-gwt-{rmo_id_str}")
+                        } else {
+                            String::new()
+                        }
+                    });
+                self.gwts.push(GwtTimeline {
+                    slc: slc.unwrap_or(1).max(1),
+                    id: tl_id.clone(),
+                    is_emd: *is_emd,
+                    rmo_id: rmo_id_str.clone(),
+                    cards: cards.clone(),
+                });
+                if *is_emd && !rmo_id_str.is_empty()
+                    && let Some(c) = self.card_mut(&rmo_id_str)
+                {
+                    c.emd_gwt_id = tl_id;
+                }
+            }
+            BoardEvent::BoardSnapshotRecorded { .. } => {}
+        }
+    }
+
+    pub fn project_events(events: &[BoardEvent]) -> Self {
+        let mut state = Self::default();
+        for ev in events {
+            state.apply_event(ev);
+        }
+        state
+    }
+
+    pub fn slice_kind(&self, slc: usize) -> &str {
+        let has_com = self
+            .cards
+            .iter()
+            .any(|c| c.slc == slc && c.band == "mba" && c.kind == "com");
+        if has_com {
+            return "com";
+        }
+        let has_rmo = self
+            .cards
+            .iter()
+            .any(|c| c.slc == slc && c.band == "mba" && c.kind == "rmo");
+        if has_rmo {
+            return "rmo";
+        }
+        self.slice_types
+            .get(&slc)
+            .map(String::as_str)
+            .unwrap_or("nav")
+    }
+}
+
+/// Append-only event log with periodic checkpoint snapshots (every 64 events)
+/// for $O(1)$-bounded history scrubbing.
+#[derive(Debug, Clone)]
+pub struct EventLog {
+    events: Vec<BoardEvent>,
+    checkpoints: Vec<BoardState>, // index i = state at i * CHECKPOINT_STRIDE
+    current: BoardState,
+}
+
+impl Default for EventLog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EventLog {
+    pub const CHECKPOINT_STRIDE: usize = 64;
+
+    pub fn new() -> Self {
+        let init = BoardState::default();
+        Self {
+            events: Vec::new(),
+            checkpoints: vec![init.clone()],
+            current: init,
+        }
+    }
+
+    pub fn from_events(events: Vec<BoardEvent>) -> Self {
+        let mut log = Self::new();
+        for ev in events {
+            log.push(ev);
+        }
+        log
+    }
+
+    pub fn push(&mut self, ev: BoardEvent) {
+        self.current.apply_event(&ev);
+        self.events.push(ev);
+        if self.events.len().is_multiple_of(Self::CHECKPOINT_STRIDE) {
+            self.checkpoints.push(self.current.clone());
+        }
+    }
+
+    pub fn events(&self) -> &[BoardEvent] {
+        &self.events
+    }
+
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn current_state(&self) -> &BoardState {
+        &self.current
+    }
+
+    pub fn state_at(&self, cursor: usize) -> BoardState {
+        let limit = cursor.min(self.events.len());
+        if limit == self.events.len() {
+            return self.current.clone();
+        }
+        let cp_idx = limit / Self::CHECKPOINT_STRIDE;
+        let base_count = cp_idx * Self::CHECKPOINT_STRIDE;
+        let mut state = self.checkpoints[cp_idx].clone();
+        for ev in &self.events[base_count..limit] {
+            state.apply_event(ev);
+        }
+        state
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UbaGapMode {
+    None,
+    Shaft,
+    ArrowUpShaft,
+}
+
+/// Precomputed vertical corridor layout across every slice and lane.
+#[derive(Debug, Clone)]
+pub struct CorridorPlan {
+    pub incoming_rmo_to_scr: HashSet<String>,
+    pub incoming_err_to_scr: HashSet<String>,
+    pub slice_kind: Vec<String>,              // 1-indexed (len = slices + 1)
+    pub top_active_uba: Vec<Option<usize>>,   // 1-indexed
+    pub bottom_active_lba: Vec<Option<usize>>, // 1-indexed
+}
+
+impl CorridorPlan {
+    pub fn compute(state: &BoardState) -> Self {
+        let mut incoming_rmo_to_scr = HashSet::new();
+        let mut incoming_err_to_scr = HashSet::new();
+        for j in &state.joins {
+            if let Some(src) = state.card(&j.from_id) {
+                if src.kind == "rmo" {
+                    incoming_rmo_to_scr.insert(j.to_id.clone());
+                } else if src.kind == "err" {
+                    incoming_err_to_scr.insert(j.to_id.clone());
+                }
+            }
+        }
+
+        let slices = state.slices;
+        let mut slice_kind = vec![String::new(); slices + 1];
+        let mut top_active_uba = vec![None; slices + 1];
+        let mut bottom_active_lba = vec![None; slices + 1];
+
+        for s in 1..=slices {
+            let sk = state.slice_kind(s).to_string();
+            slice_kind[s] = sk;
+
+            for (u_idx, usr) in state.usrs.iter().enumerate() {
+                let has_cards = state
+                    .cards
+                    .iter()
+                    .any(|c| c.slc == s && c.band == "uba" && c.lane == usr.lane);
+                if has_cards {
+                    let mode = Self::uba_gap_mode_inner(
+                        &slice_kind[s],
+                        state
+                            .cards
+                            .iter()
+                            .filter(|c| c.slc == s && c.band == "uba" && c.lane == usr.lane),
+                        &incoming_rmo_to_scr,
+                        &incoming_err_to_scr,
+                    );
+                    if mode != UbaGapMode::None {
+                        top_active_uba[s] = Some(u_idx);
+                        break;
+                    }
+                }
+            }
+
+            for (svc_idx, svc) in state.svcs.iter().enumerate().rev() {
+                if state
+                    .cards
+                    .iter()
+                    .any(|c| c.slc == s && c.band == "lba" && c.lane == svc.lane)
+                {
+                    bottom_active_lba[s] = Some(svc_idx);
+                    break;
+                }
+            }
+        }
+
+        Self {
+            incoming_rmo_to_scr,
+            incoming_err_to_scr,
+            slice_kind,
+            top_active_uba,
+            bottom_active_lba,
+        }
+    }
+
+    fn uba_gap_mode_inner<'a>(
+        slice_kind: &str,
+        mut cell_cards: impl Iterator<Item = &'a Card>,
+        incoming_rmo_to_scr: &HashSet<String>,
+        incoming_err_to_scr: &HashSet<String>,
+    ) -> UbaGapMode {
+        if slice_kind == "com" {
+            return UbaGapMode::Shaft;
+        }
+        if slice_kind == "rmo" {
+            return UbaGapMode::ArrowUpShaft;
+        }
+        let mut has_err = false;
+        for c in &mut cell_cards {
+            if incoming_rmo_to_scr.contains(&c.id) {
+                return UbaGapMode::ArrowUpShaft;
+            }
+            if incoming_err_to_scr.contains(&c.id) {
+                has_err = true;
+            }
+        }
+        if has_err {
+            UbaGapMode::Shaft
+        } else {
+            UbaGapMode::None
+        }
+    }
+
+    pub fn uba_gap_mode(&self, state: &BoardState, slc: usize, usr_idx: usize) -> UbaGapMode {
+        let Some(usr) = state.usrs.get(usr_idx) else {
+            return UbaGapMode::None;
+        };
+        let mut cards = state
+            .cards
+            .iter()
+            .filter(|c| c.slc == slc && c.band == "uba" && c.lane == usr.lane)
+            .peekable();
+        if cards.peek().is_some() {
+            let sk = self.slice_kind.get(slc).map(String::as_str).unwrap_or("nav");
+            return Self::uba_gap_mode_inner(
+                sk,
+                cards,
+                &self.incoming_rmo_to_scr,
+                &self.incoming_err_to_scr,
+            );
+        }
+        if let Some(top) = self.top_active_uba.get(slc).copied().flatten()
+            && usr_idx > top
+        {
+            return UbaGapMode::Shaft;
+        }
+        UbaGapMode::None
+    }
+
+    pub fn lba_needs_passthrough(&self, state: &BoardState, slc: usize, svc_idx: usize) -> bool {
+        let Some(svc) = state.svcs.get(svc_idx) else {
+            return false;
+        };
+        let has_cards = state
+            .cards
+            .iter()
+            .any(|c| c.slc == slc && c.band == "lba" && c.lane == svc.lane);
+        if has_cards {
+            return false;
+        }
+        matches!(self.bottom_active_lba.get(slc).copied().flatten(), Some(bot) if svc_idx < bot)
+    }
+}

@@ -1,0 +1,589 @@
+use crate::router::{route_band, ConnectorBand, LocalVertical, RoutedJoin};
+use emd_core::{BoardState, CorridorPlan, GwtCard, RmoReplayIndex, UbaGapMode, WireNode};
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WireMetrics {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayoutConfig {
+    pub scale: f32,
+    pub tile: f32,
+    pub col_min_w: f32,
+    pub col_gap: f32,
+    pub lane_gutter: f32,
+    pub wfl_h: f32,
+    pub gap_shaft_h: f32,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            tile: 16.0,
+            col_min_w: 256.0,
+            col_gap: 16.0,
+            lane_gutter: 136.0,
+            wfl_h: 44.0,
+            gap_shaft_h: 36.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    #[inline]
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+
+    #[inline]
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+
+    #[inline]
+    pub fn cx(&self) -> f32 {
+        self.x + self.w * 0.5
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RmoTapeLayout {
+    pub rmo_card_idx: usize,
+    pub step_offsets: Vec<f32>, // cumulative Y offset for each replay step
+    pub row_heights: Vec<f32>,
+    pub total_h: f32,
+    pub tape_w: f32,
+    pub preview_w: f32,
+    pub preview_h: f32,
+}
+
+impl RmoTapeLayout {
+    /// $O(\log N)$ lookup of active step index under the pin for `scroll_y`.
+    #[inline]
+    pub fn step_at_y(&self, scroll_y: f32) -> usize {
+        if self.step_offsets.is_empty() {
+            return 0;
+        }
+        let pos = self
+            .step_offsets
+            .partition_point(|&top| top <= scroll_y + 0.5);
+        pos.saturating_sub(1).min(self.step_offsets.len() - 1)
+    }
+
+    #[inline]
+    pub fn max_y(&self) -> f32 {
+        self.step_offsets.last().copied().unwrap_or(0.0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BoardLayout {
+    pub config: LayoutConfig,
+    pub slices: usize,
+    pub col_w: Vec<f32>,
+    pub col_x: Vec<f32>, // len = slices + 1, starts at lane_gutter
+    pub wfl_y: f32,
+    pub uba_y: Vec<f32>,
+    pub uba_h: Vec<f32>,
+    pub upper_conn_y: f32,
+    pub upper_band: ConnectorBand,
+    pub mba_y: f32,
+    pub mba_h: f32,
+    pub lower_conn_y: f32,
+    pub lower_band: ConnectorBand,
+    pub lba_y: Vec<f32>,
+    pub lba_h: Vec<f32>,
+    pub gwt_y: f32,
+    pub gwt_h: f32,
+    pub board_w: f32,
+    pub board_h: f32,
+    pub card_rects: Vec<Rect>,
+    pub cell_cards: HashMap<(usize, usize, String), Vec<usize>>, // (slc, band_tag, lane)
+    pub rmo_tapes: HashMap<usize, RmoTapeLayout>,
+    pub corridors: CorridorPlan,
+}
+
+fn estimate_wire_size(node: &WireNode, scale: f32) -> (f32, f32) {
+    match node {
+        WireNode::Heading { text } => ((text.len() as f32 * 8.5 + 32.0) * scale, 26.0 * scale),
+        WireNode::Label { caption, text, .. } => {
+            let chars = caption.len() + text.len() + 2;
+            ((chars as f32 * 7.5 + 24.0) * scale, 22.0 * scale)
+        }
+        WireNode::Text { caption, value, .. } | WireNode::Date { caption, value, .. } => {
+            let chars = caption.len().max(value.len()).max(12);
+            ((chars as f32 * 8.0 + 36.0) * scale, 40.0 * scale)
+        }
+        WireNode::Dropdown { caption, selected, .. } => {
+            let chars = caption.len().max(selected.len()).max(10);
+            ((chars as f32 * 8.0 + 44.0) * scale, 40.0 * scale)
+        }
+        WireNode::Radio { .. } => (80.0 * scale, 24.0 * scale),
+        WireNode::Button { text, .. } => ((text.len() as f32 * 8.5 + 28.0) * scale, 28.0 * scale),
+        WireNode::Span { text, .. } => ((text.len() as f32 * 7.5 + 12.0) * scale, 20.0 * scale),
+        WireNode::Row { children, .. } => {
+            let mut w = 0.0f32;
+            let mut h = 24.0 * scale;
+            for ch in children {
+                let (cw, ch_h) = estimate_wire_size(ch, scale);
+                w += cw + 8.0 * scale;
+                h = h.max(ch_h);
+            }
+            (w, h)
+        }
+        WireNode::Col { children } => {
+            let mut w = 120.0 * scale;
+            let mut h = 12.0 * scale;
+            for ch in children {
+                let (cw, ch_h) = estimate_wire_size(ch, scale);
+                w = w.max(cw);
+                h += ch_h + 6.0 * scale;
+            }
+            (w + 16.0 * scale, h)
+        }
+        WireNode::Area { legend, children } | WireNode::Group { legend, children, .. } => {
+            let mut w = (legend.len() as f32 * 8.0 + 40.0) * scale;
+            let mut h = 24.0 * scale;
+            for ch in children {
+                let (cw, ch_h) = estimate_wire_size(ch, scale);
+                w = w.max(cw + 16.0 * scale);
+                h += ch_h + 6.0 * scale;
+            }
+            (w, h + 10.0 * scale)
+        }
+        WireNode::Table { headers, rows } => {
+            let cols = headers.len().max(1);
+            let w = (cols as f32 * 76.0 + 16.0) * scale;
+            let h = ((rows.len().max(1) + 1) as f32 * 28.0 + 10.0) * scale;
+            (w, h)
+        }
+    }
+}
+
+fn estimate_props_card_size(
+    title: &str,
+    prop_count: usize,
+    max_prop_chars: usize,
+    collection_rows: usize,
+    collection_cols: usize,
+    scale: f32,
+) -> (f32, f32) {
+    let min_w = 216.0 * scale;
+    let title_w = (title.len() as f32 * 9.0 + 36.0) * scale;
+    let prop_w = (max_prop_chars as f32 * 7.8 + 44.0) * scale;
+    let col_w = if collection_cols > 0 {
+        (collection_cols as f32 * 64.0 + 28.0) * scale
+    } else {
+        0.0
+    };
+    let w = min_w.max(title_w).max(prop_w).max(col_w).min(460.0 * scale);
+    let rows_h = prop_count as f32 * 22.0 * scale
+        + if collection_rows > 0 {
+            (collection_rows as f32 * 24.0 + 36.0) * scale
+        } else {
+            0.0
+        };
+    let h = (42.0 * scale + rows_h + 12.0 * scale).max(64.0 * scale);
+    (w, h)
+}
+
+fn estimate_gwt_card_size(c: &GwtCard, scale: f32) -> (f32, f32) {
+    let max_chars = c
+        .props
+        .iter()
+        .map(|p| p.name.len() + p.value.len() + 3)
+        .max()
+        .unwrap_or(16);
+    let col_rows: usize = c.collections.iter().map(|col| col.rows.len() + 1).sum();
+    let col_cols = c
+        .collections
+        .iter()
+        .map(|col| col.headers.len())
+        .max()
+        .unwrap_or(0);
+    estimate_props_card_size(&c.title, c.props.len(), max_chars, col_rows, col_cols, scale)
+}
+
+impl BoardLayout {
+    pub fn compute(state: &BoardState, replay_index: &RmoReplayIndex, config: &LayoutConfig) -> Self {
+        let s_scale = config.scale.max(0.2);
+        let tile = config.tile.max(4.0);
+        let slices = state.slices;
+        let corridors = CorridorPlan::compute(state);
+
+        if slices == 0 {
+            return Self {
+                config: config.clone(),
+                slices: 0,
+                col_w: Vec::new(),
+                col_x: vec![config.lane_gutter],
+                wfl_y: 0.0,
+                uba_y: Vec::new(),
+                uba_h: Vec::new(),
+                upper_conn_y: config.wfl_h,
+                upper_band: ConnectorBand::default(),
+                mba_y: config.wfl_h,
+                mba_h: 0.0,
+                lower_conn_y: config.wfl_h,
+                lower_band: ConnectorBand::default(),
+                lba_y: Vec::new(),
+                lba_h: Vec::new(),
+                gwt_y: config.wfl_h,
+                gwt_h: 0.0,
+                board_w: config.lane_gutter + 400.0,
+                board_h: 400.0,
+                card_rects: Vec::new(),
+                cell_cards: HashMap::new(),
+                rmo_tapes: HashMap::new(),
+                corridors,
+            };
+        }
+
+        let min_col_w = config.col_min_w * s_scale;
+        let mut col_w = vec![min_col_w; slices];
+        let mut est_sizes = vec![(0.0f32, 0.0f32); state.cards.len()];
+        let mut cell_cards: HashMap<(usize, usize, String), Vec<usize>> = HashMap::new();
+
+        for (idx, c) in state.cards.iter().enumerate() {
+            let (cw, ch) = if c.kind == "pro" {
+                (160.0 * s_scale, 76.0 * s_scale)
+            } else if c.kind == "scr" {
+                let (ww, wh) = c
+                    .wire
+                    .as_ref()
+                    .map(|w| estimate_wire_size(w, s_scale))
+                    .unwrap_or((180.0 * s_scale, 80.0 * s_scale));
+                (ww + 24.0 * s_scale, wh + 44.0 * s_scale)
+            } else {
+                let max_chars = c
+                    .props
+                    .iter()
+                    .map(|p| p.name.len() + p.value.len() + 3)
+                    .max()
+                    .unwrap_or(14);
+                let col_rows: usize = c.collections.iter().map(|col| col.rows.len() + 1).sum();
+                let col_cols = c
+                    .collections
+                    .iter()
+                    .map(|col| col.headers.len())
+                    .max()
+                    .unwrap_or(0);
+                estimate_props_card_size(
+                    &c.title,
+                    c.props.len(),
+                    max_chars,
+                    col_rows,
+                    col_cols,
+                    s_scale,
+                )
+            };
+            est_sizes[idx] = (cw, ch);
+            if c.slc >= 1 && c.slc <= slices {
+                let target_w = cw + config.col_gap * s_scale;
+                if target_w > col_w[c.slc - 1] {
+                    col_w[c.slc - 1] = target_w;
+                }
+                let band_tag = match c.band.as_str() {
+                    "uba" => 0,
+                    "mba" => 1,
+                    _ => 2,
+                };
+                cell_cards
+                    .entry((c.slc, band_tag, c.lane.clone()))
+                    .or_default()
+                    .push(idx);
+            }
+        }
+
+        let mut col_x = Vec::with_capacity(slices + 1);
+        let mut cur_x = config.lane_gutter;
+        col_x.push(cur_x);
+        for &w in &col_w {
+            cur_x += w;
+            col_x.push(cur_x);
+        }
+        let board_w = cur_x + 80.0;
+
+        // Measure row heights.
+        let mut uba_h = vec![(88.0 * s_scale).max(48.0); state.usrs.len()];
+        for (idx, c) in state.cards.iter().enumerate() {
+            if c.band == "uba"
+                && let Some(u_idx) = state.usrs.iter().position(|u| u.lane == c.lane)
+            {
+                let mode = corridors.uba_gap_mode(state, c.slc, u_idx);
+                let extra_gap = if mode == UbaGapMode::None {
+                    12.0 * s_scale
+                } else {
+                    config.gap_shaft_h * s_scale
+                };
+                uba_h[u_idx] = uba_h[u_idx].max(est_sizes[idx].1 + extra_gap + 16.0 * s_scale);
+            }
+        }
+
+        let mut mba_h = (120.0 * s_scale).max(80.0);
+        for (idx, c) in state.cards.iter().enumerate() {
+            if c.band == "mba" {
+                let map_h = state
+                    .maps
+                    .iter()
+                    .filter(|m| m.slc == c.slc)
+                    .count() as f32
+                    * 24.0
+                    * s_scale;
+                mba_h = mba_h.max(est_sizes[idx].1 + tile * 4.0 + map_h + 16.0 * s_scale);
+            }
+        }
+
+        let mut lba_h = vec![(100.0 * s_scale).max(64.0); state.svcs.len()];
+        for (idx, c) in state.cards.iter().enumerate() {
+            if c.band == "lba"
+                && let Some(svc_idx) = state.svcs.iter().position(|s| s.lane == c.lane)
+            {
+                lba_h[svc_idx] =
+                    lba_h[svc_idx].max(est_sizes[idx].1 + tile * 2.0 + 24.0 * s_scale);
+            }
+        }
+
+        let mut gwt_h = 40.0 * s_scale;
+        for s in 1..=slices {
+            let mut slc_h = 0.0f32;
+            for g in state.gwts.iter().filter(|g| g.slc == s) {
+                let mut tl_h = if g.is_emd { 26.0 * s_scale } else { 12.0 * s_scale };
+                for (ci, gc) in g.cards.iter().enumerate() {
+                    let (_, ch) = estimate_gwt_card_size(gc, s_scale);
+                    tl_h += ch;
+                    if ci > 0 {
+                        tl_h += tile * 2.0;
+                    }
+                }
+                slc_h += tl_h + 12.0 * s_scale;
+            }
+            gwt_h = gwt_h.max(slc_h + 16.0 * s_scale);
+        }
+
+        // Route connectors first so band heights determine MBA / LBA / GWT Y coordinates!
+        let mut cross_upper = Vec::new();
+        let mut cross_lower = Vec::new();
+        for (j_idx, j) in state.joins.iter().enumerate() {
+            let Some(&from_idx) = state.card_by_id.get(&j.from_id) else {
+                continue;
+            };
+            let Some(&to_idx) = state.card_by_id.get(&j.to_id) else {
+                continue;
+            };
+            let from_c = &state.cards[from_idx];
+            let to_c = &state.cards[to_idx];
+            if from_c.slc == 0 || to_c.slc == 0 || from_c.slc > slices || to_c.slc > slices {
+                continue;
+            }
+            let rj = RoutedJoin {
+                join_idx: Some(j_idx),
+                from_si: from_c.slc - 1,
+                to_si: to_c.slc - 1,
+                from_id: j.from_id.clone(),
+                to_id: j.to_id.clone(),
+                from_card_idx: Some(from_idx),
+                to_card_idx: Some(to_idx),
+                band: 0,
+            };
+            if from_c.kind == "rmo" && to_c.kind == "scr" && to_c.slc > from_c.slc {
+                cross_upper.push(rj);
+            } else {
+                cross_lower.push(rj);
+            }
+        }
+
+        let mut local_upper = Vec::new();
+        let mut local_lower = Vec::new();
+        for s in 1..=slices {
+            if let Some(com_idx) = state
+                .cards
+                .iter()
+                .position(|c| c.slc == s && c.band == "mba" && c.kind == "com")
+            {
+                let lba_idx = state
+                    .cards
+                    .iter()
+                    .position(|c| c.slc == s && c.band == "lba" && (c.kind == "evt" || c.kind == "err"));
+                local_lower.push(LocalVertical {
+                    si: s - 1,
+                    from_card_idx: Some(com_idx),
+                    to_card_idx: lba_idx,
+                    dir_up: false,
+                });
+            }
+            if let Some(mba_idx) = state
+                .cards
+                .iter()
+                .position(|c| c.slc == s && c.band == "mba" && (c.kind == "com" || c.kind == "rmo"))
+                && let Some(uba_idx) = state
+                    .cards
+                    .iter()
+                    .position(|c| c.slc == s && c.band == "uba" && (c.kind == "scr" || c.kind == "pro"))
+            {
+                let is_rmo = state.cards[mba_idx].kind == "rmo";
+                local_upper.push(LocalVertical {
+                    si: s - 1,
+                    from_card_idx: Some(if is_rmo { mba_idx } else { uba_idx }),
+                    to_card_idx: Some(if is_rmo { uba_idx } else { mba_idx }),
+                    dir_up: is_rmo,
+                });
+            }
+        }
+
+        // Prefix-sum Y positions.
+        let wfl_y = 0.0;
+        let mut cur_y = config.wfl_h;
+
+        let mut uba_y = Vec::with_capacity(state.usrs.len());
+        for &h in &uba_h {
+            uba_y.push(cur_y);
+            cur_y += h;
+        }
+
+        let upper_conn_y = cur_y;
+        let upper_band = route_band(slices, tile, &col_x, upper_conn_y, cross_upper, &local_upper);
+        cur_y += upper_band.band_height;
+
+        let mba_y = cur_y;
+        cur_y += mba_h;
+
+        let lower_conn_y = cur_y;
+        let lower_band = route_band(slices, tile, &col_x, lower_conn_y, cross_lower, &local_lower);
+        cur_y += lower_band.band_height;
+
+        let mut lba_y = Vec::with_capacity(state.svcs.len());
+        for &h in &lba_h {
+            lba_y.push(cur_y);
+            cur_y += h;
+        }
+
+        let gwt_y = cur_y;
+        cur_y += gwt_h;
+        let board_h = cur_y + 80.0;
+
+        // Compute concrete Rect for every card.
+        let mut card_rects = vec![Rect::default(); state.cards.len()];
+        for (idx, c) in state.cards.iter().enumerate() {
+            if c.slc < 1 || c.slc > slices {
+                continue;
+            }
+            let si = c.slc - 1;
+            let cw = est_sizes[idx].0.min(col_w[si] - 12.0 * s_scale);
+            let ch = est_sizes[idx].1;
+            let x = col_x[si] + (col_w[si] - cw) * 0.5;
+            let y = match c.band.as_str() {
+                "uba" => state
+                    .usrs
+                    .iter()
+                    .position(|u| u.lane == c.lane)
+                    .map(|u| uba_y[u] + 10.0 * s_scale)
+                    .unwrap_or(0.0),
+                "mba" => mba_y + tile * 2.0,
+                _ => state
+                    .svcs
+                    .iter()
+                    .position(|s| s.lane == c.lane)
+                    .map(|s| lba_y[s] + tile * 2.0)
+                    .unwrap_or(lower_conn_y),
+            };
+            card_rects[idx] = Rect { x, y, w: cw, h: ch };
+        }
+
+        // Precompute O(log N) tape offsets and footprints for every RMO replay family!
+        let mut rmo_tapes = HashMap::new();
+        for (&rmo_idx, family) in &replay_index.by_rmo_card_idx {
+            let mut max_w = card_rects[rmo_idx].w.max(240.0 * s_scale);
+            let mut max_h = card_rects[rmo_idx].h.max(96.0 * s_scale);
+            for st in &family.steps {
+                let (sw, sh) = estimate_gwt_card_size(&st.rmo_snapshot, s_scale);
+                max_w = max_w.max(sw);
+                max_h = max_h.max(sh);
+            }
+
+            let mut step_offsets = Vec::with_capacity(family.steps.len());
+            let mut row_heights = Vec::with_capacity(family.steps.len());
+            let mut acc_y = 0.0f32;
+            for st in &family.steps {
+                step_offsets.push(acc_y);
+                let row_h = if st.is_blank {
+                    38.0 * s_scale
+                } else if let Some(ev) = &st.evt_card {
+                    let (_, eh) = estimate_gwt_card_size(ev, s_scale);
+                    (eh + 10.0 * s_scale).max(46.0 * s_scale)
+                } else {
+                    46.0 * s_scale
+                };
+                row_heights.push(row_h);
+                acc_y += row_h;
+            }
+            rmo_tapes.insert(
+                rmo_idx,
+                RmoTapeLayout {
+                    rmo_card_idx: rmo_idx,
+                    step_offsets,
+                    row_heights,
+                    total_h: acc_y,
+                    tape_w: (230.0 * s_scale).max(max_w * 0.8),
+                    preview_w: max_w.min(460.0 * s_scale),
+                    preview_h: max_h.min(520.0 * s_scale),
+                },
+            );
+        }
+
+        Self {
+            config: config.clone(),
+            slices,
+            col_w,
+            col_x,
+            wfl_y,
+            uba_y,
+            uba_h,
+            upper_conn_y,
+            upper_band,
+            mba_y,
+            mba_h,
+            lower_conn_y,
+            lower_band,
+            lba_y,
+            lba_h,
+            gwt_y,
+            gwt_h,
+            board_w,
+            board_h,
+            card_rects,
+            cell_cards,
+            rmo_tapes,
+            corridors,
+        }
+    }
+
+    /// $O(\log S)$ binary search returning 1-based inclusive slice range intersecting `[scroll_x, scroll_x + viewport_w]`.
+    #[inline]
+    pub fn visible_slices(&self, scroll_x: f32, viewport_w: f32) -> RangeInclusive<usize> {
+        if self.slices == 0 {
+            return 1..=0;
+        }
+        let vx0 = scroll_x;
+        let vx1 = scroll_x + viewport_w.max(1.0);
+        // col_x[s] is the RIGHT edge of 1-based slice s (0-based s-1).
+        let first_idx = self.col_x[1..].partition_point(|&right_edge| right_edge < vx0);
+        let first_slc = (first_idx + 1).clamp(1, self.slices);
+        let last_idx = self.col_x[..self.slices].partition_point(|&left_edge| left_edge <= vx1);
+        let last_slc = last_idx.clamp(first_slc, self.slices);
+        first_slc..=last_slc
+    }
+}
