@@ -1,27 +1,35 @@
+use crate::card_editor::{CardEditorAction, CardEditorState, render_card_editor_popover};
 use crate::connectors_view::{
     HighlightFilter, PortShaft, paint_band_canvas, paint_ports_gap_fixed, paint_ports_gap_flex,
     paint_vertical_riser,
 };
+use crate::popovers::{
+    SettingsAction, SettingsViewData, collect_clipped_cues, render_ast_popover,
+    render_clipped_end_cues, render_help_popover, render_settings_popover, render_unlock_bar,
+};
 use crate::rmo_scrubber::{
-    ActiveReplay, paint_clock_icon, render_card_data_body, render_rmo_scrubber,
+    ActiveReplay, paint_clock_icon, render_card_data_body_interactive, render_rmo_scrubber,
     render_rmo_snapshot_body,
 };
 use crate::theme::{
-    board_bg, border_subtle, card_colors, map_bg, map_fg, text_muted, text_primary, wfl_blue,
+    board_bg, border_subtle, card_colors, map_bg, map_fg, prop_hot_border, text_muted,
+    text_primary, wfl_blue,
 };
-use crate::wireframe::render_wireframe;
+use crate::wireframe::render_wireframe_interactive;
 use emd_core::state::kebab;
 use emd_core::{
-    BitSet, BoardEvent, BoardState, Card, EventLog, Prop, RmoReplayIndex, UbaGapMode, WireNode,
-    describe_event,
+    BitSet, BoardEvent, BoardState, Card, EventLog, GwtCard, Prop, PropGraph, RmoReplayIndex,
+    UbaGapMode, WireNode, describe_event, same_title_instances, state_to_emd_markdown,
 };
-use emd_layout::{BoardLayout, LayoutConfig, Rect};
+#[cfg(not(target_arch = "wasm32"))]
+use emd_core::{events_to_json, render_standalone_html};
+use emd_layout::{BoardLayout, ConnectorBand, LayoutConfig, Rect};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Window, canvas, deferred,
-    div, hsla, px, rgb,
+    AnyElement, Bounds, ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
+    Window, canvas, deferred, div, hsla, px, rgb,
 };
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -78,9 +86,27 @@ pub struct BoardLaunchOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EditTarget {
+    BoardTitle,
     Workflow(usize),
     Lane { band: &'static str, lane: String },
     CardTitle(String),
+    MapNote(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FocusTarget {
+    Card { card_idx: usize },
+    Prop { card_idx: usize, prop: String, value: String },
+    Map { slc: usize },
+    Connector { join_idxs: Vec<usize>, is_horizontal: bool },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+enum ExportKind {
+    Markdown,
+    Html,
+    EventsJson,
 }
 
 #[derive(Debug, Clone)]
@@ -98,11 +124,14 @@ enum ScrubTrackKind {
 pub struct EmdBoardView {
     #[cfg(not(target_arch = "wasm32"))]
     store: Option<FlatFileEventStore>,
+    #[cfg(not(target_arch = "wasm32"))]
+    store_dir: Option<PathBuf>,
     store_label: String,
     log: EventLog,
     cursor: usize,
     state: BoardState,
     replay_index: RmoReplayIndex,
+    prop_graph: PropGraph,
     layout: BoardLayout,
     config: LayoutConfig,
     scroll_x: f32,
@@ -110,23 +139,41 @@ pub struct EmdBoardView {
     viewport_w: f32,
     viewport_h: f32,
     focus_fade: f32,
+    hover_connectors: bool,
+    hover_values: bool,
+    hover_cards: bool,
+    clipped_ends_cue: bool,
+    hover_delay_ms: u32,
     editing: bool,
     inline_edit: Option<InlineEdit>,
+    card_editor: Option<CardEditorState>,
     connect_picker_card_id: Option<String>,
     history_open: bool,
     history_dragging: Option<ScrubTrackKind>,
     mini_scrub_bounds: Rc<Cell<(f32, f32)>>,
     pop_scrub_bounds: Rc<Cell<(f32, f32)>>,
     settings_open: bool,
+    help_open: bool,
+    ast_open: bool,
+    export_toast: Option<String>,
     active_replay: Option<ActiveReplay>,
-    lock_card_idx: Option<usize>,
-    hover_card_idx: Option<usize>,
+    lock_target: Option<FocusTarget>,
+    lock_instances: Vec<usize>,
+    lock_instance_idx: usize,
+    hover_target: Option<FocusTarget>,
+    hover_card_raw: Option<usize>,
+    hover_gen: u64,
+    hover_pointer: (f32, f32),
+    panning: bool,
+    pan_last: (f32, f32),
     last_layout_us: u128,
     focus_handle: FocusHandle,
 }
 
 impl EmdBoardView {
     pub fn new(opts: BoardLaunchOptions, cx: &mut Context<Self>) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let store_dir = opts.store_dir.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let (store, initial_events, store_label) = if let Some(dir) = opts.store_dir {
             let mut st = FlatFileEventStore::open(&dir).expect("open flat-file event store");
@@ -165,17 +212,21 @@ impl EmdBoardView {
         let config = LayoutConfig::default();
         let t0 = start_timer();
         let replay_index = RmoReplayIndex::build(&state);
+        let prop_graph = PropGraph::build(&state);
         let layout = BoardLayout::compute(&state, &replay_index, &config);
         let last_layout_us = finish_timer_us(t0);
 
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             store,
+            #[cfg(not(target_arch = "wasm32"))]
+            store_dir,
             store_label,
             log,
             cursor,
             state,
             replay_index,
+            prop_graph,
             layout,
             config,
             scroll_x: 0.0,
@@ -183,17 +234,33 @@ impl EmdBoardView {
             viewport_w: 1280.0,
             viewport_h: 820.0,
             focus_fade: 0.2,
+            hover_connectors: true,
+            hover_values: true,
+            hover_cards: true,
+            clipped_ends_cue: true,
+            hover_delay_ms: 0,
             editing: initial_editing,
             inline_edit: None,
+            card_editor: None,
             connect_picker_card_id: None,
             history_open: false,
             history_dragging: None,
             mini_scrub_bounds: Rc::new(Cell::new((0.0, 0.0))),
             pop_scrub_bounds: Rc::new(Cell::new((0.0, 0.0))),
             settings_open: false,
+            help_open: false,
+            ast_open: false,
+            export_toast: None,
             active_replay: None,
-            lock_card_idx: None,
-            hover_card_idx: None,
+            lock_target: None,
+            lock_instances: Vec::new(),
+            lock_instance_idx: 0,
+            hover_target: None,
+            hover_card_raw: None,
+            hover_gen: 0,
+            hover_pointer: (0.0, 0.0),
+            panning: false,
+            pan_last: (0.0, 0.0),
             last_layout_us,
             focus_handle: cx.focus_handle(),
         }
@@ -202,6 +269,7 @@ impl EmdBoardView {
     fn recompute_layout(&mut self) {
         let t0 = start_timer();
         self.replay_index = RmoReplayIndex::build(&self.state);
+        self.prop_graph = PropGraph::build(&self.state);
         self.layout = BoardLayout::compute(&self.state, &self.replay_index, &self.config);
         self.last_layout_us = finish_timer_us(t0);
         self.clamp_scroll();
@@ -233,10 +301,14 @@ impl EmdBoardView {
         self.cursor = self.log.len();
         self.state = self.log.current_state().clone();
         self.inline_edit = None;
+        self.card_editor = None;
         self.connect_picker_card_id = None;
         self.history_dragging = None;
         self.active_replay = None;
-        self.lock_card_idx = None;
+        self.lock_target = None;
+        self.lock_instances.clear();
+        self.hover_target = None;
+        self.hover_gen = self.hover_gen.wrapping_add(1);
         self.recompute_layout();
         cx.notify();
     }
@@ -249,9 +321,13 @@ impl EmdBoardView {
         self.cursor = clamped;
         self.state = self.log.state_at(self.cursor);
         self.inline_edit = None;
+        self.card_editor = None;
         self.connect_picker_card_id = None;
         self.active_replay = None;
-        self.lock_card_idx = None;
+        self.lock_target = None;
+        self.lock_instances.clear();
+        self.hover_target = None;
+        self.hover_gen = self.hover_gen.wrapping_add(1);
         self.recompute_layout();
         cx.notify();
     }
@@ -473,6 +549,13 @@ impl EmdBoardView {
             return;
         }
         let ev = match edit.target {
+            EditTarget::BoardTitle => {
+                if self.state.title == val {
+                    None
+                } else {
+                    Some(BoardEvent::BoardTitleSet { title: val })
+                }
+            }
             EditTarget::Workflow(wfl_index) => {
                 if self
                     .state
@@ -522,6 +605,7 @@ impl EmdBoardView {
                     })
                 }
             }
+            EditTarget::MapNote(slc) => Some(BoardEvent::MapAdded { slc, text: val }),
         };
         if let Some(ev) = ev {
             self.append_events(vec![ev], cx);
@@ -828,126 +912,679 @@ impl EmdBoardView {
         cx.notify();
     }
 
-    /// Computes active highlight bitsets for O(1) repaint:
-    /// 1. Floating RMO scrubber active step takes priority (precomputed bitset!)
-    /// 2. Locked or hovered card highlights direct connected joins & endpoints.
-    fn current_highlight(&self) -> HighlightFilter {
-        if let Some(ar) = &self.active_replay
-            && let Some(fam) = self.replay_index.get(ar.rmo_card_idx)
-            && let Some(st) = fam.steps.get(ar.step_idx)
-        {
-            return HighlightFilter {
-                active: true,
-                focus_fade: self.focus_fade,
-                active_joins: st.active_joins.clone(),
-                active_cards: st.active_cards.clone(),
-            };
+    fn schedule_hover(&mut self, target: Option<FocusTarget>, cx: &mut Context<Self>) {
+        if self.editing || self.active_replay.is_some() || self.lock_target.is_some() {
+            if self.hover_target.is_some() {
+                self.hover_target = None;
+                self.hover_gen = self.hover_gen.wrapping_add(1);
+                cx.notify();
+            }
+            return;
         }
+        self.hover_gen = self.hover_gen.wrapping_add(1);
+        if target.is_none() || self.hover_delay_ms == 0 {
+            if self.hover_target != target {
+                self.hover_target = target;
+                cx.notify();
+            }
+            return;
+        }
+        let hover_gen = self.hover_gen;
+        let delay = self.hover_delay_ms as u64;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(delay))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.hover_gen == hover_gen
+                    && !this.editing
+                    && this.active_replay.is_none()
+                    && this.lock_target.is_none()
+                {
+                    this.hover_target = target;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
 
-        if let Some(target_idx) = self.lock_card_idx.or(self.hover_card_idx)
-            && let Some(target) = self.state.cards.get(target_idx)
-        {
-            let mut active_cards = BitSet::with_capacity(self.state.cards.len());
-            let mut active_joins = BitSet::with_capacity(self.state.joins.len());
-            active_cards.set(target_idx);
-            let link_direct = |id: &str, active_cards: &mut BitSet, active_joins: &mut BitSet| {
-                for (j_idx, j) in self.state.joins.iter().enumerate() {
-                    if j.from_id == id || j.to_id == id {
-                        active_joins.set(j_idx);
-                        if let Some(&fi) = self.state.card_by_id.get(&j.from_id) {
-                            active_cards.set(fi);
-                        }
-                        if let Some(&ti) = self.state.card_by_id.get(&j.to_id) {
-                            active_cards.set(ti);
+    fn clear_lock(&mut self, cx: &mut Context<Self>) {
+        self.lock_target = None;
+        self.lock_instances.clear();
+        self.lock_instance_idx = 0;
+        cx.notify();
+    }
+
+    fn toggle_lock(&mut self, target: FocusTarget, cx: &mut Context<Self>) {
+        if self.lock_target.as_ref() == Some(&target) {
+            self.clear_lock(cx);
+            return;
+        }
+        let (instances, seed_idx) = match &target {
+            FocusTarget::Card { card_idx } => {
+                let list = same_title_instances(&self.state, *card_idx);
+                let pos = list.iter().position(|&i| i == *card_idx).unwrap_or(0);
+                (list, pos)
+            }
+            FocusTarget::Prop {
+                card_idx,
+                prop,
+                value,
+            } => {
+                let res = self.prop_graph.trace_site(&self.state, *card_idx, prop, value);
+                let pos = res
+                    .ordered_cards
+                    .iter()
+                    .position(|&i| i == *card_idx)
+                    .unwrap_or(0);
+                (res.ordered_cards, pos)
+            }
+            FocusTarget::Map { slc } => {
+                let res = self.prop_graph.trace_map(&self.state, *slc);
+                (res.ordered_cards, 0)
+            }
+            FocusTarget::Connector { .. } => return,
+        };
+        self.lock_target = Some(target);
+        self.lock_instances = instances;
+        self.lock_instance_idx = seed_idx;
+        self.hover_target = None;
+        self.hover_gen = self.hover_gen.wrapping_add(1);
+        cx.notify();
+    }
+
+    fn lock_label(&self) -> String {
+        let Some(target) = &self.lock_target else {
+            return String::new();
+        };
+        match target {
+            FocusTarget::Card { card_idx } => {
+                if let Some(c) = self.state.cards.get(*card_idx) {
+                    let kind = c.kind.to_uppercase();
+                    if c.title.trim().is_empty() {
+                        kind
+                    } else {
+                        format!("{kind}: {}", c.title)
+                    }
+                } else {
+                    "Card".to_string()
+                }
+            }
+            FocusTarget::Prop {
+                card_idx,
+                prop,
+                value,
+            } => {
+                let detail = if value.is_empty() {
+                    prop.clone()
+                } else {
+                    format!("{prop}: {value}")
+                };
+                if let Some(c) = self.state.cards.get(*card_idx)
+                    && !c.title.trim().is_empty()
+                {
+                    format!("{detail} · {}", c.title)
+                } else {
+                    detail
+                }
+            }
+            FocusTarget::Map { slc } => {
+                if let Some(m) = self.state.maps.iter().find(|m| m.slc == *slc) {
+                    let raw = m.text.trim();
+                    if raw.chars().count() > 38 {
+                        let short: String = raw.chars().take(36).collect();
+                        format!("MAP: {short}…")
+                    } else {
+                        format!("MAP: {raw}")
+                    }
+                } else {
+                    format!("MAP (SLC{slc})")
+                }
+            }
+            FocusTarget::Connector { .. } => "Connector".to_string(),
+        }
+    }
+
+    fn center_on_card(&mut self, card_idx: usize) {
+        let Some(rect) = self.layout.card_rects.get(card_idx).copied() else {
+            return;
+        };
+        let gutter = self.layout.config.lane_gutter;
+        let vis_w = (self.viewport_w - gutter).max(200.0);
+        let vis_h = (self.viewport_h - self.layout.config.wfl_h).max(160.0);
+        self.scroll_x = rect.x - gutter - (vis_w - rect.w) * 0.5;
+        self.scroll_y = rect.y - self.layout.config.wfl_h - (vis_h - rect.h) * 0.5;
+        self.clamp_scroll();
+    }
+
+    fn step_lock_instance(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.lock_instances.len();
+        if n <= 1 {
+            return;
+        }
+        let next = ((self.lock_instance_idx as isize + delta).rem_euclid(n as isize)) as usize;
+        self.lock_instance_idx = next;
+        if let Some(&card_idx) = self.lock_instances.get(next) {
+            self.center_on_card(card_idx);
+        }
+        cx.notify();
+    }
+
+    fn reveal_join_endpoints(&mut self, join_idxs: &[usize], cx: &mut Context<Self>) {
+        let gutter = self.layout.config.lane_gutter;
+        let mut target_cards = Vec::new();
+        for &jid in join_idxs {
+            if let Some(j) = self.state.joins.get(jid) {
+                if let Some(&fi) = self.state.card_by_id.get(&j.from_id) {
+                    target_cards.push(fi);
+                }
+                if let Some(&ti) = self.state.card_by_id.get(&j.to_id) {
+                    target_cards.push(ti);
+                }
+            }
+        }
+        // Pan to the first clipped endpoint; prefer endpoints outside horizontally first.
+        let picked = target_cards
+            .iter()
+            .copied()
+            .find(|&ci| {
+                self.layout.card_rects.get(ci).is_some_and(|r| {
+                    let sx0 = r.x - self.scroll_x;
+                    let sx1 = r.right() - self.scroll_x;
+                    sx0 < gutter || sx1 > self.viewport_w
+                })
+            })
+            .or_else(|| {
+                target_cards.iter().copied().find(|&ci| {
+                    self.layout.card_rects.get(ci).is_some_and(|r| {
+                        let sy0 = r.y - self.scroll_y;
+                        let sy1 = r.bottom() - self.scroll_y;
+                        sy0 < self.layout.config.wfl_h || sy1 > self.viewport_h
+                    })
+                })
+            });
+        if let Some(ci) = picked {
+            self.center_on_card(ci);
+            cx.notify();
+        }
+    }
+
+    fn handle_band_hover(
+        &mut self,
+        band: &ConnectorBand,
+        vis_x0: f32,
+        pos_x: f32,
+        pos_y: f32,
+        band_y_top: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.hover_pointer = (pos_x, pos_y);
+        if self.editing || self.active_replay.is_some() || !self.hover_connectors {
+            return;
+        }
+        let board_x = pos_x + self.scroll_x;
+        let band_y = pos_y + self.scroll_y - band_y_top;
+        let _ = vis_x0;
+        let tol = (self.config.tile * 0.6).max(6.0);
+        if let Some(hit) = band.hit_test(board_x, band_y, tol) {
+            self.schedule_hover(
+                Some(FocusTarget::Connector {
+                    join_idxs: hit.join_idxs,
+                    is_horizontal: hit.is_horizontal,
+                }),
+                cx,
+            );
+        } else if matches!(self.hover_target, Some(FocusTarget::Connector { .. })) {
+            self.schedule_hover(None, cx);
+        }
+    }
+
+    fn handle_band_click(
+        &mut self,
+        band: &ConnectorBand,
+        pos_x: f32,
+        pos_y: f32,
+        band_y_top: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing {
+            return;
+        }
+        let board_x = pos_x + self.scroll_x;
+        let band_y = pos_y + self.scroll_y - band_y_top;
+        let tol = (self.config.tile * 0.6).max(6.0);
+        if let Some(hit) = band.hit_test(board_x, band_y, tol) {
+            self.reveal_join_endpoints(&hit.join_idxs, cx);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_file(&mut self, kind: ExportKind, cx: &mut Context<Self>) {
+        let base_dir = self
+            .store_dir
+            .as_ref()
+            .and_then(|d| {
+                if d.file_name().is_some_and(|n| n == "events") {
+                    d.parent().map(PathBuf::from)
+                } else {
+                    Some(d.clone())
+                }
+            })
+            .unwrap_or_else(|| PathBuf::from("."));
+        let slug = kebab(&self.state.title);
+        let events_slice = &self.log.events()[..self.cursor];
+        let (path, contents) = match kind {
+            ExportKind::Markdown => (
+                base_dir.join(format!("{slug}.emd.md")),
+                state_to_emd_markdown(&self.state),
+            ),
+            ExportKind::Html => (
+                base_dir.join(format!("{slug}.emd.html")),
+                render_standalone_html(&self.state, Some(events_slice), "diagram/"),
+            ),
+            ExportKind::EventsJson => (
+                base_dir.join(format!("{slug}.events.json")),
+                events_to_json(events_slice),
+            ),
+        };
+        self.export_toast = match std::fs::write(&path, contents) {
+            Ok(()) => Some(format!("Exported {}", path.display())),
+            Err(e) => Some(format!("Export failed: {e}")),
+        };
+        cx.notify();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn export_markdown_wasm_disabled(&mut self) {}
+
+    fn handle_settings_action(
+        &mut self,
+        action: SettingsAction,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            SettingsAction::EditBoardTitle => {
+                self.settings_open = false;
+                self.start_inline_edit(EditTarget::BoardTitle, self.state.title.clone(), cx);
+            }
+            SettingsAction::ScaleDelta(d) => {
+                self.config.scale = (self.config.scale + d).clamp(0.2, 3.0);
+                self.recompute_layout();
+                cx.notify();
+            }
+            SettingsAction::ScaleSet(v) => {
+                self.config.scale = v.clamp(0.2, 3.0);
+                self.recompute_layout();
+                cx.notify();
+            }
+            SettingsAction::TileDelta(d) => {
+                self.config.tile = (self.config.tile + d).clamp(4.0, 32.0);
+                self.recompute_layout();
+                cx.notify();
+            }
+            SettingsAction::TileSet(v) => {
+                self.config.tile = v.clamp(4.0, 32.0);
+                self.recompute_layout();
+                cx.notify();
+            }
+            SettingsAction::FadeDelta(d) => {
+                self.focus_fade = (self.focus_fade + d).clamp(0.0, 1.0);
+                cx.notify();
+            }
+            SettingsAction::ToggleHoverConnectors => {
+                self.hover_connectors = !self.hover_connectors;
+                cx.notify();
+            }
+            SettingsAction::ToggleHoverValues => {
+                self.hover_values = !self.hover_values;
+                cx.notify();
+            }
+            SettingsAction::ToggleHoverCards => {
+                self.hover_cards = !self.hover_cards;
+                cx.notify();
+            }
+            SettingsAction::ToggleClippedEnds => {
+                self.clipped_ends_cue = !self.clipped_ends_cue;
+                cx.notify();
+            }
+            SettingsAction::DelayDelta(d) => {
+                let next = (self.hover_delay_ms as i32 + d).clamp(0, 5000) as u32;
+                self.hover_delay_ms = next;
+                cx.notify();
+            }
+            SettingsAction::DelaySet(v) => {
+                self.hover_delay_ms = v.min(5000);
+                cx.notify();
+            }
+            SettingsAction::ExportMarkdown => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.export_file(ExportKind::Markdown, cx);
+                #[cfg(target_arch = "wasm32")]
+                self.export_markdown_wasm_disabled();
+            }
+            SettingsAction::ExportHtml => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.export_file(ExportKind::Html, cx);
+                #[cfg(target_arch = "wasm32")]
+                self.export_markdown_wasm_disabled();
+            }
+            SettingsAction::ExportEventsJson => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.export_file(ExportKind::EventsJson, cx);
+                #[cfg(target_arch = "wasm32")]
+                self.export_markdown_wasm_disabled();
+            }
+        }
+    }
+
+    fn handle_card_editor_action(
+        &mut self,
+        action: CardEditorAction,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CardEditorAction::Close => {
+                self.card_editor = None;
+                cx.notify();
+            }
+            CardEditorAction::MoveLane(lane) => {
+                let Some(card_id) = self.card_editor.as_ref().map(|e| e.card_id.clone()) else {
+                    return;
+                };
+                if let Some(ed) = &mut self.card_editor {
+                    ed.lane = lane.clone();
+                }
+                self.append_events(vec![BoardEvent::CardMovedLane { card_id, lane }], cx);
+            }
+            CardEditorAction::Apply => {
+                let Some(ed) = self.card_editor.take() else {
+                    return;
+                };
+                if let Some(orig) = self.state.card(&ed.card_id).cloned() {
+                    let evs = ed.diff_events(&orig);
+                    if !evs.is_empty() {
+                        self.append_events(evs, cx);
+                        return;
+                    }
+                }
+                cx.notify();
+            }
+            other => {
+                if let Some(ed) = &mut self.card_editor {
+                    ed.apply_action(other);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn add_starter_gwt(&mut self, slc: usize, cx: &mut Context<Self>) {
+        let mba = self
+            .state
+            .cards
+            .iter()
+            .find(|c| c.slc == slc && c.band == "mba");
+        let lba = self
+            .state
+            .cards
+            .iter()
+            .find(|c| c.slc == slc && c.band == "lba");
+        let mut cards = Vec::new();
+        if let Some(m) = mba {
+            cards.push(GwtCard {
+                kind: m.kind.clone(),
+                title: m.title.clone(),
+                props: m.props.clone(),
+                collections: m.collections.clone(),
+            });
+        } else {
+            cards.push(GwtCard {
+                kind: "com".into(),
+                title: format!("Given SLC{slc}"),
+                props: vec![Prop {
+                    name: "example".into(),
+                    value: "value".into(),
+                }],
+                collections: Vec::new(),
+            });
+        }
+        if let Some(l) = lba {
+            cards.push(GwtCard {
+                kind: l.kind.clone(),
+                title: l.title.clone(),
+                props: l.props.clone(),
+                collections: l.collections.clone(),
+            });
+        } else {
+            cards.push(GwtCard {
+                kind: "evt".into(),
+                title: format!("Then SLC{slc}"),
+                props: vec![Prop {
+                    name: "example".into(),
+                    value: "value".into(),
+                }],
+                collections: Vec::new(),
+            });
+        }
+        let rmo_id = mba.filter(|m| m.kind == "rmo").map(|m| m.id.clone());
+        self.append_events(
+            vec![BoardEvent::GwtTimelineAdded {
+                slc: Some(slc),
+                id: None,
+                is_emd: rmo_id.is_some(),
+                rmo_id,
+                cards,
+            }],
+            cx,
+        );
+    }
+
+    fn focus_card_highlight(&self, target_idx: usize) -> (BitSet, BitSet) {
+        let mut active_cards = BitSet::with_capacity(self.state.cards.len());
+        let mut active_joins = BitSet::with_capacity(self.state.joins.len());
+        let Some(target) = self.state.cards.get(target_idx) else {
+            return (active_cards, active_joins);
+        };
+        active_cards.set(target_idx);
+        let link_direct = |id: &str, active_cards: &mut BitSet, active_joins: &mut BitSet| {
+            for (j_idx, j) in self.state.joins.iter().enumerate() {
+                if j.from_id == id || j.to_id == id {
+                    active_joins.set(j_idx);
+                    if let Some(&fi) = self.state.card_by_id.get(&j.from_id) {
+                        active_cards.set(fi);
+                    }
+                    if let Some(&ti) = self.state.card_by_id.get(&j.to_id) {
+                        active_cards.set(ti);
+                    }
+                }
+            }
+        };
+        link_direct(&target.id, &mut active_cards, &mut active_joins);
+
+        let slc = target.slc;
+        if slc > 0 {
+            match target.kind.as_str() {
+                "com" => {
+                    for (ci, c) in self.state.cards.iter().enumerate() {
+                        if c.slc == slc && matches!(c.kind.as_str(), "scr" | "pro" | "evt" | "err") {
+                            active_cards.set(ci);
                         }
                     }
                 }
-            };
-            link_direct(&target.id, &mut active_cards, &mut active_joins);
-
-            // Match web `relatedJoinsFor`: include same-slice local vertical partners.
-            let slc = target.slc;
-            if slc > 0 {
-                match target.kind.as_str() {
-                    "com" => {
-                        for (ci, c) in self.state.cards.iter().enumerate() {
-                            if c.slc == slc && matches!(c.kind.as_str(), "scr" | "pro" | "evt" | "err") {
-                                active_cards.set(ci);
-                            }
-                        }
-                    }
-                    "scr" | "pro" => {
-                        let mba = self
-                            .state
-                            .cards
-                            .iter()
-                            .enumerate()
-                            .find(|(_, c)| c.slc == slc && c.band == "mba" && (c.kind == "com" || c.kind == "rmo"));
-                        if let Some((mba_idx, mba_card)) = mba {
-                            active_cards.set(mba_idx);
-                            if mba_card.kind == "com" {
-                                for (ci, c) in self.state.cards.iter().enumerate() {
-                                    if c.slc == slc && matches!(c.kind.as_str(), "evt" | "err") {
-                                        active_cards.set(ci);
-                                    }
-                                }
-                            } else if mba_card.kind == "rmo" {
-                                link_direct(&mba_card.id, &mut active_cards, &mut active_joins);
-                            }
-                        }
-                    }
-                    "evt" | "err" => {
-                        if let Some((com_idx, _)) = self
-                            .state
-                            .cards
-                            .iter()
-                            .enumerate()
-                            .find(|(_, c)| c.slc == slc && c.band == "mba" && c.kind == "com")
-                        {
-                            active_cards.set(com_idx);
+                "scr" | "pro" => {
+                    let mba = self
+                        .state
+                        .cards
+                        .iter()
+                        .enumerate()
+                        .find(|(_, c)| c.slc == slc && c.band == "mba" && (c.kind == "com" || c.kind == "rmo"));
+                    if let Some((mba_idx, mba_card)) = mba {
+                        active_cards.set(mba_idx);
+                        if mba_card.kind == "com" {
                             for (ci, c) in self.state.cards.iter().enumerate() {
-                                if c.slc == slc && matches!(c.kind.as_str(), "scr" | "pro") {
+                                if c.slc == slc && matches!(c.kind.as_str(), "evt" | "err") {
                                     active_cards.set(ci);
                                 }
                             }
+                        } else if mba_card.kind == "rmo" {
+                            link_direct(&mba_card.id, &mut active_cards, &mut active_joins);
                         }
                     }
-                    "rmo" => {
+                }
+                "evt" | "err" => {
+                    if let Some((com_idx, _)) = self
+                        .state
+                        .cards
+                        .iter()
+                        .enumerate()
+                        .find(|(_, c)| c.slc == slc && c.band == "mba" && c.kind == "com")
+                    {
+                        active_cards.set(com_idx);
                         for (ci, c) in self.state.cards.iter().enumerate() {
                             if c.slc == slc && matches!(c.kind.as_str(), "scr" | "pro") {
                                 active_cards.set(ci);
                             }
                         }
                     }
-                    _ => {}
                 }
+                "rmo" => {
+                    for (ci, c) in self.state.cards.iter().enumerate() {
+                        if c.slc == slc && matches!(c.kind.as_str(), "scr" | "pro") {
+                            active_cards.set(ci);
+                        }
+                    }
+                }
+                _ => {}
             }
-            return HighlightFilter {
-                active: true,
-                focus_fade: self.focus_fade,
-                active_joins,
-                active_cards,
-            };
         }
-
-        HighlightFilter {
-            active: false,
-            focus_fade: self.focus_fade,
-            active_joins: BitSet::default(),
-            active_cards: BitSet::default(),
-        }
+        (active_cards, active_joins)
     }
 
-    fn render_card(&self, card_idx: usize, filter: &HighlightFilter, cx: &mut Context<Self>) -> AnyElement {
+    /// Computes active highlight bitsets + optional property/MAP hot-sets for O(1) repaint.
+    fn current_highlight(&self) -> (HighlightFilter, Option<HashSet<(usize, String, String)>>, HashSet<usize>) {
+        if let Some(ar) = &self.active_replay
+            && let Some(fam) = self.replay_index.get(ar.rmo_card_idx)
+            && let Some(st) = fam.steps.get(ar.step_idx)
+        {
+            return (
+                HighlightFilter {
+                    active: true,
+                    focus_fade: self.focus_fade,
+                    active_joins: st.active_joins.clone(),
+                    active_cards: st.active_cards.clone(),
+                },
+                None,
+                HashSet::new(),
+            );
+        }
+
+        if let Some(target) = self.lock_target.as_ref().or(self.hover_target.as_ref()) {
+            match target {
+                FocusTarget::Card { card_idx } => {
+                    let (active_cards, active_joins) = self.focus_card_highlight(*card_idx);
+                    return (
+                        HighlightFilter {
+                            active: true,
+                            focus_fade: self.focus_fade,
+                            active_joins,
+                            active_cards,
+                        },
+                        None,
+                        HashSet::new(),
+                    );
+                }
+                FocusTarget::Prop {
+                    card_idx,
+                    prop,
+                    value,
+                } => {
+                    let trace = self.prop_graph.trace_site(&self.state, *card_idx, prop, value);
+                    return (
+                        HighlightFilter {
+                            active: true,
+                            focus_fade: self.focus_fade,
+                            active_joins: trace.active_joins,
+                            active_cards: trace.active_cards,
+                        },
+                        Some(trace.hot_sites),
+                        trace.hot_maps,
+                    );
+                }
+                FocusTarget::Map { slc } => {
+                    let trace = self.prop_graph.trace_map(&self.state, *slc);
+                    return (
+                        HighlightFilter {
+                            active: true,
+                            focus_fade: self.focus_fade,
+                            active_joins: trace.active_joins,
+                            active_cards: trace.active_cards,
+                        },
+                        Some(trace.hot_sites),
+                        trace.hot_maps,
+                    );
+                }
+                FocusTarget::Connector { join_idxs, .. } => {
+                    let mut active_cards = BitSet::with_capacity(self.state.cards.len());
+                    let mut active_joins = BitSet::with_capacity(self.state.joins.len());
+                    for &jid in join_idxs {
+                        active_joins.set(jid);
+                        if let Some(j) = self.state.joins.get(jid) {
+                            if let Some(&fi) = self.state.card_by_id.get(&j.from_id) {
+                                active_cards.set(fi);
+                            }
+                            if let Some(&ti) = self.state.card_by_id.get(&j.to_id) {
+                                active_cards.set(ti);
+                            }
+                        }
+                    }
+                    return (
+                        HighlightFilter {
+                            active: true,
+                            focus_fade: self.focus_fade,
+                            active_joins,
+                            active_cards,
+                        },
+                        None,
+                        HashSet::new(),
+                    );
+                }
+            }
+        }
+
+        (
+            HighlightFilter {
+                active: false,
+                focus_fade: self.focus_fade,
+                active_joins: BitSet::default(),
+                active_cards: BitSet::default(),
+            },
+            None,
+            HashSet::new(),
+        )
+    }
+
+    fn render_card(
+        &self,
+        card_idx: usize,
+        filter: &HighlightFilter,
+        hot_sites: Option<&HashSet<(usize, String, String)>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let card: &Card = &self.state.cards[card_idx];
         let rect = self.layout.card_rects[card_idx];
         let s_scale = self.config.scale;
-        let has_replay = card.kind == "rmo" && self.replay_index.get(card_idx).is_some();
+        let has_replay =
+            !self.editing && card.kind == "rmo" && self.replay_index.get(card_idx).is_some();
         let is_replaying = self
             .active_replay
             .as_ref()
             .is_some_and(|r| r.rmo_card_idx == card_idx);
-        let is_locked = self.lock_card_idx == Some(card_idx);
+        let is_locked = match &self.lock_target {
+            Some(FocusTarget::Card { card_idx: li }) => *li == card_idx,
+            Some(FocusTarget::Prop { card_idx: li, .. }) => *li == card_idx,
+            _ => false,
+        };
         let is_picker_target = self
             .connect_picker_card_id
             .as_deref()
@@ -1008,11 +1645,23 @@ impl EmdBoardView {
                     return;
                 }
                 if *hovered {
-                    this.hover_card_idx = Some(card_idx);
-                } else if this.hover_card_idx == Some(card_idx) {
-                    this.hover_card_idx = None;
+                    if this.hover_card_raw != Some(card_idx) {
+                        this.hover_card_raw = Some(card_idx);
+                        cx.notify();
+                    }
+                    if this.hover_cards && !this.editing {
+                        this.schedule_hover(Some(FocusTarget::Card { card_idx }), cx);
+                    }
+                } else {
+                    if this.hover_card_raw == Some(card_idx) {
+                        this.hover_card_raw = None;
+                        cx.notify();
+                    }
+                    if matches!(this.hover_target, Some(FocusTarget::Card { card_idx: hi }) if hi == card_idx)
+                    {
+                        this.schedule_hover(None, cx);
+                    }
                 }
-                cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1028,12 +1677,9 @@ impl EmdBoardView {
                         this.toggle_join(cid_for_click.clone(), tgt_id.clone(), cx);
                         return;
                     }
-                    if this.lock_card_idx == Some(card_idx) {
-                        this.lock_card_idx = None;
-                    } else {
-                        this.lock_card_idx = Some(card_idx);
+                    if !this.editing {
+                        this.toggle_lock(FocusTarget::Card { card_idx }, cx);
                     }
-                    cx.notify();
                 }),
             );
 
@@ -1158,7 +1804,7 @@ impl EmdBoardView {
                 )
             })
             .when(
-                has_replay && (is_replaying || self.hover_card_idx == Some(card_idx)),
+                has_replay && (is_replaying || self.hover_card_raw == Some(card_idx)),
                 |d| {
                     let icon_sz = (15.0 * s_scale).clamp(12.0, 22.0);
                     d.child(
@@ -1188,6 +1834,52 @@ impl EmdBoardView {
                     )
                 },
             )
+            .when(self.editing, |d| {
+                let is_open = self
+                    .card_editor
+                    .as_ref()
+                    .is_some_and(|e| e.card_id == card.id);
+                let cid_ed = card.id.clone();
+                d.child(
+                    div()
+                        .id(("edit-card-btn", card_idx))
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(if is_open {
+                            rgb(0x2563eb)
+                        } else {
+                            rgb(0xffffff)
+                        })
+                        .border_1()
+                        .border_color(hsla(0.0, 0.0, 0.0, 0.16))
+                        .text_size(px(10.5))
+                        .font_weight(gpui_kit::FontWeight::BOLD)
+                        .text_color(if is_open {
+                            rgb(0xffffff)
+                        } else {
+                            text_primary().into()
+                        })
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_handle.focus(window, cx);
+                                if let Some(c) = this.state.card(&cid_ed).cloned() {
+                                    this.card_editor = Some(CardEditorState::from_card(&c));
+                                    this.connect_picker_card_id = None;
+                                    this.history_open = false;
+                                    this.settings_open = false;
+                                    this.help_open = false;
+                                    this.ast_open = false;
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .child("✎"),
+                )
+            })
             .when(self.editing && card.kind != "scr", |d| {
                 let cid = card.id.clone();
                 d.child(
@@ -1217,6 +1909,7 @@ impl EmdBoardView {
 
         card_div = card_div.child(header);
 
+        let view_interactive = !self.editing && self.active_replay.is_none();
         // Card Body
         if card.kind == "pro" {
             card_div = card_div.child(
@@ -1231,11 +1924,47 @@ impl EmdBoardView {
             );
         } else if card.kind == "scr" {
             if let Some(wire) = &card.wire {
-                card_div = card_div.child(
-                    div()
-                        .p(px(6.0 * s_scale))
-                        .child(render_wireframe(wire, s_scale)),
+                let wf = render_wireframe_interactive(
+                    card_idx,
+                    wire,
+                    s_scale,
+                    view_interactive,
+                    hot_sites,
+                    cx,
+                    |this, hovered, ci, prop, val, _window, cx| {
+                        if !this.hover_values {
+                            return;
+                        }
+                        if hovered {
+                            this.schedule_hover(
+                                Some(FocusTarget::Prop {
+                                    card_idx: ci,
+                                    prop,
+                                    value: val,
+                                }),
+                                cx,
+                            );
+                        } else if matches!(
+                            &this.hover_target,
+                            Some(FocusTarget::Prop { card_idx: hi, prop: hp, value: hv })
+                                if *hi == ci && hp == &prop && hv == &val
+                        ) {
+                            this.schedule_hover(None, cx);
+                        }
+                    },
+                    |this, ci, prop, val, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.toggle_lock(
+                            FocusTarget::Prop {
+                                card_idx: ci,
+                                prop,
+                                value: val,
+                            },
+                            cx,
+                        );
+                    },
                 );
+                card_div = card_div.child(div().p(px(6.0 * s_scale)).child(wf));
             }
         } else if is_replaying
             && let Some(snap) = self
@@ -1253,13 +1982,54 @@ impl EmdBoardView {
                     .children(render_rmo_snapshot_body(snap, s_scale)),
             );
         } else {
+            let body_nodes = render_card_data_body_interactive(
+                card_idx,
+                &card.props,
+                &card.collections,
+                s_scale,
+                view_interactive,
+                hot_sites,
+                cx,
+                |this, hovered, ci, prop, val, _window, cx| {
+                    if !this.hover_values {
+                        return;
+                    }
+                    if hovered {
+                        this.schedule_hover(
+                            Some(FocusTarget::Prop {
+                                card_idx: ci,
+                                prop,
+                                value: val,
+                            }),
+                            cx,
+                        );
+                    } else if matches!(
+                        &this.hover_target,
+                        Some(FocusTarget::Prop { card_idx: hi, prop: hp, value: hv })
+                            if *hi == ci && hp == &prop && hv == &val
+                    ) {
+                        this.schedule_hover(None, cx);
+                    }
+                },
+                |this, ci, prop, val, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.toggle_lock(
+                        FocusTarget::Prop {
+                            card_idx: ci,
+                            prop,
+                            value: val,
+                        },
+                        cx,
+                    );
+                },
+            );
             card_div = card_div.child(
                 div()
                     .p(px(7.0 * s_scale))
                     .flex()
                     .flex_col()
                     .gap(px(4.0 * s_scale))
-                    .children(render_card_data_body(&card.props, &card.collections, s_scale)),
+                    .children(body_nodes),
             );
         }
 
@@ -1272,6 +2042,8 @@ impl EmdBoardView {
         ox: f32,
         oy: f32,
         filter: &HighlightFilter,
+        hot_sites: Option<&HashSet<(usize, String, String)>>,
+        hot_maps: &HashSet<usize>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
@@ -1436,7 +2208,7 @@ impl EmdBoardView {
                 } else {
                     cell = cell.pt(px(8.0 * s_scale));
                     for &c_idx in cards_here {
-                        cell = cell.child(self.render_card(c_idx, filter, cx));
+                        cell = cell.child(self.render_card(c_idx, filter, hot_sites, cx));
                     }
                     let mut bottom_shafts = Vec::new();
                     let has_center_inbound = u_inbound.iter().any(|p| {
@@ -1586,20 +2358,111 @@ impl EmdBoardView {
                     cell = cell.child(paint_ports_gap_fixed(tile * 2.0, tile, top_shafts));
                 }
 
-                cell = cell.child(self.render_card(c_idx, filter, cx));
+                cell = cell.child(self.render_card(c_idx, filter, hot_sites, cx));
 
+                let mut slice_has_map = false;
                 for m in self.state.maps.iter().filter(|m| m.slc == s) {
+                    slice_has_map = true;
+                    let map_target = EditTarget::MapNote(s);
+                    let map_draft = self.inline_draft_for(&map_target).map(|d| format!("{d}|"));
+                    let is_map_locked =
+                        matches!(self.lock_target, Some(FocusTarget::Map { slc }) if slc == s);
+                    let is_map_hot = is_map_locked || hot_maps.contains(&s);
+                    let map_text = m.text.clone();
+                    let mut map_el = div()
+                        .id(("mba-map-note", s))
+                        .mt(px(3.0))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .bg(map_bg())
+                        .border_1()
+                        .border_color(if is_map_hot {
+                            prop_hot_border()
+                        } else {
+                            rgb(0xe8d56a).into()
+                        })
+                        .when(filter.active && !hot_maps.is_empty() && !is_map_hot, |d| {
+                            d.opacity(self.focus_fade)
+                        })
+                        .text_size(px((11.0 * s_scale).clamp(8.5, 16.0)))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(map_fg())
+                        .cursor_pointer()
+                        .child(map_draft.unwrap_or_else(|| map_text.clone()));
+
+                    if self.editing {
+                        map_el = map_el.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_handle.focus(window, cx);
+                                this.start_inline_edit(
+                                    EditTarget::MapNote(s),
+                                    map_text.clone(),
+                                    cx,
+                                );
+                            }),
+                        );
+                    } else if self.active_replay.is_none() {
+                        map_el = map_el
+                            .on_hover(cx.listener(move |this, hovered, _window, cx| {
+                                if !this.hover_values {
+                                    return;
+                                }
+                                if *hovered {
+                                    this.schedule_hover(Some(FocusTarget::Map { slc: s }), cx);
+                                } else if matches!(this.hover_target, Some(FocusTarget::Map { slc }) if slc == s)
+                                {
+                                    this.schedule_hover(None, cx);
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.focus_handle.focus(window, cx);
+                                    this.toggle_lock(FocusTarget::Map { slc: s }, cx);
+                                }),
+                            );
+                    }
+                    cell = cell.child(map_el);
+                }
+
+                if self.editing && !slice_has_map && (c.kind == "com" || c.kind == "rmo") {
+                    let map_target = EditTarget::MapNote(s);
+                    let map_draft = self.inline_draft_for(&map_target).map(|d| format!("{d}|"));
                     cell = cell.child(
                         div()
+                            .id(("add-map-btn", s))
                             .mt(px(3.0))
                             .px(px(6.0))
-                            .py(px(2.0))
+                            .py(px(1.5))
                             .rounded(px(4.0))
+                            .border_1()
+                            .border_color(if map_draft.is_some() {
+                                rgb(0x2563eb)
+                            } else {
+                                rgb(0xe2c75a)
+                            })
                             .bg(map_bg())
-                            .text_size(px((11.0 * s_scale).clamp(8.5, 16.0)))
+                            .text_size(px(10.0))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(map_fg())
-                            .child(m.text.clone()),
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.focus_handle.focus(window, cx);
+                                    this.start_inline_edit(
+                                        EditTarget::MapNote(s),
+                                        "MAP Note: srcProp → dstProp".into(),
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(map_draft.unwrap_or_else(|| "+ MAP".to_string())),
                     );
                 }
 
@@ -1726,7 +2589,7 @@ impl EmdBoardView {
                         }],
                     ));
                     for &c_idx in cards_here {
-                        cell = cell.child(self.render_card(c_idx, filter, cx));
+                        cell = cell.child(self.render_card(c_idx, filter, hot_sites, cx));
                     }
                 }
                 out.push(cell.into_any_element());
@@ -1743,85 +2606,90 @@ impl EmdBoardView {
                 let x = self.layout.col_x[si] - ox;
                 let w = self.layout.col_w[si];
                 let gwts: Vec<_> = self.state.gwts.iter().filter(|g| g.slc == s).collect();
-                if gwts.is_empty() {
+                if gwts.is_empty() && !self.editing {
                     continue;
                 }
-                let timelines = gwts.into_iter().map(|g| {
-                    let mut tl_cards: Vec<AnyElement> = Vec::new();
-                    for (ci, gc) in g.cards.iter().enumerate() {
-                        if ci > 0 {
-                            tl_cards.push(paint_ports_gap_fixed(
-                                tile * 2.0,
-                                tile,
-                                vec![PortShaft {
-                                    rel_x: None,
-                                    arrow_up: false,
-                                    arrow_down: true,
-                                    alpha: 1.0,
-                                    hot: false,
-                                }],
-                            ));
-                        }
-                        let (hdr_bg, body_bg) = card_colors(&gc.kind);
-                        tl_cards.push(
-                            div()
-                                .w(px((w - 16.0 * s_scale).max(180.0 * s_scale)))
-                                .rounded(px(4.0))
-                                .border_1()
-                                .border_color(border_subtle())
-                                .bg(body_bg)
-                                .shadow_sm()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .px(px(8.0 * s_scale))
-                                        .py(px(4.5 * s_scale))
-                                        .bg(hdr_bg)
-                                        .text_size(px((12.0 * s_scale).clamp(9.0, 18.0)))
-                                        .font_weight(gpui_kit::FontWeight::BOLD)
-                                        .text_color(text_primary())
-                                        .child(gc.title.clone()),
-                                )
-                                .when(!gc.props.is_empty() || !gc.collections.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .p(px(6.0 * s_scale))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(4.0 * s_scale))
-                                            .children(render_rmo_snapshot_body(gc, s_scale)),
-                                    )
-                                })
-                                .into_any_element(),
-                        );
-                    }
-
-                    div()
-                        .w(px(w - 10.0))
-                        .p(px(5.0))
-                        .rounded(px(4.0))
-                        .when(g.is_emd, |d| {
-                            d.border_1()
-                                .border_color(rgb(0xa8c9b4))
-                                .bg(hsla(0.38, 0.28, 0.96, 0.45))
-                        })
-                        .opacity(gwt_alpha)
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .when(g.is_emd, |d| {
-                            d.child(
+                let timelines: Vec<AnyElement> = gwts
+                    .into_iter()
+                    .map(|g| {
+                        let mut tl_cards: Vec<AnyElement> = Vec::new();
+                        for (ci, gc) in g.cards.iter().enumerate() {
+                            if ci > 0 {
+                                tl_cards.push(paint_ports_gap_fixed(
+                                    tile * 2.0,
+                                    tile,
+                                    vec![PortShaft {
+                                        rel_x: None,
+                                        arrow_up: false,
+                                        arrow_down: true,
+                                        alpha: 1.0,
+                                        hot: false,
+                                    }],
+                                ));
+                            }
+                            let (hdr_bg, body_bg) = card_colors(&gc.kind);
+                            tl_cards.push(
                                 div()
-                                    .w_full()
-                                    .mb(px(4.0))
-                                    .text_size(px((10.5 * s_scale).clamp(8.5, 14.0)))
-                                    .font_weight(gpui_kit::FontWeight::BOLD)
-                                    .text_color(rgb(0x5a7a64))
-                                    .child("EMD GWT"),
-                            )
-                        })
-                        .children(tl_cards)
-                });
+                                    .w(px((w - 16.0 * s_scale).max(180.0 * s_scale)))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(border_subtle())
+                                    .bg(body_bg)
+                                    .shadow_sm()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .px(px(8.0 * s_scale))
+                                            .py(px(4.5 * s_scale))
+                                            .bg(hdr_bg)
+                                            .text_size(px((12.0 * s_scale).clamp(9.0, 18.0)))
+                                            .font_weight(gpui_kit::FontWeight::BOLD)
+                                            .text_color(text_primary())
+                                            .child(gc.title.clone()),
+                                    )
+                                    .when(!gc.props.is_empty() || !gc.collections.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .p(px(6.0 * s_scale))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0 * s_scale))
+                                                .children(render_rmo_snapshot_body(gc, s_scale)),
+                                        )
+                                    })
+                                    .into_any_element(),
+                            );
+                        }
+
+                        div()
+                            .w(px(w - 10.0))
+                            .p(px(5.0))
+                            .rounded(px(4.0))
+                            .when(g.is_emd, |d| {
+                                d.border_1()
+                                    .border_color(rgb(0xa8c9b4))
+                                    .bg(hsla(0.38, 0.28, 0.96, 0.45))
+                            })
+                            .opacity(gwt_alpha)
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .when(g.is_emd, |d| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .mb(px(4.0))
+                                        .text_size(px((10.5 * s_scale).clamp(8.5, 14.0)))
+                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .text_color(rgb(0x5a7a64))
+                                        .child("EMD GWT"),
+                                )
+                            })
+                            .children(tl_cards)
+                            .into_any_element()
+                    })
+                    .collect();
+
                 out.push(
                     div()
                         .absolute()
@@ -1831,6 +2699,32 @@ impl EmdBoardView {
                         .flex_col()
                         .gap(px(8.0))
                         .children(timelines)
+                        .when(self.editing, |d| {
+                            d.child(
+                                div()
+                                    .id(("add-gwt-btn", s))
+                                    .w(px((w - 20.0).max(80.0)))
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(border_subtle())
+                                    .bg(rgb(0xf8fafc))
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x1d4ed8))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            this.add_starter_gwt(s, cx);
+                                        }),
+                                    )
+                                    .child("+ GWT"),
+                            )
+                        })
                         .into_any_element(),
                 );
             }
@@ -2167,6 +3061,8 @@ impl EmdBoardView {
                             cx.stop_propagation();
                             this.settings_open = !this.settings_open;
                             this.history_open = false;
+                            this.help_open = false;
+                            this.ast_open = false;
                             cx.notify();
                         }),
                     ),
@@ -2180,6 +3076,8 @@ impl EmdBoardView {
                             cx.stop_propagation();
                             this.history_open = !this.history_open;
                             this.settings_open = false;
+                            this.help_open = false;
+                            this.ast_open = false;
                             cx.notify();
                         }),
                     ),
@@ -2187,7 +3085,7 @@ impl EmdBoardView {
             .child(
                 btn(
                     ("hud-edit", 3),
-                    if self.editing { "✎".to_string() } else { "✎ Edit".to_string() },
+                    if self.editing { "✓ Done".to_string() } else { "✎ Edit".to_string() },
                     self.editing,
                 )
                 .px(px(7.0))
@@ -2199,12 +3097,96 @@ impl EmdBoardView {
                         this.editing = !this.editing;
                         if !this.editing {
                             this.commit_inline_edit(cx);
+                            this.card_editor = None;
+                            this.connect_picker_card_id = None;
+                        } else {
+                            this.lock_target = None;
+                            this.hover_target = None;
+                            this.active_replay = None;
                         }
                         cx.notify();
                     }),
                 ),
+            )
+            .child(
+                btn(("hud-ast", 4), "AST".to_string(), self.ast_open)
+                    .px(px(7.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.ast_open = !this.ast_open;
+                            this.settings_open = false;
+                            this.history_open = false;
+                            this.help_open = false;
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                btn(("hud-help", 5), "?".to_string(), self.help_open)
+                    .px(px(7.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.help_open = !this.help_open;
+                            this.settings_open = false;
+                            this.history_open = false;
+                            this.ast_open = false;
+                            cx.notify();
+                        }),
+                    ),
             );
         out.push(toolbar.into_any_element());
+
+        if let Some(title_draft) = self.inline_draft_for(&EditTarget::BoardTitle) {
+            out.push(
+                deferred(
+                    div()
+                        .absolute()
+                        .left(px(10.0))
+                        .top(px(42.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(rgb(0x2563eb))
+                        .bg(rgb(0xffffff))
+                        .shadow_md()
+                        .text_size(px(12.0))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(text_primary())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(format!("Board Title: {title_draft}| · Enter saves · Esc cancels")),
+                )
+                .with_priority(24)
+                .into_any_element(),
+            );
+        }
+
+        if self.lock_target.is_some() && !self.editing && self.active_replay.is_none() {
+            let label = self.lock_label();
+            let bar = render_unlock_bar(
+                label,
+                self.lock_instance_idx,
+                self.lock_instances.len(),
+                cx,
+                |this, delta, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.step_lock_instance(delta, cx);
+                },
+                |this, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.clear_lock(cx);
+                },
+            );
+            out.push(
+                deferred(div().absolute().right(px(12.0)).top(px(10.0)).child(bar))
+                    .with_priority(22)
+                    .into_any_element(),
+            );
+        }
 
         if self.editing {
             let authoring_bar = div()
@@ -2544,218 +3526,125 @@ impl EmdBoardView {
             out.push(pop.into_any_element());
         }
 
-        // Settings popover (Scale zoom, Connector tile size, Focus fade — matching web Settings)
+        // Settings popover (Board Title, Scale zoom, Connector tiles, Focus fade, Hover highlights, Exports)
         if self.settings_open {
-            let pop = deferred(
-                div()
-                    .absolute()
-                    .left(px(10.0))
-                    .top(px(42.0))
-                    .w(px(300.0))
-                    .p(px(10.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(rgb(0x94a3b8))
-                    .bg(rgb(0xffffff))
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(gpui_kit::FontWeight::BOLD)
-                            .child("Board Display"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(text_muted())
-                            .child(format!("{} · store: {}", self.state.title, self.store_label)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .child(format!("Scale: {:.0}%", self.config.scale * 100.0)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(4.0))
-                                    .child(
-                                        btn(("scale-down", 1), "−".into(), false).on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.config.scale = (this.config.scale - 0.1).max(0.2);
-                                                this.recompute_layout();
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        btn(("scale-reset", 2), "100%".into(), false).on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.config.scale = 1.0;
-                                                this.recompute_layout();
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        btn(("scale-up", 3), "+".into(), false).on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.config.scale = (this.config.scale + 0.1).min(3.0);
-                                                this.recompute_layout();
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .justify_between()
-                                    .items_center()
-                                    .child(
-                                        div().text_size(px(12.0)).child(format!(
-                                            "Connector tiles: {:.0}px",
-                                            self.config.tile
-                                        )),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .gap(px(4.0))
-                                            .child(
-                                                btn(("tile-down", 1), "−".into(), false)
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(|this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            this.config.tile =
-                                                                (this.config.tile - 2.0).max(4.0);
-                                                            this.recompute_layout();
-                                                            cx.notify();
-                                                        }),
-                                                    ),
-                                            )
-                                            .child(
-                                                btn(("tile-up", 2), "+".into(), false)
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(|this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            this.config.tile =
-                                                                (this.config.tile + 2.0).min(32.0);
-                                                            this.recompute_layout();
-                                                            cx.notify();
-                                                        }),
-                                                    ),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .gap(px(4.0))
-                                    .children([6.0f32, 8.0, 12.0, 16.0, 24.0, 32.0].into_iter().enumerate().map(
-                                        |(idx, preset)| {
-                                            let active = (self.config.tile - preset).abs() < 0.5;
-                                            btn(
-                                                ("tile-preset", idx + 10),
-                                                format!("{}px", preset as u32),
-                                                active,
-                                            )
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.config.tile = preset;
-                                                    this.recompute_layout();
-                                                    cx.notify();
-                                                }),
-                                            )
-                                        },
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div().text_size(px(12.0)).child(format!(
-                                    "Focus fade: {:.0}%",
-                                    self.focus_fade * 100.0
-                                )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(4.0))
-                                    .child(
-                                        btn(("fade-down", 1), "−".into(), false).on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.focus_fade = (this.focus_fade - 0.1).max(0.0);
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        btn(("fade-reset", 2), "20%".into(), false).on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.focus_fade = 0.2;
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        btn(("fade-up", 3), "+".into(), false).on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.focus_fade = (this.focus_fade + 0.1).min(1.0);
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    ),
-                            ),
-                    ),
-            )
-            .with_priority(15);
-            out.push(pop.into_any_element());
+            #[cfg(not(target_arch = "wasm32"))]
+            let native_export_enabled = true;
+            #[cfg(target_arch = "wasm32")]
+            let native_export_enabled = false;
+            out.push(render_settings_popover(
+                SettingsViewData {
+                    title: self.state.title.clone(),
+                    store_label: self.store_label.clone(),
+                    scale: self.config.scale,
+                    tile: self.config.tile,
+                    focus_fade: self.focus_fade,
+                    hover_connectors: self.hover_connectors,
+                    hover_values: self.hover_values,
+                    hover_cards: self.hover_cards,
+                    clipped_ends_cue: self.clipped_ends_cue,
+                    hover_delay_ms: self.hover_delay_ms,
+                    native_export_enabled,
+                },
+                cx,
+                |this, act, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.handle_settings_action(act, cx);
+                },
+            ));
+        }
+
+        if self.help_open {
+            out.push(render_help_popover(
+                &self.state,
+                self.log.len(),
+                cx,
+                |this, _window, cx| {
+                    this.help_open = false;
+                    cx.notify();
+                },
+            ));
+        }
+
+        if self.ast_open {
+            #[cfg(not(target_arch = "wasm32"))]
+            let native_export_enabled = true;
+            #[cfg(target_arch = "wasm32")]
+            let native_export_enabled = false;
+            let md = state_to_emd_markdown(&self.state);
+            out.push(render_ast_popover(
+                md,
+                native_export_enabled,
+                cx,
+                |this, _window, cx| {
+                    let md_copy = state_to_emd_markdown(&this.state);
+                    cx.write_to_clipboard(ClipboardItem::new_string(md_copy));
+                    this.export_toast = Some("Copied EMD.md to clipboard".to_string());
+                    cx.notify();
+                },
+                |this, _window, cx| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    this.export_file(ExportKind::Markdown, cx);
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = (this, cx);
+                },
+                |this, _window, cx| {
+                    this.ast_open = false;
+                    cx.notify();
+                },
+            ));
+        }
+
+        if let Some(ed) = &self.card_editor {
+            out.push(render_card_editor_popover(
+                ed,
+                &self.state.usrs,
+                &self.state.svcs,
+                cx,
+                |this, act, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.handle_card_editor_action(act, cx);
+                },
+            ));
+        }
+
+        if let Some(msg) = &self.export_toast {
+            out.push(
+                deferred(
+                    div()
+                        .id("export-toast")
+                        .absolute()
+                        .right(px(14.0))
+                        .top(px(46.0))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(rgb(0x16a34a))
+                        .bg(rgb(0xf0fdf4))
+                        .shadow_md()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(11.5))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(rgb(0x166534))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.export_toast = None;
+                                cx.notify();
+                            }),
+                        )
+                        .child(msg.clone())
+                        .child("×"),
+                )
+                .with_priority(26)
+                .into_any_element(),
+            );
         }
 
         // Bottom-left always-visible History Scrubber + telemetry badge
@@ -2830,6 +3719,8 @@ impl EmdBoardView {
                         this.focus_handle.focus(window, cx);
                         this.history_open = !this.history_open;
                         this.settings_open = false;
+                        this.help_open = false;
+                        this.ast_open = false;
                         this.connect_picker_card_id = None;
                         cx.notify();
                     }),
@@ -2865,7 +3756,7 @@ impl Render for EmdBoardView {
         self.clamp_scroll();
 
         let vis = self.layout.visible_slices(self.scroll_x, self.viewport_w);
-        let filter = self.current_highlight();
+        let (filter, hot_sites, hot_maps) = self.current_highlight();
         let ox = self.scroll_x;
         let oy = self.scroll_y;
 
@@ -2880,17 +3771,61 @@ impl Render for EmdBoardView {
             self.layout.col_x[*vis.end()]
         };
 
-        let mut slice_elements =
-            self.render_visible_slice_cells(vis.clone(), ox, oy, &filter, cx);
+        let mut slice_elements = self.render_visible_slice_cells(
+            vis.clone(),
+            ox,
+            oy,
+            &filter,
+            hot_sites.as_ref(),
+            &hot_maps,
+            cx,
+        );
 
-        // Dual-band connector GPU canvases (strictly clipped to [vis_x0, vis_x1])
+        // Interactive Dual-band connector GPU canvases (strictly clipped to [vis_x0, vis_x1])
         let band_w = (vis_x1 - vis_x0).max(1.0);
         if self.layout.slices > 0 {
             let tile = self.config.tile;
+            let upper_y_top = self.layout.upper_conn_y;
+            let upper_h = self.layout.upper_band.band_height.max(12.0);
             let upper_el = div()
+                .id("upper-conn-band")
                 .absolute()
                 .left(px(vis_x0 - ox))
-                .top(px(self.layout.upper_conn_y - oy))
+                .top(px(upper_y_top - oy))
+                .w(px(band_w))
+                .h(px(upper_h))
+                .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                    if !*hovered && matches!(this.hover_target, Some(FocusTarget::Connector { .. })) {
+                        this.schedule_hover(None, cx);
+                    }
+                }))
+                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _window, cx| {
+                    let band = this.layout.upper_band.clone();
+                    this.handle_band_hover(
+                        &band,
+                        vis_x0,
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                        upper_y_top,
+                        cx,
+                    );
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        let pos_x = f32::from(ev.position.x);
+                        let pos_y = f32::from(ev.position.y);
+                        let band_x = pos_x + this.scroll_x;
+                        let band_y = pos_y + this.scroll_y - upper_y_top;
+                        let tol = (this.config.tile * 0.6).max(6.0);
+                        if !this.editing && this.layout.upper_band.hit_test(band_x, band_y, tol).is_some() {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            let band = this.layout.upper_band.clone();
+                            this.handle_band_click(&band, pos_x, pos_y, upper_y_top, cx);
+                        }
+                    }),
+                )
                 .child(paint_band_canvas(
                     self.layout.upper_band.clone(),
                     vis_x0,
@@ -2901,10 +3836,48 @@ impl Render for EmdBoardView {
                     filter.clone(),
                 ))
                 .into_any_element();
+
+            let lower_y_top = self.layout.lower_conn_y;
+            let lower_h = self.layout.lower_band.band_height.max(12.0);
             let lower_el = div()
+                .id("lower-conn-band")
                 .absolute()
                 .left(px(vis_x0 - ox))
-                .top(px(self.layout.lower_conn_y - oy))
+                .top(px(lower_y_top - oy))
+                .w(px(band_w))
+                .h(px(lower_h))
+                .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                    if !*hovered && matches!(this.hover_target, Some(FocusTarget::Connector { .. })) {
+                        this.schedule_hover(None, cx);
+                    }
+                }))
+                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _window, cx| {
+                    let band = this.layout.lower_band.clone();
+                    this.handle_band_hover(
+                        &band,
+                        vis_x0,
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                        lower_y_top,
+                        cx,
+                    );
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        let pos_x = f32::from(ev.position.x);
+                        let pos_y = f32::from(ev.position.y);
+                        let band_x = pos_x + this.scroll_x;
+                        let band_y = pos_y + this.scroll_y - lower_y_top;
+                        let tol = (this.config.tile * 0.6).max(6.0);
+                        if !this.editing && this.layout.lower_band.hit_test(band_x, band_y, tol).is_some() {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            let band = this.layout.lower_band.clone();
+                            this.handle_band_click(&band, pos_x, pos_y, lower_y_top, cx);
+                        }
+                    }),
+                )
                 .child(paint_band_canvas(
                     self.layout.lower_band.clone(),
                     vis_x0,
@@ -2918,6 +3891,30 @@ impl Render for EmdBoardView {
             slice_elements.push(upper_el);
             slice_elements.push(lower_el);
         }
+
+        let clipped_cues_overlay = if self.clipped_ends_cue
+            && self.lock_target.is_none()
+            && !self.editing
+            && self.active_replay.is_none()
+            && let Some(FocusTarget::Connector {
+                join_idxs,
+                is_horizontal: true,
+            }) = &self.hover_target
+        {
+            let cues = collect_clipped_cues(
+                &self.state,
+                &self.layout,
+                join_idxs,
+                self.hover_pointer.0,
+                ox,
+                oy,
+                self.viewport_w,
+                self.viewport_h,
+            );
+            render_clipped_end_cues(&cues, self.hover_pointer, self.viewport_w, self.viewport_h)
+        } else {
+            None
+        };
 
         let sticky = self.render_sticky_chrome(vis, ox, oy, cx);
         let hud = self.render_hud(cx);
@@ -3152,6 +4149,16 @@ impl Render for EmdBoardView {
             .overflow_hidden()
             .bg(board_bg())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
+                this.hover_pointer = (f32::from(ev.position.x), f32::from(ev.position.y));
+                if this.panning {
+                    let dx = this.pan_last.0 - this.hover_pointer.0;
+                    let dy = this.pan_last.1 - this.hover_pointer.1;
+                    this.pan_last = this.hover_pointer;
+                    this.scroll_x += dx;
+                    this.scroll_y += dy;
+                    this.clamp_scroll();
+                    cx.notify();
+                }
                 if let Some(kind) = this.history_dragging {
                     let bounds = match kind {
                         ScrubTrackKind::Mini => this.mini_scrub_bounds.get(),
@@ -3171,10 +4178,26 @@ impl Render for EmdBoardView {
                     this.scroll_replay_tape(dy, cx);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.focus_handle.focus(window, cx);
+                    this.panning = true;
+                    this.pan_last = (f32::from(ev.position.x), f32::from(ev.position.y));
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
+                    this.panning = false;
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
                     this.history_dragging = None;
+                    this.panning = false;
                     if let Some(ar) = &mut this.active_replay {
                         ar.dragging = false;
                     }
@@ -3187,7 +4210,7 @@ impl Render for EmdBoardView {
                 };
                 if ev.modifiers.control {
                     let zoom = if dy < 0.0 { 0.08 } else { -0.08 };
-                    this.config.scale = (this.config.scale + zoom).clamp(0.3, 2.5);
+                    this.config.scale = (this.config.scale + zoom).clamp(0.2, 3.0);
                     this.recompute_layout();
                 } else if ev.modifiers.shift {
                     this.scroll_x += dy;
@@ -3208,10 +4231,15 @@ impl Render for EmdBoardView {
                     }
                     this.connect_picker_card_id = None;
                     this.history_dragging = None;
-                    this.lock_card_idx = None;
+                    this.lock_target = None;
+                    this.lock_instances.clear();
+                    this.hover_target = None;
+                    this.hover_gen = this.hover_gen.wrapping_add(1);
                     this.active_replay = None;
                     this.history_open = false;
                     this.settings_open = false;
+                    this.help_open = false;
+                    this.ast_open = false;
                     cx.notify();
                 }),
             )
@@ -3224,6 +4252,14 @@ impl Render for EmdBoardView {
                         "backspace" => {
                             if let Some(edit) = &mut this.inline_edit {
                                 edit.draft.pop();
+                                cx.notify();
+                            }
+                        }
+                        "v" if ev.keystroke.modifiers.control => {
+                            if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text())
+                                && let Some(edit) = &mut this.inline_edit
+                            {
+                                edit.draft.push_str(txt.trim());
                                 cx.notify();
                             }
                         }
@@ -3249,14 +4285,70 @@ impl Render for EmdBoardView {
                     }
                     return;
                 }
+                if this.card_editor.is_some() {
+                    match key {
+                        "escape" => {
+                            this.card_editor = None;
+                            cx.notify();
+                        }
+                        "enter" => {
+                            this.handle_card_editor_action(CardEditorAction::Apply, cx);
+                        }
+                        "tab" => {
+                            if let Some(ed) = &mut this.card_editor {
+                                ed.cycle_field(!ev.keystroke.modifiers.shift);
+                                cx.notify();
+                            }
+                        }
+                        "backspace" => {
+                            if let Some(ed) = &mut this.card_editor {
+                                ed.backspace_focused();
+                                cx.notify();
+                            }
+                        }
+                        "v" if ev.keystroke.modifiers.control => {
+                            if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text())
+                                && let Some(ed) = &mut this.card_editor
+                            {
+                                ed.push_str_to_focused(txt.trim());
+                                cx.notify();
+                            }
+                        }
+                        "space" => {
+                            if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt
+                                && let Some(ed) = &mut this.card_editor
+                            {
+                                ed.push_str_to_focused(" ");
+                                cx.notify();
+                            }
+                        }
+                        _ => {
+                            if !ev.keystroke.modifiers.control
+                                && !ev.keystroke.modifiers.alt
+                                && let Some(ch) = &ev.keystroke.key_char
+                                && ch.chars().all(|c| !c.is_control())
+                                && let Some(ed) = &mut this.card_editor
+                            {
+                                ed.push_str_to_focused(ch);
+                                cx.notify();
+                            }
+                        }
+                    }
+                    return;
+                }
                 match key {
                     "escape" => {
                         this.connect_picker_card_id = None;
                         this.history_dragging = None;
                         this.active_replay = None;
-                        this.lock_card_idx = None;
+                        this.lock_target = None;
+                        this.lock_instances.clear();
+                        this.hover_target = None;
+                        this.hover_gen = this.hover_gen.wrapping_add(1);
                         this.history_open = false;
                         this.settings_open = false;
+                        this.help_open = false;
+                        this.ast_open = false;
                         cx.notify();
                     }
                     "left" if this.history_open || ev.keystroke.modifiers.alt => {
@@ -3304,5 +4396,6 @@ impl Render for EmdBoardView {
             .children(hud)
             .when_some(connect_overlay, |d, el| d.child(el))
             .when_some(replay_overlay, |d, el| d.child(el))
+            .when_some(clipped_cues_overlay, |d, el| d.child(el))
     }
 }

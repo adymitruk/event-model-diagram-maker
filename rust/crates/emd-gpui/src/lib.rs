@@ -1,5 +1,7 @@
 pub mod board_view;
+pub mod card_editor;
 pub mod connectors_view;
+pub mod popovers;
 pub mod rmo_scrubber;
 pub mod theme;
 pub mod wireframe;

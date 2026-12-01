@@ -76,6 +76,14 @@ pub fn map_fg() -> Hsla {
     rgb(0x6e4f00).into()
 }
 
+pub fn prop_hot_bg() -> Hsla {
+    rgb(0xfff1a8).into()
+}
+
+pub fn prop_hot_border() -> Hsla {
+    rgb(0xd4a900).into()
+}
+
 pub fn com_data_fill() -> Hsla {
     rgb(0xcce6fb).into()
 }

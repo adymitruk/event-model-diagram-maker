@@ -101,6 +101,12 @@ impl ConnectorPrimitive {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectorHit {
+    pub join_idxs: Vec<usize>,
+    pub is_horizontal: bool,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ConnectorBand {
     pub band_count: usize,
@@ -119,6 +125,102 @@ impl ConnectorBand {
         self.primitives
             .iter()
             .filter(move |p| p.x_max() >= vis_x0 - 32.0 && p.x_min() <= vis_x1 + 32.0)
+    }
+
+    /// Hit-tests connector primitives in band-local `(board_x, band_local_y)` coordinates.
+    pub fn hit_test(&self, board_x: f32, band_y: f32, tol: f32) -> Option<ConnectorHit> {
+        for prim in self.visible_primitives(board_x - tol, board_x + tol) {
+            if let ConnectorPrimitive::HRun {
+                y,
+                x0,
+                x1,
+                join_idxs,
+            } = prim
+                && !join_idxs.is_empty()
+                && (band_y - *y).abs() <= tol
+                && board_x >= *x0 - tol
+                && board_x <= *x1 + tol
+            {
+                return Some(ConnectorHit {
+                    join_idxs: join_idxs.clone(),
+                    is_horizontal: true,
+                });
+            }
+        }
+        for prim in self.visible_primitives(board_x - tol, board_x + tol) {
+            if let ConnectorPrimitive::Hop {
+                x,
+                y,
+                size,
+                h_join_idxs,
+                v_join_idxs,
+                ..
+            } = prim
+                && board_x >= *x - tol * 0.5
+                && board_x <= *x + *size + tol * 0.5
+                && band_y >= *y - tol * 0.5
+                && band_y <= *y + *size + tol * 0.5
+            {
+                let dy_h = (band_y - (*y + *size * 0.5)).abs();
+                let dx_v = (board_x - (*x + *size * 0.5)).abs();
+                if dy_h <= dx_v && !h_join_idxs.is_empty() {
+                    return Some(ConnectorHit {
+                        join_idxs: h_join_idxs.clone(),
+                        is_horizontal: true,
+                    });
+                } else if !v_join_idxs.is_empty() {
+                    return Some(ConnectorHit {
+                        join_idxs: v_join_idxs.clone(),
+                        is_horizontal: false,
+                    });
+                } else if !h_join_idxs.is_empty() {
+                    return Some(ConnectorHit {
+                        join_idxs: h_join_idxs.clone(),
+                        is_horizontal: true,
+                    });
+                }
+            }
+        }
+        for prim in self.visible_primitives(board_x - tol, board_x + tol) {
+            if let ConnectorPrimitive::Elbow {
+                x,
+                y,
+                size,
+                join_idxs,
+                ..
+            } = prim
+                && !join_idxs.is_empty()
+                && board_x >= *x - tol * 0.5
+                && board_x <= *x + *size + tol * 0.5
+                && band_y >= *y - tol * 0.5
+                && band_y <= *y + *size + tol * 0.5
+            {
+                return Some(ConnectorHit {
+                    join_idxs: join_idxs.clone(),
+                    is_horizontal: true,
+                });
+            }
+        }
+        for prim in self.visible_primitives(board_x - tol, board_x + tol) {
+            if let ConnectorPrimitive::VShaft {
+                x,
+                y0,
+                y1,
+                join_idxs,
+                ..
+            } = prim
+                && !join_idxs.is_empty()
+                && (board_x - *x).abs() <= tol
+                && band_y >= *y0 - tol
+                && band_y <= *y1 + tol
+            {
+                return Some(ConnectorHit {
+                    join_idxs: join_idxs.clone(),
+                    is_horizontal: false,
+                });
+            }
+        }
+        None
     }
 }
 
@@ -637,5 +739,51 @@ fn emit_hopped_hrun(
             x1,
             join_idxs: h_join_idxs.to_vec(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hit_test_matches_hrun_and_vshaft_and_ignores_empty_space() {
+        let band = ConnectorBand {
+            band_count: 1,
+            band_height: 36.0,
+            y_top: 100.0,
+            primitives: vec![
+                ConnectorPrimitive::HRun {
+                    y: 12.0,
+                    x0: 40.0,
+                    x1: 180.0,
+                    join_idxs: vec![3],
+                },
+                ConnectorPrimitive::VShaft {
+                    x: 40.0,
+                    y0: 12.0,
+                    y1: 36.0,
+                    join_idxs: vec![7],
+                    local_cards: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            band.hit_test(100.0, 12.0, 6.0),
+            Some(ConnectorHit {
+                join_idxs: vec![3],
+                is_horizontal: true,
+            })
+        );
+        assert_eq!(
+            band.hit_test(40.0, 28.0, 6.0),
+            Some(ConnectorHit {
+                join_idxs: vec![7],
+                is_horizontal: false,
+            })
+        );
+        assert_eq!(band.hit_test(10.0, 10.0, 4.0), None);
     }
 }

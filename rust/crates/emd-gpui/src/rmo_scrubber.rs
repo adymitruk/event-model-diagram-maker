@@ -1,12 +1,15 @@
-use crate::theme::{border_subtle, evt_bg, evt_hdr, text_muted, text_primary};
+use crate::theme::{
+    border_subtle, evt_bg, evt_hdr, prop_hot_bg, prop_hot_border, text_muted, text_primary,
+};
 use emd_core::{Collection, GwtCard, Prop, RmoFamilyReplay};
 use emd_layout::{Rect, RmoTapeLayout, collection_col_widths};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    Styled, Window, canvas, deferred, div, hsla, px, rgb,
+    StatefulInteractiveElement, Styled, Window, canvas, deferred, div, hsla, px, rgb,
 };
+use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
 pub struct ActiveReplay {
@@ -57,41 +60,162 @@ pub fn paint_clock_icon(size_px: f32, color: Hsla) -> AnyElement {
     .into_any_element()
 }
 
+type NoopHover = fn(
+    &mut crate::board_view::EmdBoardView,
+    bool,
+    usize,
+    String,
+    String,
+    &mut Window,
+    &mut Context<crate::board_view::EmdBoardView>,
+);
+type NoopClick = fn(
+    &mut crate::board_view::EmdBoardView,
+    usize,
+    String,
+    String,
+    &mut Window,
+    &mut Context<crate::board_view::EmdBoardView>,
+);
+
 pub fn render_card_data_body(
     props: &[Prop],
     collections: &[Collection],
     scale: f32,
 ) -> Vec<AnyElement> {
+    render_card_data_body_inner::<crate::board_view::EmdBoardView, NoopHover, NoopClick>(
+        0,
+        props,
+        collections,
+        scale,
+        false,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_card_data_body_interactive<V: Render + 'static>(
+    card_idx: usize,
+    props: &[Prop],
+    collections: &[Collection],
+    scale: f32,
+    interactive: bool,
+    hot_sites: Option<&HashSet<(usize, String, String)>>,
+    cx: &mut Context<V>,
+    on_hover_prop: impl Fn(&mut V, bool, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
+    on_click_prop: impl Fn(&mut V, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
+) -> Vec<AnyElement> {
+    let mut cbs = PropCallbacks {
+        cx,
+        on_hover: on_hover_prop,
+        on_click: on_click_prop,
+    };
+    render_card_data_body_inner(
+        card_idx,
+        props,
+        collections,
+        scale,
+        interactive,
+        hot_sites,
+        Some(&mut cbs),
+    )
+}
+
+struct PropCallbacks<'a, 'b, V, H, C> {
+    cx: &'a mut Context<'b, V>,
+    on_hover: H,
+    on_click: C,
+}
+
+fn render_card_data_body_inner<V: Render + 'static, H, C>(
+    card_idx: usize,
+    props: &[Prop],
+    collections: &[Collection],
+    scale: f32,
+    interactive: bool,
+    hot_sites: Option<&HashSet<(usize, String, String)>>,
+    mut callbacks: Option<&mut PropCallbacks<'_, '_, V, H, C>>,
+) -> Vec<AnyElement>
+where
+    H: Fn(&mut V, bool, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
+    C: Fn(&mut V, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
+{
     let mut nodes: Vec<AnyElement> = Vec::new();
     let txt_sz = (11.5 * scale).clamp(8.5, 18.0);
+    let trace_active = hot_sites.is_some();
 
     if !props.is_empty() {
-        let props_col = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0 * scale))
-            .children(props.iter().map(|p| {
-                div()
+        let row_elems: Vec<AnyElement> = props
+            .iter()
+            .enumerate()
+            .map(|(pi, p)| {
+                let p_name = p.name.trim().to_string();
+                let p_val = p.value.trim().to_string();
+                let is_hot = hot_sites
+                    .is_some_and(|set| set.contains(&(card_idx, p_name.clone(), p_val.clone())));
+                let mut row = div()
+                    .id(("prop-row", card_idx * 4096 + pi))
                     .flex()
                     .flex_row()
                     .justify_between()
                     .gap(px(10.0 * scale))
-                    .px(px(2.0 * scale))
+                    .px(px(3.0 * scale))
+                    .py(px(1.0 * scale))
+                    .rounded(px(3.0))
                     .text_size(px(txt_sz))
+                    .when(is_hot, |d| {
+                        d.bg(prop_hot_bg()).border_1().border_color(prop_hot_border())
+                    })
+                    .when(trace_active && !is_hot, |d| d.opacity(0.35))
                     .child(div().text_color(text_muted()).child(p.name.clone()))
                     .child(
                         div()
                             .font_weight(gpui_kit::FontWeight::BOLD)
                             .text_color(text_primary())
                             .child(p.value.clone()),
-                    )
-            }));
+                    );
+
+                if interactive && !p_name.is_empty() && let Some(cb) = callbacks.as_mut() {
+                    let hn = p_name.clone();
+                    let hv = p_val.clone();
+                    let cn = p_name;
+                    let cv = p_val;
+                    let on_hover = cb.on_hover;
+                    let on_click = cb.on_click;
+                    row = row
+                        .cursor_pointer()
+                        .on_hover(cb.cx.listener(move |this, hovered, window, cx| {
+                            on_hover(this, *hovered, card_idx, hn.clone(), hv.clone(), window, cx);
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cb.cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                on_click(this, card_idx, cn.clone(), cv.clone(), window, cx);
+                            }),
+                        );
+                }
+
+                row.into_any_element()
+            })
+            .collect();
+        let props_col = div().flex().flex_col().gap(px(2.0 * scale)).children(row_elems);
         nodes.push(props_col.into_any_element());
     }
 
     let multi = collections.len() > 1;
-    for col in collections {
-        nodes.push(render_collection_table(col, scale, multi));
+    for (col_idx, col) in collections.iter().enumerate() {
+        nodes.push(render_collection_table_inner(
+            card_idx,
+            col_idx,
+            col,
+            scale,
+            multi,
+            interactive,
+            hot_sites,
+            callbacks.as_deref_mut(),
+        ));
     }
     nodes
 }
@@ -103,11 +227,39 @@ pub fn render_rmo_snapshot_body(card: &GwtCard, scale: f32) -> Vec<AnyElement> {
 /// Renders an entire `Collection` as a web-faithful bordered table (caption,
 /// column headers, and every row — zero truncation).
 pub fn render_collection_table(col: &Collection, scale: f32, multi: bool) -> AnyElement {
+    render_collection_table_inner::<crate::board_view::EmdBoardView, NoopHover, NoopClick>(
+        0,
+        0,
+        col,
+        scale,
+        multi,
+        false,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_collection_table_inner<V: Render + 'static, H, C>(
+    card_idx: usize,
+    col_idx: usize,
+    col: &Collection,
+    scale: f32,
+    multi: bool,
+    interactive: bool,
+    hot_sites: Option<&HashSet<(usize, String, String)>>,
+    mut callbacks: Option<&mut PropCallbacks<'_, '_, V, H, C>>,
+) -> AnyElement
+where
+    H: Fn(&mut V, bool, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
+    C: Fn(&mut V, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
+{
     let sm = (10.5 * scale).clamp(8.0, 16.0);
     let cap_sz = (11.0 * scale).clamp(8.5, 16.5);
     let rule = hsla(0.0, 0.0, 0.11, 0.22);
     let col_widths = collection_col_widths(col, scale);
     let n_cols = col_widths.len();
+    let trace_active = hot_sites.is_some();
 
     let mut outer = div().flex().flex_col().gap(px(2.0 * scale));
     if !col.caption.is_empty() && (multi || col.show_caption != Some(false)) {
@@ -154,28 +306,83 @@ pub fn render_collection_table(col: &Collection, scale: f32, multi: bool) -> Any
 
     for (ri, row) in col.rows.iter().enumerate() {
         let has_top_rule = ri > 0 || !col.headers.is_empty();
+        let cells: Vec<AnyElement> = (0..n_cols)
+            .map(|ci| {
+                let cell_opt = row.get(ci);
+                let val_raw = cell_opt
+                    .map(|c| c.value_str().to_string())
+                    .unwrap_or_default();
+                let prop_name = cell_opt
+                    .map(|c| {
+                        c.prop_name(col.headers.get(ci).map(String::as_str))
+                            .trim()
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| {
+                        col.headers
+                            .get(ci)
+                            .map(|s| s.trim().to_string())
+                            .unwrap_or_default()
+                    });
+                let val_trimmed = val_raw.trim().to_string();
+                let is_hot = !prop_name.is_empty()
+                    && hot_sites.is_some_and(|set| {
+                        set.contains(&(card_idx, prop_name.clone(), val_trimmed.clone()))
+                    });
+                let w = col_widths[ci];
+                let mut cell_div = div()
+                    .id((
+                        "col-cell",
+                        card_idx * 1_000_000 + col_idx * 20_000 + ri * 64 + ci,
+                    ))
+                    .w(px(w))
+                    .flex_shrink(1.0)
+                    .px(px(4.5 * scale))
+                    .py(px(2.0 * scale))
+                    .when(ci + 1 < n_cols, |d| d.border_r_1().border_color(rule))
+                    .when(is_hot, |d| {
+                        d.bg(prop_hot_bg()).border_1().border_color(prop_hot_border())
+                    })
+                    .when(trace_active && !is_hot, |d| d.opacity(0.35))
+                    .text_size(px(sm))
+                    .font_weight(gpui_kit::FontWeight::BOLD)
+                    .text_color(text_primary())
+                    .child(val_raw);
+
+                if interactive
+                    && !prop_name.is_empty()
+                    && let Some(cb) = callbacks.as_deref_mut()
+                {
+                    let hn = prop_name.clone();
+                    let hv = val_trimmed.clone();
+                    let cn = prop_name;
+                    let cv = val_trimmed;
+                    let on_hover = cb.on_hover;
+                    let on_click = cb.on_click;
+                    cell_div = cell_div
+                        .cursor_pointer()
+                        .on_hover(cb.cx.listener(move |this, hovered, window, cx| {
+                            on_hover(this, *hovered, card_idx, hn.clone(), hv.clone(), window, cx);
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cb.cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                on_click(this, card_idx, cn.clone(), cv.clone(), window, cx);
+                            }),
+                        );
+                }
+
+                cell_div.into_any_element()
+            })
+            .collect();
+
         table = table.child(
             div()
                 .flex()
                 .flex_row()
                 .when(has_top_rule, |d| d.border_t_1().border_color(rule))
-                .children((0..n_cols).map(|ci| {
-                    let val = row
-                        .get(ci)
-                        .map(|c| c.value_str().to_string())
-                        .unwrap_or_default();
-                    let w = col_widths[ci];
-                    div()
-                        .w(px(w))
-                        .flex_shrink(1.0)
-                        .px(px(4.5 * scale))
-                        .py(px(2.0 * scale))
-                        .when(ci + 1 < n_cols, |d| d.border_r_1().border_color(rule))
-                        .text_size(px(sm))
-                        .font_weight(gpui_kit::FontWeight::BOLD)
-                        .text_color(text_primary())
-                        .child(val)
-                })),
+                .children(cells),
         );
     }
 

@@ -223,5 +223,35 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
     assert!(md.starts_with("# EMD: Unconference organizer"));
     assert!(md.contains("## Joins"));
 
+    // Property value & MAP trace graph parity on full unconference-organizer board
+    let graph = emd_core::PropGraph::build(state);
+    let (sample_idx, sample_prop, sample_val) = state
+        .cards
+        .iter()
+        .enumerate()
+        .find_map(|(i, c)| {
+            if c.kind == "com" {
+                c.props
+                    .iter()
+                    .find(|p| p.name == "startDate")
+                    .map(|p| (i, p.name.clone(), p.value.clone()))
+            } else {
+                None
+            }
+        })
+        .expect("find com card with startDate");
+    let trace = graph.trace_site(state, sample_idx, &sample_prop, &sample_val);
+    assert!(trace.ordered_cards.len() >= 3);
+    assert!(!trace.active_joins.is_empty());
+    assert!(trace
+        .ordered_cards
+        .windows(2)
+        .all(|w| state.cards[w[0]].slc <= state.cards[w[1]].slc));
+    if let Some(m) = state.maps.first() {
+        let map_trace = graph.trace_map(state, m.slc);
+        assert!(map_trace.hot_maps.contains(&m.slc));
+        assert!(!map_trace.ordered_cards.is_empty());
+    }
+
     let _ = std::fs::remove_dir_all(&tmp);
 }

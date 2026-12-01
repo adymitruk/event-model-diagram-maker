@@ -2,4 +2,6 @@ pub mod grid;
 pub mod router;
 
 pub use grid::{BoardLayout, LayoutConfig, Rect, RmoTapeLayout, WireMetrics, collection_col_widths};
-pub use router::{BandPort, ConnectorBand, ConnectorPrimitive, ElbowKind, LocalVertical, RoutedJoin};
+pub use router::{
+    BandPort, ConnectorBand, ConnectorHit, ConnectorPrimitive, ElbowKind, LocalVertical, RoutedJoin,
+};
