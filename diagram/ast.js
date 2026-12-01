@@ -1111,5 +1111,11 @@
         gear.addEventListener("click", () => ensureButton(pop));
       }
     });
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("emd:settings-mounted", (e) => {
+        const pop = (e && e.detail && e.detail.pop) || document.getElementById("emd-settings-pop");
+        if (pop) ensureButton(pop);
+      });
+    }
   }
 })();

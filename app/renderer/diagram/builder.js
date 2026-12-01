@@ -1,0 +1,982 @@
+/**
+ * Event-sourced EMD HTML Builder.
+ * Projects a stream of domain events into board state and canonical HTML,
+ * and optionally boots empty <main class="emd"> boards from embedded JSON
+ * events or an EMD.md source.
+ *
+ * Dual-mode: window.emdBuilder (browser) + module.exports (Node.js).
+ */
+(function () {
+  const PRO_GEAR_SVG =
+    '<svg class="gear" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.39 1.04.7 1.63.94l.36 2.54c.05.24.26.42.49.42h3.8c.23 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.55 1.63-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/>' +
+    "</svg>";
+
+  function escHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function kebab(str) {
+    const out = String(str || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    return out || "item";
+  }
+
+  function laneKeyOf(label) {
+    const base = String(label || "").replace(/\s*\(.*$/, "").trim();
+    return kebab(base || label);
+  }
+
+  function uniqueCardId(state, prefix, title) {
+    const base = prefix + "-" + kebab(title);
+    if (!state.cardsById[base]) return base;
+    let n = 2;
+    while (state.cardsById[base + "-" + n]) n += 1;
+    return base + "-" + n;
+  }
+
+  function uniqueLaneKey(list, base) {
+    const used = new Set(list.map((l) => l.lane));
+    if (!used.has(base)) return base;
+    let n = 2;
+    while (used.has(base + "-" + n)) n += 1;
+    return base + "-" + n;
+  }
+
+  function createEmptyState() {
+    return {
+      title: "EMD",
+      usrs: [], // [{ name, lane }]
+      svcs: [], // [{ name, lane }]
+      wfls: [], // [{ n, goal, start, end }]
+      slices: 0,
+      sliceTypes: {}, // slc -> "com"|"rmo"|"nav"|"err"|"pro"|"blank"
+      cardsById: {}, // id -> { id, slc, band, lane, kind, title, props, collections, wire, emdGwtId }
+      maps: [], // [{ slc, text }]
+      joins: [], // ["fromId:toId"]
+      gwts: [], // [{ slc, id, isEmd, rmoId, cards }]
+      snapshotHtml: null,
+    };
+  }
+
+  function cloneState(s) {
+    return JSON.parse(JSON.stringify(s));
+  }
+
+  function applyEvent(state, ev) {
+    if (!ev || typeof ev !== "object") return state;
+    if (ev.type === "BoardSnapshotRecorded") {
+      state.snapshotHtml = ev.html || null;
+      return state;
+    }
+    state.snapshotHtml = null;
+
+    switch (ev.type) {
+      case "BoardTitleSet": {
+        state.title = String(ev.title || "EMD");
+        break;
+      }
+      case "UserAdded": {
+        const name = String(ev.name || "User (Role)").trim();
+        const desired = ev.lane ? String(ev.lane) : laneKeyOf(name);
+        if (!state.usrs.some((u) => u.lane === desired && u.name === name)) {
+          const lane = state.usrs.some((u) => u.lane === desired)
+            ? uniqueLaneKey(state.usrs, desired)
+            : desired;
+          state.usrs.push({ name, lane });
+        }
+        break;
+      }
+      case "ServiceAdded": {
+        const name = String(ev.name || "Service").trim();
+        const desired = ev.lane ? String(ev.lane) : laneKeyOf(name);
+        if (!state.svcs.some((s) => s.lane === desired && s.name === name)) {
+          const lane = state.svcs.some((s) => s.lane === desired)
+            ? uniqueLaneKey(state.svcs, desired)
+            : desired;
+          state.svcs.push({ name, lane });
+        }
+        break;
+      }
+      case "LaneRenamed": {
+        const list = ev.band === "svc" ? state.svcs : state.usrs;
+        const item = list.find((l) => l.lane === ev.lane);
+        if (item) item.name = String(ev.name || item.name);
+        break;
+      }
+      case "WorkflowAdded": {
+        const start = state.slices + 1;
+        state.wfls.push({
+          n: state.wfls.length + 1,
+          goal: String(ev.goal || "New workflow"),
+          start,
+          end: start - 1, // empty until first SliceAdded
+        });
+        break;
+      }
+      case "WorkflowRenamed": {
+        const w = state.wfls[ev.wflIndex];
+        if (w) w.goal = String(ev.goal || w.goal);
+        break;
+      }
+      case "SliceAdded": {
+        const count = state.slices;
+        const wfl =
+          ev.wflIndex != null && state.wfls[ev.wflIndex]
+            ? state.wfls[ev.wflIndex]
+            : state.wfls[state.wfls.length - 1];
+        let at = Number.isFinite(ev.at) ? ev.at : count + 1;
+        if (at < 1) at = 1;
+        if (at > count + 1) at = count + 1;
+
+        // Shift existing slices >= at
+        if (at <= count) {
+          const nextTypes = {};
+          Object.keys(state.sliceTypes).forEach((k) => {
+            const n = parseInt(k, 10);
+            nextTypes[n >= at ? n + 1 : n] = state.sliceTypes[k];
+          });
+          state.sliceTypes = nextTypes;
+
+          Object.values(state.cardsById).forEach((c) => {
+            if (c.slc >= at) c.slc += 1;
+          });
+          state.maps.forEach((m) => {
+            if (m.slc >= at) m.slc += 1;
+          });
+          state.gwts.forEach((g) => {
+            if (g.slc >= at) g.slc += 1;
+          });
+          state.wfls.forEach((w) => {
+            if (w === wfl) return;
+            if (w.start >= at) w.start += 1;
+            if (w.end >= at) w.end += 1;
+          });
+        }
+
+        state.slices = count + 1;
+        state.sliceTypes[at] = ev.sliceType || "blank";
+
+        if (wfl) {
+          if (wfl.end < wfl.start) {
+            wfl.start = at;
+            wfl.end = at;
+          } else {
+            if (at < wfl.start) wfl.start = at;
+            wfl.end += 1;
+          }
+        }
+
+        if (ev.autoPlaceholder && ev.sliceType && ev.sliceType !== "blank") {
+          if (!state.usrs.length) state.usrs.push({ name: "User (Role)", lane: "user" });
+          const usrLane = state.usrs[0].lane;
+          const st = ev.sliceType;
+          if (st === "com" || st === "err" || st === "pro") {
+            if (!state.svcs.length) state.svcs.push({ name: "Service", lane: "service" });
+            const svcLane = state.svcs[0].lane;
+            const ubaKind = st === "pro" ? "pro" : "scr";
+            const ubaTitle = st === "pro" ? "Processor" : "Screen";
+            const ubaId = uniqueCardId(state, ubaKind, ubaTitle);
+            state.cardsById[ubaId] = {
+              id: ubaId,
+              slc: at,
+              band: "uba",
+              lane: usrLane,
+              kind: ubaKind,
+              title: ubaTitle,
+              props: [],
+              collections: [],
+              wire: ubaKind === "scr" ? { type: "col", children: [{ type: "heading", text: "Heading" }] } : null,
+            };
+            const comId = uniqueCardId(state, "com", "Command");
+            state.cardsById[comId] = {
+              id: comId,
+              slc: at,
+              band: "mba",
+              lane: "",
+              kind: "com",
+              title: "Command",
+              props: [{ name: "name", value: "value" }],
+              collections: [],
+              wire: null,
+            };
+            const lbaKind = st === "err" ? "err" : "evt";
+            const lbaTitle = st === "err" ? "Error" : "Event";
+            const lbaId = uniqueCardId(state, lbaKind, lbaTitle);
+            state.cardsById[lbaId] = {
+              id: lbaId,
+              slc: at,
+              band: "lba",
+              lane: svcLane,
+              kind: lbaKind,
+              title: lbaTitle,
+              props: [{ name: "name", value: "value" }],
+              collections: [],
+              wire: null,
+            };
+          } else if (st === "rmo") {
+            const scrId = uniqueCardId(state, "scr", "Screen");
+            state.cardsById[scrId] = {
+              id: scrId,
+              slc: at,
+              band: "uba",
+              lane: usrLane,
+              kind: "scr",
+              title: "Screen",
+              props: [],
+              collections: [],
+              wire: { type: "col", children: [{ type: "heading", text: "Heading" }] },
+            };
+            const rmoId = uniqueCardId(state, "rmo", "Read model");
+            state.cardsById[rmoId] = {
+              id: rmoId,
+              slc: at,
+              band: "mba",
+              lane: "",
+              kind: "rmo",
+              title: "Read model",
+              props: [{ name: "name", value: "value" }],
+              collections: [],
+              wire: null,
+            };
+          } else if (st === "nav") {
+            const scrId = uniqueCardId(state, "scr", "Screen");
+            state.cardsById[scrId] = {
+              id: scrId,
+              slc: at,
+              band: "uba",
+              lane: usrLane,
+              kind: "scr",
+              title: "Screen",
+              props: [],
+              collections: [],
+              wire: { type: "col", children: [{ type: "heading", text: "Heading" }] },
+            };
+          }
+        }
+        break;
+      }
+      case "SliceRemoved": {
+        const slc = Number(ev.slc);
+        if (!Number.isFinite(slc) || slc < 1 || slc > state.slices) break;
+        const removedIds = new Set();
+        Object.values(state.cardsById).forEach((c) => {
+          if (c.slc === slc) removedIds.add(c.id);
+        });
+        removedIds.forEach((id) => delete state.cardsById[id]);
+        Object.values(state.cardsById).forEach((c) => {
+          if (c.slc > slc) c.slc -= 1;
+        });
+
+        const nextTypes = {};
+        Object.keys(state.sliceTypes).forEach((k) => {
+          const n = parseInt(k, 10);
+          if (n === slc) return;
+          nextTypes[n > slc ? n - 1 : n] = state.sliceTypes[k];
+        });
+        state.sliceTypes = nextTypes;
+
+        state.maps = state.maps
+          .filter((m) => m.slc !== slc)
+          .map((m) => (m.slc > slc ? { ...m, slc: m.slc - 1 } : m));
+        state.gwts = state.gwts
+          .filter((g) => g.slc !== slc)
+          .map((g) => (g.slc > slc ? { ...g, slc: g.slc - 1 } : g));
+        state.joins = state.joins.filter((pair) => {
+          const [a, b] = pair.split(":");
+          return !removedIds.has(a) && !removedIds.has(b);
+        });
+        state.wfls = state.wfls
+          .map((w) => {
+            if (slc < w.start) return { ...w, start: w.start - 1, end: w.end - 1 };
+            if (slc <= w.end) return { ...w, end: w.end - 1 };
+            return w;
+          })
+          .filter((w) => w.end >= w.start);
+        state.slices = Math.max(0, state.slices - 1);
+        break;
+      }
+      case "CardAdded": {
+        const id = ev.id || uniqueCardId(state, ev.kind || "card", ev.title || "Card");
+        state.cardsById[id] = {
+          id,
+          slc: Number(ev.slc) || 1,
+          band: ev.band || (ev.kind === "scr" || ev.kind === "pro" ? "uba" : ev.kind === "evt" || ev.kind === "err" ? "lba" : "mba"),
+          lane: ev.lane || "",
+          kind: ev.kind || "com",
+          title: String(ev.title || ""),
+          props: Array.isArray(ev.props) ? ev.props : [],
+          collections: Array.isArray(ev.collections) ? ev.collections : [],
+          wire: ev.wire || null,
+          emdGwtId: ev.emdGwtId || "",
+        };
+        if (ev.band === "mba" && (ev.kind === "com" || ev.kind === "rmo")) {
+          if (!state.sliceTypes[ev.slc] || state.sliceTypes[ev.slc] === "blank") {
+            state.sliceTypes[ev.slc] = ev.kind;
+          }
+        }
+        break;
+      }
+      case "CardRemoved": {
+        const id = ev.cardId;
+        delete state.cardsById[id];
+        state.joins = state.joins.filter((pair) => {
+          const [a, b] = pair.split(":");
+          return a !== id && b !== id;
+        });
+        break;
+      }
+      case "CardRenamed": {
+        const c = state.cardsById[ev.cardId];
+        if (c) c.title = String(ev.title || "");
+        break;
+      }
+      case "CardMovedLane": {
+        const c = state.cardsById[ev.cardId];
+        if (c) c.lane = String(ev.lane || "");
+        break;
+      }
+      case "CardPropsSet": {
+        const c = state.cardsById[ev.cardId];
+        if (c) c.props = Array.isArray(ev.props) ? ev.props : [];
+        break;
+      }
+      case "CardCollectionsSet": {
+        const c = state.cardsById[ev.cardId];
+        if (c) c.collections = Array.isArray(ev.collections) ? ev.collections : [];
+        break;
+      }
+      case "ScreenWireSet": {
+        const c = state.cardsById[ev.cardId];
+        if (c) c.wire = ev.wire || null;
+        break;
+      }
+      case "MapAdded": {
+        state.maps.push({ slc: Number(ev.slc) || 1, text: String(ev.text || "") });
+        break;
+      }
+      case "JoinAdded": {
+        const pair = ev.fromId + ":" + ev.toId;
+        if (ev.fromId && ev.toId && !state.joins.includes(pair)) {
+          state.joins.push(pair);
+        }
+        break;
+      }
+      case "JoinsSet": {
+        const targetId = String(ev.targetId || "");
+        const srcIds = Array.isArray(ev.sourceIds) ? ev.sourceIds : [];
+        state.joins = state.joins.filter((p) => p.split(":")[1] !== targetId);
+        srcIds.forEach((s) => {
+          const pair = s + ":" + targetId;
+          if (!state.joins.includes(pair)) state.joins.push(pair);
+        });
+        break;
+      }
+      case "GwtTimelineAdded": {
+        const tlId = ev.id || (ev.isEmd && ev.rmoId ? "emd-gwt-" + ev.rmoId : "");
+        state.gwts.push({
+          slc: Number(ev.slc) || 1,
+          id: tlId,
+          isEmd: !!ev.isEmd,
+          rmoId: ev.rmoId || "",
+          cards: Array.isArray(ev.cards) ? ev.cards : [],
+        });
+        if (ev.isEmd && ev.rmoId && state.cardsById[ev.rmoId]) {
+          state.cardsById[ev.rmoId].emdGwtId = tlId;
+        }
+        break;
+      }
+    }
+    return state;
+  }
+
+  function projectEvents(events, upToCount) {
+    const list = Array.isArray(events) ? events : [];
+    const limit = upToCount == null ? list.length : Math.max(0, Math.min(upToCount, list.length));
+    const state = createEmptyState();
+    for (let i = 0; i < limit; i += 1) {
+      applyEvent(state, list[i]);
+    }
+    return state;
+  }
+
+  function renderPropsHtml(props) {
+    if (!props || !props.length) return "";
+    return (
+      '<dl class="props">' +
+      props.map((p) => "<div><dt>" + escHtml(p.name) + "</dt><dd>" + escHtml(p.value) + "</dd></div>").join("") +
+      "</dl>"
+    );
+  }
+
+  function renderCollectionsHtml(collections) {
+    if (!collections || !collections.length) return "";
+    const multi = collections.length > 1;
+    const tables = collections
+      .map((col) => {
+        const cap = col.caption && (multi || col.showCaption !== false) ? "<caption>" + escHtml(col.caption) + "</caption>" : "";
+        const ths = (col.headers || []).map((h) => "<th>" + escHtml(h) + "</th>").join("");
+        const trs = (col.rows || [])
+          .map((row) => {
+            const tds = row
+              .map((cell, i) => {
+                const prop = cell && cell.name ? cell.name : col.headers && col.headers[i] ? col.headers[i] : "";
+                const val = cell && typeof cell === "object" ? cell.value : cell;
+                const propAttr = prop ? ' data-prop="' + escHtml(prop) + '"' : "";
+                return "<td" + propAttr + ">" + escHtml(val) + "</td>";
+              })
+              .join("");
+            return "<tr>" + tds + "</tr>";
+          })
+          .join("");
+        return '<table class="collection">' + cap + "<thead><tr>" + ths + "</tr></thead><tbody>" + trs + "</tbody></table>";
+      })
+      .join("");
+    return '<div class="props">' + tables + "</div>";
+  }
+
+  function renderWireNode(node) {
+    if (!node) return "";
+    if (typeof node === "string") return escHtml(node);
+    if (Array.isArray(node)) return node.map(renderWireNode).join("");
+
+    switch (node.type) {
+      case "col":
+        return '<div class="col">' + (node.children || []).map(renderWireNode).join("") + "</div>";
+      case "row":
+        return (
+          '<div class="row' +
+          (node.align === "end" ? " end" : "") +
+          '">' +
+          (node.children || []).map(renderWireNode).join("") +
+          "</div>"
+        );
+      case "area":
+        return (
+          '<fieldset class="area"><legend>' +
+          escHtml(node.legend || "") +
+          "</legend>" +
+          (node.children || []).map(renderWireNode).join("") +
+          "</fieldset>"
+        );
+      case "group": {
+        const lgAttr =
+          node.dataProp || node.dataClass
+            ? '<span' +
+              (node.dataClass ? ' class="' + escHtml(node.dataClass) + '"' : "") +
+              (node.dataProp ? ' data-prop="' + escHtml(node.dataProp) + '"' : "") +
+              ">" +
+              escHtml(node.legend || "") +
+              "</span>"
+            : escHtml(node.legend || "");
+        return (
+          '<fieldset class="group"><legend>' +
+          lgAttr +
+          "</legend>" +
+          (node.children || []).map(renderWireNode).join("") +
+          "</fieldset>"
+        );
+      }
+      case "heading":
+        return '<p class="heading">' + escHtml(node.text || "") + "</p>";
+      case "label": {
+        const span =
+          node.dataProp || node.dataClass
+            ? "<span" +
+              (node.dataClass ? ' class="' + escHtml(node.dataClass) + '"' : "") +
+              (node.dataProp ? ' data-prop="' + escHtml(node.dataProp) + '"' : "") +
+              ">" +
+              escHtml(node.text || "") +
+              "</span>"
+            : escHtml(node.text || "");
+        return '<p class="label">' + (node.caption ? escHtml(node.caption) + " " : "") + span + "</p>";
+      }
+      case "text":
+      case "date": {
+        const cls = node.type === "date" ? "date" : "text";
+        const iCls = node.dataClass ? ' class="' + escHtml(node.dataClass) + '"' : "";
+        const iProp = node.dataProp ? ' data-prop="' + escHtml(node.dataProp) + '"' : "";
+        const ro = node.readonly === false ? "" : " readonly";
+        return (
+          '<label class="' +
+          cls +
+          '">' +
+          (node.caption ? escHtml(node.caption) + " " : "") +
+          "<input" +
+          iCls +
+          iProp +
+          ' value="' +
+          escHtml(node.value || "") +
+          '"' +
+          ro +
+          "></label>"
+        );
+      }
+      case "dropdown": {
+        const sCls = node.dataClass ? ' class="' + escHtml(node.dataClass) + '"' : "";
+        const sProp = node.dataProp ? ' data-prop="' + escHtml(node.dataProp) + '"' : "";
+        const opts = (node.options && node.options.length ? node.options : [node.selected || ""])
+          .map((o) => {
+            const sel = o === node.selected ? " selected" : "";
+            return "<option" + sel + ">" + escHtml(o) + "</option>";
+          })
+          .join("");
+        return (
+          '<label class="dropdown">' +
+          (node.caption ? escHtml(node.caption) + " " : "") +
+          "<select" +
+          sCls +
+          sProp +
+          " disabled>" +
+          opts +
+          "</select></label>"
+        );
+      }
+      case "radio": {
+        const rCls = node.dataClass ? ' class="' + escHtml(node.dataClass) + '"' : "";
+        const rProp = node.dataProp ? ' data-prop="' + escHtml(node.dataProp) + '"' : "";
+        const chk = node.checked ? " checked" : "";
+        const val = node.value != null ? ' value="' + escHtml(node.value) + '"' : "";
+        const name = node.name ? ' name="' + escHtml(node.name) + '"' : "";
+        const input =
+          '<input type="radio"' +
+          rCls +
+          rProp +
+          name +
+          val +
+          chk +
+          " disabled>";
+        return (
+          '<label class="radio">' +
+          (node.label ? renderWireNode(node.label) + " " : "") +
+          input +
+          "</label>"
+        );
+      }
+      case "span": {
+        const cls = node.dataClass ? ' class="' + escHtml(node.dataClass) + '"' : "";
+        const prop = node.dataProp ? ' data-prop="' + escHtml(node.dataProp) + '"' : "";
+        return "<span" + cls + prop + ">" + escHtml(node.text || "") + "</span>";
+      }
+      case "button": {
+        const cls = node.dataClass ? ' class="' + escHtml(node.dataClass) + '"' : "";
+        const prop = node.dataProp ? ' data-prop="' + escHtml(node.dataProp) + '"' : "";
+        return '<button type="button"' + cls + prop + ">" + escHtml(node.text || "Action") + "</button>";
+      }
+      case "table": {
+        const ths = (node.headers || [])
+          .map((h) => "<th>" + renderWireNode(h) + "</th>")
+          .join("");
+        const trs = (node.rows || [])
+          .map((row) => {
+            const tds = row
+              .map((cell) => {
+                if (cell && typeof cell === "object" && cell.cellType) {
+                  const cls = cell.dataClass ? ' class="' + escHtml(cell.dataClass) + '"' : "";
+                  const prop = cell.dataProp ? ' data-prop="' + escHtml(cell.dataProp) + '"' : "";
+                  return "<td" + cls + prop + ">" + renderWireNode(cell.content) + "</td>";
+                }
+                if (cell && typeof cell === "object" && cell.type) {
+                  return "<td>" + renderWireNode(cell) + "</td>";
+                }
+                if (cell && typeof cell === "object") {
+                  const cls = cell.dataClass ? ' class="' + escHtml(cell.dataClass) + '"' : "";
+                  const prop = cell.dataProp ? ' data-prop="' + escHtml(cell.dataProp) + '"' : "";
+                  return "<td" + cls + prop + ">" + escHtml(cell.text ?? cell.value ?? "") + "</td>";
+                }
+                return "<td>" + escHtml(cell) + "</td>";
+              })
+              .join("");
+            return "<tr>" + tds + "</tr>";
+          })
+          .join("");
+        return "<table><thead><tr>" + ths + "</tr></thead><tbody>" + trs + "</tbody></table>";
+      }
+      default:
+        return "";
+    }
+  }
+
+  function renderCardArticle(card) {
+    if (card.kind === "pro") {
+      return '<article class="pro" id="' + escHtml(card.id) + '"><h2>' + escHtml(card.title) + "</h2>" + PRO_GEAR_SVG + "</article>";
+    }
+    if (card.kind === "scr") {
+      const inner = card.wire
+        ? '<div class="wire">' + renderWireNode(card.wire) + "</div>"
+        : '<div class="wire"><div class="col"><p class="heading">' + escHtml(card.title) + "</p></div></div>";
+      return '<article class="scr" id="' + escHtml(card.id) + '"><h2>' + escHtml(card.title) + "</h2>" + inner + "</article>";
+    }
+    const gwtAttr = card.emdGwtId ? ' data-emd-gwt="' + escHtml(card.emdGwtId) + '"' : "";
+    return (
+      '<article class="' +
+      escHtml(card.kind) +
+      '"' +
+      gwtAttr +
+      ' id="' +
+      escHtml(card.id) +
+      '"><h2>' +
+      escHtml(card.title) +
+      "</h2>" +
+      renderPropsHtml(card.props) +
+      renderCollectionsHtml(card.collections) +
+      "</article>"
+    );
+  }
+
+  function renderStateToBoardHtml(state) {
+    if (state.snapshotHtml) return state.snapshotHtml;
+
+    const slices = Math.max(0, state.slices || 0);
+    if (slices === 0) {
+      return (
+        '<main class="emd" style="--slices: 0" data-joins="">\n' +
+        '  <div class="sheet">\n' +
+        '  <div class="board">\n' +
+        '    <div class="cell lane emd-corner"></div>\n' +
+        "  </div>\n" +
+        "  </div>\n" +
+        "</main>"
+      );
+    }
+
+    const cards = Object.values(state.cardsById);
+    const sliceKind = {};
+    for (let s = 1; s <= slices; s += 1) {
+      const mbaCards = cards.filter((c) => c.slc === s && c.band === "mba");
+      if (mbaCards.some((c) => c.kind === "com")) sliceKind[s] = "com";
+      else if (mbaCards.some((c) => c.kind === "rmo")) sliceKind[s] = "rmo";
+      else sliceKind[s] = state.sliceTypes[s] || "nav";
+    }
+
+    const chunks = [];
+    chunks.push('<div class="sheet">');
+    chunks.push('<div class="board">');
+    chunks.push('<div class="cell lane emd-corner"></div>');
+
+    // WFL row
+    if (state.wfls.length) {
+      let cursor = 1;
+      const ordered = [...state.wfls].sort((a, b) => a.start - b.start);
+      ordered.forEach((w) => {
+        const span = Math.max(1, w.end - w.start + 1);
+        while (cursor < w.start) {
+          chunks.push('<div class="cell wfl" data-slc="' + cursor + '"></div>');
+          cursor += 1;
+        }
+        const spanStyle = span > 1 ? ' style="grid-column: span ' + span + '"' : "";
+        chunks.push(
+          '<div class="cell wfl" data-slc="' +
+            w.start +
+            '" data-span="' +
+            span +
+            '"' +
+            spanStyle +
+            "><span>" +
+            escHtml(w.goal) +
+            "</span></div>"
+        );
+        cursor = w.start + span;
+      });
+      while (cursor <= slices) {
+        chunks.push('<div class="cell wfl" data-slc="' + cursor + '"></div>');
+        cursor += 1;
+      }
+    } else {
+      chunks.push(
+        '<div class="cell wfl" data-slc="1" data-span="' +
+          slices +
+          '" style="grid-column: span ' +
+          slices +
+          '"><span>' +
+          escHtml(state.title) +
+          "</span></div>"
+      );
+    }
+
+    // UBA rows
+    state.usrs.forEach((usr) => {
+      chunks.push('<div class="cell lane open">' + escHtml(usr.name) + "</div>");
+      for (let s = 1; s <= slices; s += 1) {
+        const cellCards = cards.filter((c) => c.slc === s && c.band === "uba" && c.lane === usr.lane);
+        if (!cellCards.length) {
+          chunks.push('<div class="cell uba" data-slc="' + s + '" data-lane="' + escHtml(usr.lane) + '"></div>');
+          continue;
+        }
+        const inner = cellCards.map(renderCardArticle).join("");
+        const mbaExists = cards.some((c) => c.slc === s && c.band === "mba");
+        const gap =
+          sliceKind[s] === "com" && mbaExists
+            ? '<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>'
+            : sliceKind[s] === "rmo" && mbaExists
+              ? '<div class="gap"><div class="arr v"><div class="tile arrow-up"></div><div class="shaft"></div></div></div>'
+              : "";
+        chunks.push('<div class="cell uba" data-slc="' + s + '" data-lane="' + escHtml(usr.lane) + '">' + inner + gap + "</div>");
+      }
+    });
+
+    // Upper connector band
+    chunks.push('<div class="cell lane open"></div>');
+    for (let s = 1; s <= slices; s += 1) {
+      chunks.push('<div class="cell connector connector-upper" data-slc="' + s + '"></div>');
+    }
+
+    // MBA row
+    chunks.push('<div class="cell lane open"></div>');
+    for (let s = 1; s <= slices; s += 1) {
+      const cellCards = cards.filter((c) => c.slc === s && c.band === "mba");
+      const slcMaps = state.maps.filter((m) => m.slc === s);
+      if (!cellCards.length) {
+        chunks.push('<div class="cell mba" data-slc="' + s + '"></div>');
+        continue;
+      }
+      const inner = cellCards
+        .map((c) => {
+          if (c.kind === "com") {
+            return (
+              '<div class="gap"><div class="arr v"><div class="shaft"></div><div class="tile arrow-down"></div></div></div>' +
+              renderCardArticle(c) +
+              '<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>'
+            );
+          }
+          return (
+            '<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>' +
+            renderCardArticle(c) +
+            '<div class="gap"></div>'
+          );
+        })
+        .join("");
+      const mapsHtml = slcMaps
+        .map((m) => '<p class="map">' + escHtml(m.text.replace(/^MAP\s+/i, "")) + "</p>")
+        .join("");
+      chunks.push('<div class="cell mba" data-slc="' + s + '">' + inner + mapsHtml + "</div>");
+    }
+
+    // Lower connector band
+    chunks.push('<div class="cell lane open"></div>');
+    for (let s = 1; s <= slices; s += 1) {
+      chunks.push('<div class="cell connector" data-slc="' + s + '"></div>');
+    }
+
+    // LBA rows
+    state.svcs.forEach((svc, idx) => {
+      const isHead = idx === 0;
+      const isFoot = idx === state.svcs.length - 1;
+      if (isHead) {
+        chunks.push(
+          '<div class="cell lane open lba-head"><div class="lba-head-gap" aria-hidden="true"></div><div class="lba-head-label">' +
+            escHtml(svc.name) +
+            "</div></div>"
+        );
+      } else {
+        chunks.push('<div class="cell lane open' + (isFoot ? " foot" : "") + '">' + escHtml(svc.name) + "</div>");
+      }
+      for (let s = 1; s <= slices; s += 1) {
+        const cellCards = cards.filter((c) => c.slc === s && c.band === "lba" && c.lane === svc.lane);
+        const footCls = isFoot ? " foot" : "";
+        if (!cellCards.length) {
+          chunks.push('<div class="cell lba' + footCls + '" data-slc="' + s + '" data-lane="' + escHtml(svc.lane) + '"></div>');
+          continue;
+        }
+        const inner = cellCards
+          .map(
+            (c) =>
+              '<div class="gap"><div class="arr v"><div class="shaft"></div><div class="tile arrow-down"></div></div></div>' +
+              renderCardArticle(c)
+          )
+          .join("");
+        chunks.push('<div class="cell lba' + footCls + '" data-slc="' + s + '" data-lane="' + escHtml(svc.lane) + '">' + inner + "</div>");
+      }
+    });
+
+    // GWT row
+    chunks.push('<div class="cell lane open">GWT</div>');
+    for (let s = 1; s <= slices; s += 1) {
+      const slcGwts = state.gwts.filter((g) => g.slc === s);
+      if (!slcGwts.length) {
+        chunks.push('<div class="cell gwt" data-slc="' + s + '"></div>');
+        continue;
+      }
+      const tls = slcGwts
+        .map((g) => {
+          const lbl = g.isEmd ? '<div class="emd-gwt-label">EMD GWT</div>' : "";
+          const cls = g.isEmd ? "timeline emd-gwt" : "timeline";
+          const idAttr = g.id ? ' id="' + escHtml(g.id) + '"' : "";
+          const body = g.cards
+            .map((c, ci) => {
+              const cardHtml =
+                '<article class="' +
+                escHtml(c.kind) +
+                '"><h2>' +
+                escHtml(c.title) +
+                "</h2>" +
+                renderPropsHtml(c.props) +
+                renderCollectionsHtml(c.collections) +
+                "</article>";
+              return (ci > 0 ? '<div class="arr v"><div class="shaft"></div><div class="tile arrow-down"></div></div>' : "") + cardHtml;
+            })
+            .join("");
+          return lbl + '<div class="' + cls + '"' + idAttr + ">" + body + "</div>";
+        })
+        .join("");
+      chunks.push('<div class="cell gwt" data-slc="' + s + '">' + tls + "</div>");
+    }
+
+    chunks.push("</div>");
+    chunks.push("</div>");
+
+    return (
+      '<main class="emd" style="--slices: ' +
+      slices +
+      '" data-joins="' +
+      escHtml(state.joins.join(",")) +
+      '">\n' +
+      chunks.join("\n") +
+      "\n</main>"
+    );
+  }
+
+  function renderEventsToRoot(root, events, upToCount) {
+    if (!root) return "";
+    const state = projectEvents(events, upToCount);
+    const html = renderStateToBoardHtml(state);
+    if (typeof document !== "undefined") {
+      const wrap = document.createElement("div");
+      wrap.innerHTML = html;
+      const next = wrap.querySelector("main.emd");
+      if (next) {
+        const wasEditing = root.classList.contains("emd-editing");
+        [...root.attributes].forEach((a) => root.removeAttribute(a.name));
+        [...next.attributes].forEach((a) => root.setAttribute(a.name, a.value));
+        root.replaceChildren(...[...next.childNodes].map((n) => document.importNode(n, true)));
+        if (wasEditing) root.classList.add("emd-editing");
+        if (state.title && state.title !== "EMD") document.title = state.title;
+        if (window.emdSettings && typeof window.emdSettings.mount === "function") {
+          window.emdSettings.mount();
+        }
+        if (window.emdConnectors && typeof window.emdConnectors.bind === "function") {
+          window.emdConnectors.bind(root);
+        }
+        if (window.emdModules && typeof window.emdModules.rebind === "function") {
+          window.emdModules.rebind();
+        }
+      }
+    }
+    return html;
+  }
+
+  function describeEvent(ev) {
+    if (!ev || typeof ev !== "object") return "Step";
+    switch (ev.type) {
+      case "BoardTitleSet":
+        return "Title: " + ev.title;
+      case "UserAdded":
+        return "Add user: " + ev.name;
+      case "ServiceAdded":
+        return "Add service: " + ev.name;
+      case "WorkflowAdded":
+        return "Add workflow: " + ev.goal;
+      case "WorkflowRenamed":
+        return "Rename workflow: " + ev.goal;
+      case "LaneRenamed":
+        return "Rename lane: " + ev.name;
+      case "SliceAdded":
+        return "Add slice" + (ev.sliceType ? " (" + String(ev.sliceType).toUpperCase() + ")" : "");
+      case "SliceRemoved":
+        return "Remove SLC" + ev.slc;
+      case "CardAdded":
+        return "Add " + String(ev.kind || "").toUpperCase() + " " + (ev.title || "");
+      case "CardRemoved":
+        return "Remove card " + ev.cardId;
+      case "CardRenamed":
+        return "Rename card: " + ev.title;
+      case "CardMovedLane":
+        return "Move card to " + ev.lane;
+      case "CardPropsSet":
+        return "Set properties on " + ev.cardId;
+      case "CardCollectionsSet":
+        return "Set collections on " + ev.cardId;
+      case "ScreenWireSet":
+        return "Build screen " + ev.cardId;
+      case "MapAdded":
+        return "Add MAP (SLC" + ev.slc + ")";
+      case "JoinAdded":
+        return "Join " + ev.fromId + " → " + ev.toId;
+      case "JoinsSet":
+        return "Update joins → " + ev.targetId;
+      case "GwtTimelineAdded":
+        return (ev.isEmd ? "Add EMD GWT" : "Add GWT") + " (SLC" + ev.slc + ")";
+      case "BoardSnapshotRecorded":
+        return "Edit board";
+      default:
+        return ev.type || "Step";
+    }
+  }
+
+  async function bootStaticEventStream() {
+    if (typeof document === "undefined") return;
+    const root = document.querySelector("main.emd");
+    if (!root) return;
+    const slices = parseInt(root.style.getPropertyValue("--slices") || "0", 10) || 0;
+    if (slices > 0) return;
+
+    const scriptTag = document.getElementById("emd-events");
+    let events = null;
+    if (scriptTag && scriptTag.textContent.trim()) {
+      try {
+        const parsed = JSON.parse(scriptTag.textContent);
+        events = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.events) ? parsed.events : null;
+      } catch (_) {}
+    } else if (root.dataset.eventsSrc) {
+      try {
+        const res = await fetch(root.dataset.eventsSrc, { cache: "no-store" });
+        if (res.ok) {
+          const parsed = await res.json();
+          events = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.events) ? parsed.events : null;
+        }
+      } catch (_) {}
+    } else if (root.dataset.emdSrc && window.emdCompile && typeof window.emdCompile.emdToEvents === "function") {
+      try {
+        const res = await fetch(root.dataset.emdSrc, { cache: "no-store" });
+        if (res.ok) {
+          events = window.emdCompile.emdToEvents(await res.text());
+        }
+      } catch (_) {}
+    }
+
+    if (events && events.length) {
+      renderEventsToRoot(root, events);
+    }
+  }
+
+  const api = {
+    createEmptyState,
+    applyEvent,
+    projectEvents,
+    renderStateToBoardHtml,
+    renderEventsToRoot,
+    renderWireNode,
+    describeEvent,
+    kebab,
+    laneKeyOf,
+  };
+
+  if (typeof window !== "undefined") {
+    window.emdBuilder = api;
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", bootStaticEventStream);
+    } else {
+      bootStaticEventStream();
+    }
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+})();

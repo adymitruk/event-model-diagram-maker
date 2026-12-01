@@ -263,4 +263,7 @@
       });
     }
   });
+  window.addEventListener("emd:settings-mounted", () => {
+    refresh();
+  });
 })();

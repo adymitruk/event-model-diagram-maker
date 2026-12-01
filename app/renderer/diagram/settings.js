@@ -512,6 +512,7 @@
     }
 
     sizeLaneColumn();
+    window.dispatchEvent(new CustomEvent('emd:settings-mounted', { detail: { pop: settingsPop } }));
   }
 
   window.emdSettings = {
@@ -526,10 +527,16 @@
     exportAst: (opts) => (window.emdAst ? window.emdAst.download(opts) : ''),
   });
 
-  // Sibling shared scripts: AST export, compiler, and module host.
+  // Sibling shared scripts: event-sourced builder, AST export, compiler, and module host.
   (function loadSiblings() {
     const src = document.currentScript && document.currentScript.src;
     if (!src) return;
+    if (!window.emdBuilder && !document.querySelector('script[data-emd-builder], script[src*="builder.js"]')) {
+      const builderScript = document.createElement('script');
+      builderScript.src = new URL('builder.js', src).href;
+      builderScript.dataset.emdBuilder = '1';
+      document.head.appendChild(builderScript);
+    }
     if (!window.emdAst && !document.querySelector('script[data-emd-ast], script[src*="ast.js"]')) {
       const astScript = document.createElement('script');
       astScript.src = new URL('ast.js', src).href;

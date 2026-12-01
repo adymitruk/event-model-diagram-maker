@@ -6,6 +6,7 @@ const dstRoot = path.resolve(__dirname, "..", "renderer", "diagram");
 
 const files = [
   "diagram.css",
+  "builder.js",
   "connectors.js",
   "settings.js",
   "ast.js",

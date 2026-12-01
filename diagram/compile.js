@@ -1,28 +1,23 @@
 /**
- * Deterministic EMD.md -> .emd / .emd.html compiler.
+ * Deterministic EMD.md -> event stream (emdToEvents) -> .emd / .emd.html compiler.
  * Dual-mode: works in browsers (window.emdCompile) and Node.js (module.exports).
  */
 (function (rootScope) {
-  function escHtml(str) {
-    return String(str == null ? "" : str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
+  const builder =
+    typeof require === "function"
+      ? require("./builder.js")
+      : rootScope.emdBuilder;
 
   function kebab(str) {
-    const out = String(str || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "");
-    return out || "item";
+    return builder
+      ? builder.kebab(str)
+      : String(str || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "item";
   }
 
   function laneKeyOf(label) {
-    const base = String(label || "").replace(/\s*\(.*$/, "").trim();
-    return kebab(base || label);
+    return builder
+      ? builder.laneKeyOf(label)
+      : kebab(String(label || "").replace(/\s*\(.*$/, "").trim() || label);
   }
 
   function splitCsvTop(str) {
@@ -34,9 +29,10 @@
 
   function parseKvList(raw) {
     const pairs = [];
-    const text = String(raw || "").trim();
+    let text = String(raw || "").trim();
     if (!text || /^\(empty\)$/i.test(text)) return pairs;
-    // Match `key = value` segments separated by commas where next segment has `=`
+    // Strip trailing `→ SCR ...` annotation on ERR lines and parenthetical notes
+    text = text.replace(/\s*→\s*(?:SCR|COM|EVT|RMO|ERR|PRO)\b.*$/i, "").trim();
     const parts = text.split(/,\s*(?=[A-Za-z0-9_.-]+\s*=)/);
     for (const part of parts) {
       const eq = part.indexOf("=");
@@ -44,6 +40,9 @@
       const name = part.slice(0, eq).trim();
       let value = part.slice(eq + 1).trim();
       if (/^\(empty\)$/i.test(value)) value = "";
+      if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+        value = value.slice(1, -1);
+      }
       pairs.push({ name, value });
     }
     return pairs;
@@ -51,9 +50,7 @@
 
   function stripCardNote(cellText) {
     let s = String(cellText || "").trim();
-    // Strip trailing `← MAP ...`
     s = s.replace(/\s*←\s*MAP\s+.+$/i, "").trim();
-    // Strip trailing `(title)` or similar annotation in diagram table
     s = s.replace(/\s*\((?:title|summary)\)\s*$/i, "").trim();
     return s;
   }
@@ -98,7 +95,7 @@
     let currentCatalogItem = null;
     let currentCatalogKind = "";
     let currentSlc = 0;
-    let currentPropCtx = null; // { type: 'scr' | 'gwt', obj }
+    let currentPropCtx = null; // { type: 'scr' | 'gwt' | 'rmo', obj }
     let currentArea = null;
 
     function ensureSliceProps(slc) {
@@ -117,19 +114,17 @@
       return ast.sliceProps[slc];
     }
 
-    for (let idx = 0; idx < lines.length; idx++) {
+    for (let idx = 0; idx < lines.length; idx += 1) {
       const line = lines[idx];
       const trimmed = line.trim();
       if (!trimmed) continue;
 
-      // Document title
       const titleMatch = trimmed.match(/^#\s+EMD:\s*(.+)$/);
       if (titleMatch && ast.title === "EMD") {
         ast.title = titleMatch[1].trim();
         continue;
       }
 
-      // Inline header fields
       const usrMatch = trimmed.match(/^\*\*USRs:\*\*\s*(.+)$/);
       if (usrMatch) {
         const val = usrMatch[1].trim();
@@ -147,7 +142,6 @@
         continue;
       }
 
-      // Section switches
       const secMatch = trimmed.match(
         /^\*\*(COMs|EVTs|RMOs|WFLs|MAPs|ERRs|Diagram|Slice types|Arrows between SLCs|Properties):\*\*(.*)$/
       );
@@ -160,7 +154,6 @@
         continue;
       }
 
-      // Catalog sections
       if (section === "COMs" || section === "EVTs" || section === "RMOs") {
         const top = line.match(/^-\s+(COM|EVT|RMO)\s+(.+)$/);
         if (top) {
@@ -255,7 +248,6 @@
       if (section === "Diagram" && trimmed.startsWith("|")) {
         const cells = trimmed.slice(1, trimmed.endsWith("|") ? -1 : undefined).split("|").map((c) => c.trim());
         if (!cells.length) continue;
-        // Separator row |---|---|
         if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
         const head = cells[0];
         if (!head && cells.slice(1).some((c) => /^SLC\d+$/i.test(c))) {
@@ -331,7 +323,6 @@
         if (!currentSlc) continue;
         const slcBucket = ensureSliceProps(currentSlc);
 
-        // Top-level bullet in SLCn
         const topBullet = line.match(/^-\s+(.+)$/);
         if (topBullet) {
           currentPropCtx = null;
@@ -355,8 +346,10 @@
             const scrObj = {
               title: scrM[1].trim(),
               usr: scrM[2] ? scrM[2].trim() : "",
+              summary: scrM[3] ? scrM[3].trim() : "",
               areas: [],
               flat: [],
+              lines: [],
             };
             slcBucket.scrs.push(scrObj);
             currentPropCtx = { type: "scr", obj: scrObj };
@@ -375,36 +368,38 @@
           const cardM = body.match(/^(COM|RMO|EVT|ERR)\s+(.+?)(?:\s*\(([^)]+)\))?(?::\s*(.*))?$/);
           if (cardM) {
             const kind = cardM[1].toLowerCase();
-            let title = cardM[2].trim();
+            const title = cardM[2].trim();
             const paren = cardM[3] ? cardM[3].trim() : "";
             const rest = cardM[4] ? cardM[4].trim() : "";
-            // Handle `COM Name: k = v` where regex matched colon inside body
             const obj = {
               title,
               svc: paren,
               raw: rest,
               props: parseKvList(rest),
               empty: /^\(empty\)$/i.test(rest),
+              rows: [],
+              subLines: [],
             };
             slcBucket[kind + "s"].push(obj);
+            if (kind === "rmo") currentPropCtx = { type: "rmo", obj };
             continue;
           }
 
           const mapM = body.match(/^MAP\s+([^:]+):\s*(.+)$/);
           if (mapM) {
-            slcBucket.maps.push("MAP " + mapM[1].trim() + ": " + mapM[2].trim());
+            const cleanOut = mapM[2].replace(/,\s*on\s+.+$/i, "").trim();
+            slcBucket.maps.push(mapM[1].trim() + ": " + cleanOut);
             continue;
           }
           continue;
         }
 
-        // Indented bullet inside SCR or GWT
         const indentM = line.match(/^(\s+)-\s+(.+)$/);
         if (indentM && currentPropCtx) {
           const indent = indentM[1].length;
           const body = indentM[2].trim();
           if (currentPropCtx.type === "gwt") {
-            const gm = body.match(/^(COM|RMO|EVT|ERR)\s+(.+?)(?:\s*\(([^)]+)\))?(?::\s*(.*))?$/);
+            const gm = body.match(/^(COM|RMO|EVT|ERR)\s+([^:(]+?)(?:\s*\(([^)]+)\))?(?:,\s*EVT[^:]+)?(?::\s*(.*))?$/);
             if (gm) {
               currentPropCtx.obj.cards.push({
                 kind: gm[1].toLowerCase(),
@@ -415,13 +410,21 @@
             }
             continue;
           }
+          if (currentPropCtx.type === "rmo") {
+            currentPropCtx.obj.subLines.push(body);
+            if (body.includes("|")) {
+              currentPropCtx.obj.rows.push(body.split("|").map((x) => x.trim()));
+            }
+            continue;
+          }
           if (currentPropCtx.type === "scr") {
-            // Area line: `area Add: ...` or `area Dates (active)`
-            const areaM = body.match(/^area\s+([^:(]+?)(?:\s*\([^)]*\))?(?::\s*(.*))?$/i);
+            currentPropCtx.obj.lines.push({ indent, text: body });
+            const areaM = body.match(/^area\s+([^:(]+?)(?:\s*\(([^)]*)\))?(?::\s*(.*))?$/i);
             if (areaM && indent <= 4) {
               currentArea = {
                 legend: areaM[1].trim(),
-                inline: areaM[2] ? areaM[2].trim() : "",
+                status: areaM[2] ? areaM[2].trim() : "",
+                inline: areaM[3] ? areaM[3].trim() : "",
                 items: [],
               };
               currentPropCtx.obj.areas.push(currentArea);
@@ -437,7 +440,6 @@
       }
     }
 
-    // Derive WFLs from diagram row if **WFLs:** wasn't populated
     if (!ast.wfls.length && ast.diagram.wflRow.length) {
       let cur = null;
       ast.diagram.wflRow.forEach((cell, idx) => {
@@ -457,134 +459,442 @@
     return ast;
   }
 
-  const PRO_GEAR_SVG =
-    '<svg class="gear" viewBox="0 0 24 24" aria-hidden="true">' +
-    '<path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.39 1.04.7 1.63.94l.36 2.54c.05.24.26.42.49.42h3.8c.23 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.55 1.63-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/>' +
-    "</svg>";
+  function wireNodeFromLine(line, sliceType) {
+    const s = String(line || "").trim();
+    if (!s || /^\(/.test(s)) return null;
+    if (/^(column|row,\s*right-aligned)$/i.test(s)) return null;
+    const defaultClass = sliceType === "com" ? "com-data" : sliceType === "rmo" ? "rmo-data" : "";
 
-  function renderPropsDl(pairs) {
-    if (!pairs || !pairs.length) return "";
-    const rows = pairs
-      .map((p) => "<div><dt>" + escHtml(p.name) + "</dt><dd>" + escHtml(p.value) + "</dd></div>")
-      .join("");
-    return '<dl class="props">' + rows + "</dl>";
-  }
+    const headM = s.match(/^heading\s+(.+)$/i);
+    if (headM) return { type: "heading", text: headM[1].trim() };
 
-  function renderScrFieldItem(itemStr, sliceType) {
-    const s = String(itemStr || "").trim();
-    if (!s) return "";
-    if (/^row,\s*right-aligned$/i.test(s)) return "";
-    const dataCls = sliceType === "com" ? "com-data" : sliceType === "rmo" ? "rmo-data" : "";
-    const clsAttr = dataCls ? ' class="' + dataCls + '"' : "";
-
-    // `button Next → COM ...` or `button Add (pressed) → COM ...`
     const btnM = s.match(/^button\s+([^→(]+?)(?:\s*\((pressed)\))?(?:\s*→.*)?$/i);
     if (btnM) {
-      const pressed = !!btnM[2] || (sliceType === "com" && /→\s*COM/i.test(s));
-      const bCls = pressed ? ' class="com-data"' : "";
-      return '<div class="row end"><button type="button"' + bCls + ">" + escHtml(btnM[1].trim()) + "</button></div>";
+      const isCom = !!btnM[2] || (sliceType === "com" && /→\s*COM/i.test(s));
+      return { type: "button", text: btnM[1].trim(), dataClass: isCom ? "com-data" : "" };
     }
 
-    // `heading ...`
-    const headM = s.match(/^heading\s+(.+)$/i);
-    if (headM) return '<p class="heading">' + escHtml(headM[1].trim()) + "</p>";
+    const dropM = s.match(/^dropdown\s+([^(]*?)\(([^)]+)\)(?:\s*=\s*(.*))?$/i);
+    if (dropM) {
+      const caption = dropM[1].trim() || dropM[2].trim();
+      const prop = dropM[2].trim();
+      const sel = (dropM[3] || "").trim();
+      return {
+        type: "dropdown",
+        caption,
+        dataProp: prop,
+        dataClass: defaultClass,
+        options: sel ? [sel] : [""],
+        selected: sel,
+      };
+    }
 
-    // `text box Label (prop) = val` or `date picker Label (prop) = val`
-    const inputM = s.match(/^(?:text box|date picker|dropdown)\s+([^(]*?)\(([^)]+)\)(?:\s*=\s*(.*))?$/i);
+    const inputM = s.match(/^(text box|date picker)\s+([^(]*?)\(([^)]+)\)(?:\s*=\s*(.*))?$/i);
     if (inputM) {
-      const label = inputM[1].trim() || inputM[2].trim();
-      const prop = inputM[2].trim();
-      let val = (inputM[3] || "").trim();
+      const kind = /^date/i.test(inputM[1]) ? "date" : "text";
+      const caption = inputM[2].trim() || inputM[3].trim();
+      const prop = inputM[3].trim();
+      let val = (inputM[4] || "").trim();
       if (/^\(empty\)$/i.test(val)) val = "";
-      const isDate = /^date/i.test(s);
-      const labCls = isDate ? "date" : "text";
-      const typeAttr = isDate ? ' type="date"' : "";
-      return (
-        '<label class="' + labCls + '">' + escHtml(label) +
-        " <input" + clsAttr + typeAttr + ' data-prop="' + escHtml(prop) + '" value="' + escHtml(val) + '" readonly></label>'
-      );
+      return {
+        type: kind,
+        caption,
+        value: val,
+        dataProp: prop,
+        dataClass: defaultClass,
+      };
     }
 
-    // `label Caption (prop) = val`
     const labM = s.match(/^label\s+([^(]*?)\(([^)]+)\)(?:\s*=\s*(.*))?$/i);
     if (labM) {
       const caption = labM[1].trim();
       const prop = labM[2].trim();
       const val = (labM[3] || "").trim();
-      return (
-        '<p class="label">' +
-        (caption ? escHtml(caption) + " " : "") +
-        '<span data-prop="' + escHtml(prop) + '">' + escHtml(val) + "</span></p>"
-      );
+      return {
+        type: "label",
+        caption,
+        text: val,
+        dataProp: prop,
+        dataClass: sliceType === "rmo" && prop !== "qr" ? "rmo-data" : "",
+      };
     }
 
-    // Exported format: `Caption (prop) = val` or `prop = val`
+    // Exported inline `title empty (idle)`
+    const idleM = s.match(/^([A-Za-z0-9_.-]+)\s+empty(?:\s*\([^)]*\))?$/i);
+    if (idleM) {
+      return { type: "text", caption: idleM[1], value: "", dataProp: idleM[1] };
+    }
+
+    // `empty table (col1 | col2 | ...)`
+    const emptyTblM = s.match(/^empty table\s*\(([^)]+)\)$/i);
+    if (emptyTblM) {
+      const cols = emptyTblM[1].split("|").map((c) => c.trim());
+      const headers = cols.map((c, idx) => (idx === cols.length - 1 && /^[A-Z]/.test(c) && !/^[a-z]/.test(c) ? "" : c));
+      return { type: "table", headers, rows: [] };
+    }
+
+    // `row T-1 | Buy milk | Complete → COM ...`
+    const rowM = s.match(/^row\s+(.+)$/i);
+    if (rowM) {
+      const cols = rowM[1].split("|").map((c) => c.trim());
+      const row = cols.map((c) => {
+        const bm = c.match(/^([^→]+?)\s*→\s*COM\b/i);
+        if (bm) return { type: "button", text: bm[1].trim(), dataClass: sliceType === "com" ? "com-data" : "" };
+        return { text: c, dataClass: sliceType === "rmo" ? "rmo-data" : "" };
+      });
+      return { type: "__row", row };
+    }
+
+    // `Attendees = 3`
+    const kvM = s.match(/^([A-Za-z0-9_ .-]+?)\s*=\s*(.*)$/);
+    if (kvM) {
+      const k = kvM[1].trim();
+      const v = kvM[2].trim();
+      const prop = k.toLowerCase().replace(/\s+/g, "");
+      return { type: "label", caption: k, text: v, dataProp: prop };
+    }
+
+    // Exported `Caption (prop) = val`
     const expM = s.match(/^([^(]+?)\s*\(([^)]+)\)(?:\s*=\s*(.*))?$/);
     if (expM) {
-      const label = expM[1].trim();
-      const prop = expM[2].trim();
-      const val = (expM[3] || "").trim();
-      return (
-        '<label class="text">' + escHtml(label) +
-        " <input" + clsAttr + ' data-prop="' + escHtml(prop) + '" value="' + escHtml(val) + '" readonly></label>'
-      );
+      return {
+        type: "text",
+        caption: expM[1].trim(),
+        value: (expM[3] || "").trim(),
+        dataProp: expM[2].trim(),
+        dataClass: defaultClass,
+      };
     }
-    const kvM = s.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.*)$/);
-    if (kvM) {
-      return (
-        '<label class="text">' + escHtml(kvM[1]) +
-        " <input" + clsAttr + ' data-prop="' + escHtml(kvM[1]) + '" value="' + escHtml(kvM[2].trim()) + '" readonly></label>'
-      );
-    }
-    return '<p class="label">' + escHtml(s) + "</p>";
+
+    return { type: "label", text: s };
   }
 
-  function renderScrAreasOrWire(scrInfo, title, sliceType) {
-    if (!scrInfo || (!scrInfo.areas.length && !scrInfo.flat.length)) {
-      return '<div class="wire"><div class="col"><p class="heading">' + escHtml(title) + "</p></div></div>";
+  function buildGenericScrWire(scrInfo, title, sliceType, carriedAreasByTitle) {
+    if (!scrInfo) {
+      return { type: "col", children: [{ type: "heading", text: title }] };
     }
-    let body = "";
+
+    // Special: `table Name: Pat Lee; Riley Ng; Jordan Ortiz`
+    const tblFlat = scrInfo.flat.find((l) => /^table\s+[^:]+:/i.test(l));
+    if (tblFlat) {
+      const m = tblFlat.match(/^table\s+([^:]+):\s*(.+)$/i);
+      const colName = m[1].trim();
+      const prop = colName.toLowerCase();
+      const vals = m[2].split(";").map((x) => x.trim()).filter(Boolean);
+      const heading = scrInfo.flat.map((l) => wireNodeFromLine(l, sliceType)).find((n) => n && n.type === "heading");
+      return {
+        type: "col",
+        children: [
+          heading || { type: "heading", text: title },
+          {
+            type: "table",
+            headers: [colName],
+            rows: vals.map((v) => [{ cellType: "td", content: { type: "span", text: v, dataProp: prop, dataClass: "rmo-data" } }]),
+          },
+        ],
+      };
+    }
+
     if (scrInfo.areas.length) {
-      body = scrInfo.areas
-        .map((area) => {
-          const items = area.items.length
-            ? area.items
-            : area.inline && !/^\(empty\)$/i.test(area.inline)
-              ? area.inline.split(";").map((x) => x.trim()).filter(Boolean)
-              : [];
-          const inner = items.map((item) => renderScrFieldItem(item, sliceType)).join("");
-          return '<fieldset class="area"><legend>' + escHtml(area.legend) + "</legend>" + inner + "</fieldset>";
-        })
-        .join("");
-    } else {
-      body = scrInfo.flat.map((item) => renderScrFieldItem(item, sliceType)).join("");
+      const headingLine = scrInfo.flat.map((l) => wireNodeFromLine(l, sliceType)).find((n) => n && n.type === "heading");
+      const children = [];
+      if (headingLine) children.push(headingLine);
+      const prevAreas = carriedAreasByTitle.get(title) || new Map();
+
+      scrInfo.areas.forEach((area) => {
+        let areaChildren = [];
+        const rawItems = area.items.length
+          ? area.items
+          : area.inline && !/^\(empty\)$/i.test(area.inline)
+            ? area.inline.split(";").map((x) => x.trim()).filter(Boolean)
+            : [];
+
+        if (!rawItems.length && /\bdone\b/i.test(area.status) && prevAreas.has(area.legend)) {
+          areaChildren = prevAreas.get(area.legend);
+        } else {
+          let pendingBtns = [];
+          rawItems.forEach((item) => {
+            const node = wireNodeFromLine(item, sliceType);
+            if (!node) return;
+            if (node.type === "__row") {
+              const lastTbl = [...areaChildren].reverse().find((c) => c.type === "table");
+              if (lastTbl) {
+                const filledRow = node.row.map((cell, ci) => {
+                  const hdr = lastTbl.headers[ci];
+                  if (hdr && !cell.type) return { ...cell, dataProp: hdr, dataClass: sliceType === "com" ? "com-data" : sliceType === "rmo" ? "rmo-data" : "" };
+                  return cell;
+                });
+                lastTbl.rows.push(filledRow);
+              }
+              return;
+            }
+            if (node.type === "button") {
+              pendingBtns.push(node);
+            } else {
+              if (pendingBtns.length) {
+                areaChildren.push({ type: "row", align: "end", children: pendingBtns });
+                pendingBtns = [];
+              }
+              areaChildren.push(node);
+            }
+          });
+          if (pendingBtns.length) {
+            areaChildren.push({ type: "row", align: "end", children: pendingBtns });
+          }
+          // Save summary labels for done-area carry-forward (skip blank inputs)
+          const summaryLabels = areaChildren
+            .filter(
+              (n) =>
+                (n.type === "label" && (n.text || "") !== "") ||
+                ((n.type === "text" || n.type === "date") && (n.value || "") !== "")
+            )
+            .map((n) => ({
+              type: "label",
+              caption: n.caption || "",
+              text: n.value != null ? n.value : n.text || "",
+              dataProp: n.dataProp || "",
+              dataClass: "",
+            }));
+          if (summaryLabels.length) prevAreas.set(area.legend, summaryLabels);
+        }
+
+        children.push({ type: "area", legend: area.legend, children: areaChildren });
+      });
+
+      carriedAreasByTitle.set(title, prevAreas);
+      return { type: "col", children };
     }
-    return '<div class="wire"><div class="col">' + body + "</div></div>";
+
+    const children = [];
+    let pendingBtns = [];
+    scrInfo.flat.forEach((line) => {
+      const node = wireNodeFromLine(line, sliceType);
+      if (!node) return;
+      if (node.type === "button") {
+        pendingBtns.push(node);
+      } else {
+        if (pendingBtns.length) {
+          children.push({ type: "row", align: "end", children: pendingBtns });
+          pendingBtns = [];
+        }
+        children.push(node);
+      }
+    });
+    if (pendingBtns.length) {
+      children.push({ type: "row", align: "end", children: pendingBtns });
+    }
+    return { type: "col", children: children.length ? children : [{ type: "heading", text: title }] };
   }
 
-  function renderRmoBody(rmoInfo, catalogEntry) {
-    if (rmoInfo && rmoInfo.props && rmoInfo.props.length) {
-      return renderPropsDl(rmoInfo.props);
+  /**
+   * Project an RMO's feeding EVTs in story order into collections/props.
+   * Supports both domain-specific unconference projections and generic key/value merges.
+   */
+  function applyEvtToRmoSnapshot(rmoTitle, snap, evt) {
+    const propsMap = new Map((evt.props || []).map((p) => [p.name, p.value]));
+    const eTitle = evt.title;
+    const isSetup = rmoTitle === "Conference Setup";
+    const isReg = rmoTitle === "Registrations";
+    const isBallot = rmoTitle === "Topic Ballot";
+    const isBuilder = rmoTitle === "Agenda Builder";
+    const isAgenda = rmoTitle === "Agenda";
+
+    if (isSetup) {
+      if (eTitle === "Conference Dates Set") {
+        snap.props = [
+          { name: "startDate", value: propsMap.get("startDate") || "" },
+          { name: "endDate", value: propsMap.get("endDate") || "" },
+        ];
+      } else if (eTitle === "Conference Room Added") {
+        const rooms = snap.collections.find((c) => c.caption === "rooms");
+        if (rooms) rooms.rows.push([{ name: "room", value: propsMap.get("room") || "" }]);
+      } else if (eTitle === "Session Span Added") {
+        const spans = snap.collections.find((c) => c.caption === "spans");
+        if (spans) {
+          spans.rows.push([
+            { name: "spanId", value: propsMap.get("spanId") || "" },
+            { name: "label", value: propsMap.get("label") || "" },
+            { name: "startTime", value: propsMap.get("startTime") || "" },
+            { name: "endTime", value: propsMap.get("endTime") || "" },
+          ]);
+        }
+      }
+      return;
     }
-    if (catalogEntry && catalogEntry.collections.length) {
-      const showCaption = catalogEntry.collections.length > 1 || !!catalogEntry.collections[0].caption;
-      const tables = catalogEntry.collections
-        .map((col) => {
-          const cap = showCaption && col.caption ? "<caption>" + escHtml(col.caption) + "</caption>" : "";
-          const ths = col.headers.map((h) => "<th>" + escHtml(h) + "</th>").join("");
-          return '<table class="collection">' + cap + "<thead><tr>" + ths + "</tr></thead><tbody></tbody></table>";
-        })
-        .join("");
-      return '<div class="props">' + tables + "</div>";
+
+    if (isReg) {
+      if (eTitle === "Attendee Registered") {
+        const col = snap.collections[0];
+        if (col) {
+          col.rows.push([
+            { name: "attendeeId", value: propsMap.get("attendeeId") || "" },
+            { name: "name", value: propsMap.get("name") || "" },
+            { name: "eventId", value: propsMap.get("eventId") || "" },
+          ]);
+        }
+      }
+      return;
     }
-    if (catalogEntry && catalogEntry.props.length && !(rmoInfo && rmoInfo.empty)) {
-      return renderPropsDl(catalogEntry.props.map((name) => ({ name, value: "" })));
+
+    if (isBallot) {
+      const ballot = snap.collections.find((c) => c.caption === "Topic Ballot") || snap.collections[0];
+      const lookups = snap.collections.find((c) => c.caption === "lookups");
+      if (eTitle === "Attendee Registered" && lookups) {
+        lookups.rows.push([
+          { name: "attendeeId", value: propsMap.get("attendeeId") || "" },
+          { name: "name", value: propsMap.get("name") || "" },
+        ]);
+      } else if (eTitle === "Topic Suggested" && ballot) {
+        const aid = propsMap.get("attendeeId") || "";
+        let name = aid;
+        if (lookups) {
+          const hit = lookups.rows.find((r) => r[0] && r[0].value === aid);
+          if (hit && hit[1]) name = hit[1].value;
+        }
+        ballot.rows.push([
+          { name: "topicId", value: propsMap.get("topicId") || "" },
+          { name: "title", value: propsMap.get("title") || "" },
+          { name: "kind", value: propsMap.get("kind") || "" },
+          { name: "name", value: name },
+        ]);
+      }
+      return;
     }
-    return "";
+
+    if (isBuilder) {
+      const dates = snap.collections.find((c) => c.caption === "dates");
+      const rooms = snap.collections.find((c) => c.caption === "rooms");
+      const spans = snap.collections.find((c) => c.caption === "spans");
+      const unassigned = snap.collections.find((c) => c.caption === "unassigned");
+      const schedule = snap.collections.find((c) => c.caption === "schedule");
+
+      if (eTitle === "Conference Dates Set" && dates) {
+        const sd = propsMap.get("startDate") || "";
+        const ed = propsMap.get("endDate") || "";
+        if (sd) dates.rows.push([{ name: "date", value: sd }]);
+        if (ed && ed !== sd) dates.rows.push([{ name: "date", value: ed }]);
+      } else if (eTitle === "Conference Room Added" && rooms) {
+        rooms.rows.push([{ name: "room", value: propsMap.get("room") || "" }]);
+      } else if (eTitle === "Session Span Added" && spans) {
+        spans.rows.push([
+          { name: "spanId", value: propsMap.get("spanId") || "" },
+          { name: "label", value: propsMap.get("label") || "" },
+          { name: "startTime", value: propsMap.get("startTime") || "" },
+          { name: "endTime", value: propsMap.get("endTime") || "" },
+        ]);
+      } else if (eTitle === "Topic Suggested" && unassigned) {
+        unassigned.rows.push([
+          { name: "topicId", value: propsMap.get("topicId") || "" },
+          { name: "title", value: propsMap.get("title") || "" },
+          { name: "kind", value: propsMap.get("kind") || "" },
+          { name: "voteCount", value: "0" },
+        ]);
+      } else if (eTitle === "Topic Voted" && unassigned) {
+        const tid = propsMap.get("topicId") || "";
+        const row = unassigned.rows.find((r) => r[0] && r[0].value === tid);
+        if (row && row[3]) {
+          row[3].value = String((parseInt(row[3].value, 10) || 0) + 1);
+        }
+        unassigned.rows.sort((a, b) => (parseInt(b[3]?.value, 10) || 0) - (parseInt(a[3]?.value, 10) || 0));
+      } else if (eTitle === "Session Scheduled" && schedule) {
+        const tid = propsMap.get("topicId") || "";
+        let title = tid;
+        if (unassigned) {
+          const idx = unassigned.rows.findIndex((r) => r[0] && r[0].value === tid);
+          if (idx >= 0) {
+            title = unassigned.rows[idx][1]?.value || tid;
+            unassigned.rows.splice(idx, 1);
+          }
+        }
+        schedule.rows.push([
+          { name: "date", value: propsMap.get("date") || "" },
+          { name: "spanId", value: propsMap.get("spanId") || "" },
+          { name: "room", value: propsMap.get("room") || "" },
+          { name: "topicId", value: tid },
+          { name: "title", value: title },
+        ]);
+      }
+      return;
+    }
+
+    if (isAgenda) {
+      const agenda = snap.collections.find((c) => c.caption === "Agenda");
+      const lookups = snap.collections.find((c) => c.caption === "lookups");
+      const dates = snap.collections.find((c) => c.caption === "dates");
+      const rooms = snap.collections.find((c) => c.caption === "rooms");
+      const spans = snap.collections.find((c) => c.caption === "spans");
+
+      if (eTitle === "Conference Dates Set" && dates) {
+        const sd = propsMap.get("startDate") || "";
+        const ed = propsMap.get("endDate") || "";
+        if (sd) dates.rows.push([{ name: "date", value: sd }]);
+        if (ed && ed !== sd) dates.rows.push([{ name: "date", value: ed }]);
+      } else if (eTitle === "Conference Room Added" && rooms) {
+        rooms.rows.push([{ name: "room", value: propsMap.get("room") || "" }]);
+      } else if (eTitle === "Session Span Added" && spans) {
+        spans.rows.push([
+          { name: "spanId", value: propsMap.get("spanId") || "" },
+          { name: "label", value: propsMap.get("label") || "" },
+        ]);
+      } else if (eTitle === "Topic Suggested" && lookups) {
+        lookups.rows.push([
+          { name: "topicId", value: propsMap.get("topicId") || "" },
+          { name: "title", value: propsMap.get("title") || "" },
+          { name: "kind", value: propsMap.get("kind") || "" },
+        ]);
+      } else if (eTitle === "Session Scheduled" && agenda) {
+        const tid = propsMap.get("topicId") || "";
+        const hit = lookups ? lookups.rows.find((r) => r[0] && r[0].value === tid) : null;
+        agenda.rows.push([
+          { name: "date", value: propsMap.get("date") || "" },
+          { name: "spanId", value: propsMap.get("spanId") || "" },
+          { name: "room", value: propsMap.get("room") || "" },
+          { name: "topicId", value: tid },
+          { name: "title", value: hit && hit[1] ? hit[1].value : tid },
+          { name: "kind", value: hit && hit[2] ? hit[2].value : "" },
+        ]);
+      }
+      return;
+    }
+
+    // Generic fallback: merge EVT props onto RMO props (preserving explicit target props if present)
+    if (snap.props && snap.props.length) {
+      const byName = new Map(snap.props.map((p) => [p.name, p]));
+      (evt.props || []).forEach((ep) => {
+        if (byName.has(ep.name)) {
+          byName.get(ep.name).value = ep.value;
+        }
+      });
+    } else if (!snap.collections.length) {
+      snap.props = (evt.props || []).map((p) => ({ ...p }));
+    }
   }
 
-  function compileAst(ast) {
+  function cloneSnap(s) {
+    return JSON.parse(JSON.stringify(s));
+  }
+
+  function emdToEvents(markdown) {
+    const ast = parseEmd(markdown);
+    const events = [];
     const slices = Math.max(1, ast.slices || 0);
+
+    events.push({ type: "BoardTitleSet", title: ast.title || "EMD" });
+    ast.usrs.forEach((u) => events.push({ type: "UserAdded", name: u.name, lane: u.lane }));
+    ast.svcs.forEach((s) => events.push({ type: "ServiceAdded", name: s.name, lane: s.lane }));
+
+    // Workflows
+    const wfls = ast.wfls.length
+      ? ast.wfls
+      : [{ n: 1, goal: ast.title || "Workflow", start: 1, end: slices, span: slices }];
+    wfls.forEach((w) => events.push({ type: "WorkflowAdded", goal: w.goal }));
+
+    function wflIndexFor(slc) {
+      const idx = wfls.findIndex((w) => slc >= w.start && slc <= w.end);
+      return idx >= 0 ? idx : 0;
+    }
+
+    // Pre-assign unique IDs across all slices in story order
     const usedIds = new Set();
     function allocId(prefix, title) {
       const base = prefix + "-" + kebab(title);
@@ -593,51 +903,74 @@
         return base;
       }
       let n = 2;
-      while (usedIds.has(base + "-" + n)) n++;
+      while (usedIds.has(base + "-" + n)) n += 1;
       const id = base + "-" + n;
       usedIds.add(id);
       return id;
     }
 
-    // Determine slice types from MBA / LBA diagram & props
     const sliceKind = {};
-    for (let s = 1; s <= slices; s++) {
+    for (let s = 1; s <= slices; s += 1) {
       const mbaCards = parseDiagramCellCards(ast.diagram.mbaRow[s - 1] || "");
       const sp = ast.sliceProps[s] || {};
-      if (mbaCards.some((c) => c.kind === "com") || (sp.coms && sp.coms.length)) sliceKind[s] = "com";
-      else if (mbaCards.some((c) => c.kind === "rmo") || (sp.rmos && sp.rmos.length)) sliceKind[s] = "rmo";
-      else sliceKind[s] = "nav";
+      if (mbaCards.some((c) => c.kind === "com") || (sp.coms && sp.coms.length)) {
+        sliceKind[s] = (sp.errs && sp.errs.length) ? "err" : "com";
+      } else if (mbaCards.some((c) => c.kind === "rmo") || (sp.rmos && sp.rmos.length)) {
+        sliceKind[s] = "rmo";
+      } else {
+        sliceKind[s] = "nav";
+      }
     }
 
-    // Pre-allocate card IDs per slice + band for arrow resolution
-    const ubaPlacements = new Map(); // `${lane}:${s}` -> [{ kind, title, id }]
-    const mbaPlacements = new Map(); // s -> [{ kind, title, id }]
-    const lbaPlacements = new Map(); // `${lane}:${s}` -> [{ kind, title, id }]
+    const ubaPlacements = new Map();
+    const mbaPlacements = new Map();
+    const lbaPlacements = new Map();
     const cardsBySlc = {};
-    for (let s = 1; s <= slices; s++) cardsBySlc[s] = [];
+    const cardsById = new Map();
+    for (let s = 1; s <= slices; s += 1) cardsBySlc[s] = [];
+
+    const hasUbaTable = ast.diagram.ubaRows.length > 0;
+    const explicitUbaBySlc = {};
+    for (let s = 1; s <= slices; s += 1) {
+      const sp = ast.sliceProps[s];
+      if (!sp) continue;
+      const explicit = [];
+      (sp.scrs || []).forEach((x) => {
+        if (!x.usr) return;
+        // Handle shared `"Pat / Riley / Jordan"` vs single `"Pat"`
+        const parts = x.usr.split("/").map((p) => p.trim()).filter(Boolean);
+        parts.forEach((p) => explicit.push({ kind: "scr", title: x.title, lane: laneKeyOf(p) }));
+      });
+      (sp.pros || []).forEach((x) => {
+        if (!x.usr) return;
+        explicit.push({ kind: "pro", title: x.title, lane: laneKeyOf(x.usr) });
+      });
+      if (explicit.length) explicitUbaBySlc[s] = explicit;
+    }
 
     ast.usrs.forEach((usr, uIdx) => {
       const row = ast.diagram.ubaRows[uIdx];
-      for (let s = 1; s <= slices; s++) {
+      for (let s = 1; s <= slices; s += 1) {
         let items = row ? parseDiagramCellCards(row.cells[s - 1] || "") : [];
-        if (!items.length && uIdx === 0 && ast.sliceProps[s]) {
-          if (ast.sliceProps[s].scrs.length) {
-            items = ast.sliceProps[s].scrs.map((x) => ({ kind: "scr", title: x.title }));
-          } else if (ast.sliceProps[s].pros.length) {
-            items = ast.sliceProps[s].pros.map((x) => ({ kind: "pro", title: x.title }));
-          }
+        const exp = explicitUbaBySlc[s];
+        if (exp && exp.length) {
+          items = exp.filter((c) => c.lane === usr.lane).map(({ kind, title }) => ({ kind, title }));
+        } else if (!hasUbaTable && uIdx === 0 && ast.sliceProps[s]) {
+          if (ast.sliceProps[s].scrs.length) items = ast.sliceProps[s].scrs.map((x) => ({ kind: "scr", title: x.title }));
+          else if (ast.sliceProps[s].pros.length) items = ast.sliceProps[s].pros.map((x) => ({ kind: "pro", title: x.title }));
         }
         const placed = items.map((c) => {
           const id = allocId(c.kind, c.title);
-          const rec = { ...c, id, usr: usr.name, lane: usr.lane };
+          const rec = { ...c, id, band: "uba", slc: s, usr: usr.name, lane: usr.lane };
           cardsBySlc[s].push(rec);
+          cardsById.set(id, rec);
           return rec;
         });
         ubaPlacements.set(usr.lane + ":" + s, placed);
       }
     });
 
-    for (let s = 1; s <= slices; s++) {
+    for (let s = 1; s <= slices; s += 1) {
       let items = parseDiagramCellCards(ast.diagram.mbaRow[s - 1] || "");
       if (!items.length && ast.sliceProps[s]) {
         if (ast.sliceProps[s].coms.length) items = ast.sliceProps[s].coms.map((x) => ({ kind: "com", title: x.title }));
@@ -645,25 +978,33 @@
       }
       const placed = items.map((c) => {
         const id = allocId(c.kind, c.title);
-        const rec = { ...c, id };
+        const rec = { ...c, id, band: "mba", slc: s, lane: "" };
         cardsBySlc[s].push(rec);
+        cardsById.set(id, rec);
         return rec;
       });
       mbaPlacements.set(s, placed);
     }
 
+    const hasLbaTable = ast.diagram.lbaRows.length > 0;
     ast.svcs.forEach((svc, lIdx) => {
       const row = ast.diagram.lbaRows[lIdx];
-      for (let s = 1; s <= slices; s++) {
+      for (let s = 1; s <= slices; s += 1) {
         let items = row ? parseDiagramCellCards(row.cells[s - 1] || "") : [];
-        if (!items.length && lIdx === 0 && ast.sliceProps[s]) {
+        if (!hasLbaTable && lIdx === 0 && ast.sliceProps[s]) {
           if (ast.sliceProps[s].evts.length) items = ast.sliceProps[s].evts.map((x) => ({ kind: "evt", title: x.title }));
           else if (ast.sliceProps[s].errs.length) items = ast.sliceProps[s].errs.map((x) => ({ kind: "err", title: x.title }));
         }
         const placed = items.map((c) => {
           const id = allocId(c.kind, c.title);
-          const rec = { ...c, id, svc: svc.name, lane: svc.lane };
+          const sp = ast.sliceProps[s] || {};
+          const list = c.kind === "err" ? sp.errs || [] : sp.evts || [];
+          const info = list.find((x) => x.title === c.title) || list[0];
+          const cat = c.kind === "evt" ? ast.evtCatalog.get(c.title) : null;
+          const props = info && info.props.length ? info.props : cat ? cat.props.map((n) => ({ name: n, value: "" })) : [];
+          const rec = { ...c, id, band: "lba", slc: s, svc: svc.name, lane: svc.lane, props };
           cardsBySlc[s].push(rec);
+          cardsById.set(id, rec);
           return rec;
         });
         lbaPlacements.set(svc.lane + ":" + s, placed);
@@ -683,9 +1024,10 @@
       return pool[0];
     }
 
-    // Resolve data-joins
+    // Resolve joins & map feeding EVTs per RMO
     const joins = [];
     const joinSeen = new Set();
+    const feedingEvtsByRmo = new Map();
     ast.arrows.forEach((a) => {
       const from = findPlaced(a.fromSlc, a.fromKind, a.fromTitle);
       const to = findPlaced(a.toSlc, a.toKind, a.toTitle, a.toUsr);
@@ -693,213 +1035,472 @@
       const pair = from.id + ":" + to.id;
       if (!joinSeen.has(pair)) {
         joinSeen.add(pair);
-        joins.push(pair);
+        joins.push({ fromId: from.id, toId: to.id });
+        if (from.kind === "evt" && to.kind === "rmo") {
+          if (!feedingEvtsByRmo.has(to.id)) feedingEvtsByRmo.set(to.id, []);
+          feedingEvtsByRmo.get(to.id).push(from);
+        }
       }
     });
 
-    // Build board HTML
-    const chunks = [];
-    chunks.push('<div class="sheet">');
-    chunks.push('<div class="board">');
-    chunks.push('<div class="cell lane emd-corner"></div>');
+    // Track cumulative RMO family snapshots and schedule/unassigned state for grid SCRs
+    const lastFamilySnap = new Map(); // rmoTitle -> snap
+    const carriedAreasByTitle = new Map();
+    let ballotRowsSnapshot = [];
+    let agendaBuilderSnap = null;
+    let agendaSnap = null;
+    const scheduledSlots = new Map(); // `${date}|${spanId}|${room}` -> title
+    const scheduledTopics = new Set();
 
-    // WFL row
-    if (ast.wfls.length) {
-      let cursor = 1;
-      ast.wfls.forEach((w) => {
-        while (cursor < w.start) {
-          chunks.push('<div class="cell wfl" data-slc="' + cursor + '"></div>');
-          cursor++;
-        }
-        const spanAttr = w.span > 1 ? ' data-span="' + w.span + '" style="grid-column: span ' + w.span + '"' : ' data-span="1"';
-        chunks.push('<div class="cell wfl" data-slc="' + w.start + '"' + spanAttr + "><span>" + escHtml(w.goal) + "</span></div>");
-        cursor = w.end + 1;
+    for (let s = 1; s <= slices; s += 1) {
+      const sp = ast.sliceProps[s] || {};
+      const st = sliceKind[s];
+      events.push({
+        type: "SliceAdded",
+        wflIndex: wflIndexFor(s),
+        sliceType: st,
+        autoPlaceholder: false,
       });
-    } else {
-      chunks.push('<div class="cell wfl" data-slc="1" data-span="' + slices + '" style="grid-column: span ' + slices + '"><span>' + escHtml(ast.title) + "</span></div>");
-    }
 
-    // UBA rows
-    ast.usrs.forEach((usr) => {
-      chunks.push('<div class="cell lane open">' + escHtml(usr.name) + "</div>");
-      for (let s = 1; s <= slices; s++) {
-        const placed = ubaPlacements.get(usr.lane + ":" + s) || [];
-        const sp = ast.sliceProps[s] || {};
-        if (!placed.length) {
-          chunks.push('<div class="cell uba" data-slc="' + s + '" data-lane="' + escHtml(usr.lane) + '"></div>');
-          continue;
-        }
-        const inner = placed
-          .map((c) => {
-            if (c.kind === "pro") {
-              return '<article class="pro" id="' + escHtml(c.id) + '"><h2>' + escHtml(c.title) + "</h2>" + PRO_GEAR_SVG + "</article>";
-            }
-            const scrInfo =
-              (sp.scrs || []).find((x) => (!x.usr || laneKeyOf(x.usr) === usr.lane) && x.title === c.title) ||
-              (sp.scrs || []).find((x) => !x.usr || laneKeyOf(x.usr) === usr.lane) ||
-              null;
-            return '<article class="scr" id="' + escHtml(c.id) + '"><h2>' + escHtml(c.title) + "</h2>" + renderScrAreasOrWire(scrInfo, c.title, sliceKind[s]) + "</article>";
-          })
-          .join("");
-        const gap =
-          sliceKind[s] === "com"
-            ? '<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>'
-            : sliceKind[s] === "rmo"
-              ? '<div class="gap"><div class="arr v"><div class="tile arrow-up"></div><div class="shaft"></div></div></div>'
-              : "";
-        chunks.push('<div class="cell uba" data-slc="' + s + '" data-lane="' + escHtml(usr.lane) + '">' + inner + gap + "</div>");
-      }
-    });
+      // Emit LBA cards first? Let's emit MBA/LBA/UBA per slice cleanly; keep track of RMO state for SCRs in this slice!
+      const mbaCards = mbaPlacements.get(s) || [];
+      const slcRmoProjected = new Map();
 
-    // Upper connector band
-    chunks.push('<div class="cell lane open"></div>');
-    for (let s = 1; s <= slices; s++) {
-      chunks.push('<div class="cell connector connector-upper" data-slc="' + s + '"></div>');
-    }
+      mbaCards.forEach((c) => {
+        events.push({
+          type: "CardAdded",
+          slc: s,
+          band: "mba",
+          lane: "",
+          kind: c.kind,
+          id: c.id,
+          title: c.title,
+        });
 
-    // MBA row
-    chunks.push('<div class="cell lane open"></div>');
-    for (let s = 1; s <= slices; s++) {
-      const placed = mbaPlacements.get(s) || [];
-      const sp = ast.sliceProps[s] || {};
-      if (!placed.length) {
-        chunks.push('<div class="cell mba" data-slc="' + s + '"></div>');
-        continue;
-      }
-      const emdGwtInfo = (sp.gwts || []).find((g) => g.isEmd);
-      const inner = placed
-        .map((c) => {
-          if (c.kind === "com") {
-            const comInfo = (sp.coms || []).find((x) => x.title === c.title) || (sp.coms || [])[0];
-            const cat = ast.comCatalog.get(c.title);
-            const props = comInfo && comInfo.props.length ? comInfo.props : cat ? cat.props.map((n) => ({ name: n, value: "" })) : [];
-            return (
-              '<div class="gap"><div class="arr v"><div class="shaft"></div><div class="tile arrow-down"></div></div></div>' +
-              '<article class="com" id="' + escHtml(c.id) + '"><h2>' + escHtml(c.title) + "</h2>" + renderPropsDl(props) + "</article>" +
-              '<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>'
-            );
+        if (c.kind === "com") {
+          const comInfo = (sp.coms || []).find((x) => x.title === c.title) || (sp.coms || [])[0];
+          const cat = ast.comCatalog.get(c.title);
+          const props = comInfo && comInfo.props.length ? comInfo.props : cat ? cat.props.map((n) => ({ name: n, value: "" })) : [];
+          if (props.length) {
+            events.push({ type: "CardPropsSet", cardId: c.id, props });
           }
-          const rmoInfo = (sp.rmos || []).find((x) => x.title === c.title) || (sp.rmos || [])[0];
-          const cat = ast.rmoCatalog.get(c.title);
-          const gwtAttr = emdGwtInfo ? ' data-emd-gwt="' + escHtml(emdGwtInfo.idHint || ("emd-gwt-" + c.id)) + '"' : "";
-          return (
-            '<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>' +
-            '<article class="rmo"' + gwtAttr + ' id="' + escHtml(c.id) + '"><h2>' + escHtml(c.title) + "</h2>" + renderRmoBody(rmoInfo, cat) + "</article>" +
-            '<div class="gap"></div>'
-          );
-        })
-        .join("");
-      const mapsHtml = (sp.maps || [])
-        .map((m) => '<p class="map">' + escHtml(m.replace(/^MAP\s+/i, "")) + "</p>")
-        .join("");
-      chunks.push('<div class="cell mba" data-slc="' + s + '">' + inner + mapsHtml + "</div>");
-    }
-
-    // Lower connector band
-    chunks.push('<div class="cell lane open"></div>');
-    for (let s = 1; s <= slices; s++) {
-      chunks.push('<div class="cell connector" data-slc="' + s + '"></div>');
-    }
-
-    // LBA rows
-    ast.svcs.forEach((svc, lIdx) => {
-      const isHead = lIdx === 0;
-      const isFoot = lIdx === ast.svcs.length - 1;
-      if (isHead) {
-        chunks.push(
-          '<div class="cell lane open lba-head"><div class="lba-head-gap" aria-hidden="true"></div><div class="lba-head-label">' +
-            escHtml(svc.name) +
-            "</div></div>"
-        );
-      } else {
-        chunks.push('<div class="cell lane open' + (isFoot ? " foot" : "") + '">' + escHtml(svc.name) + "</div>");
-      }
-      for (let s = 1; s <= slices; s++) {
-        const placed = lbaPlacements.get(svc.lane + ":" + s) || [];
-        const sp = ast.sliceProps[s] || {};
-        const footCls = isFoot ? " foot" : "";
-        if (!placed.length) {
-          chunks.push('<div class="cell lba' + footCls + '" data-slc="' + s + '" data-lane="' + escHtml(svc.lane) + '"></div>');
-          continue;
+          if (c.title === "Schedule Session" && comInfo) {
+            const pMap = new Map(props.map((p) => [p.name, p.value]));
+            const slotKey = (pMap.get("date") || "") + "|" + (pMap.get("spanId") || "") + "|" + (pMap.get("room") || "");
+            const tid = pMap.get("topicId") || "";
+            const unRow = agendaBuilderSnap?.collections?.find((col) => col.caption === "unassigned")?.rows?.find((r) => r[0]?.value === tid);
+            const topicTitle = unRow?.[1]?.value || tid;
+            c._scheduledSlot = slotKey;
+            c._scheduledTopic = tid;
+            // Snapshot pre-COM grid before adding this slot, then update after SCR emit
+            c._preSlots = new Map(scheduledSlots);
+            c._preTopics = new Set(scheduledTopics);
+            scheduledSlots.set(slotKey, topicTitle);
+            if (tid) scheduledTopics.add(tid);
+          }
+          return;
         }
-        const inner = placed
-          .map((c) => {
-            const list = c.kind === "err" ? sp.errs || [] : sp.evts || [];
-            const info = list.find((x) => x.title === c.title) || list[0];
-            const cat = c.kind === "evt" ? ast.evtCatalog.get(c.title) : null;
-            const props = info && info.props.length ? info.props : cat ? cat.props.map((n) => ({ name: n, value: "" })) : [];
-            return (
-              '<div class="gap"><div class="arr v"><div class="shaft"></div><div class="tile arrow-down"></div></div></div>' +
-              '<article class="' + c.kind + '" id="' + escHtml(c.id) + '"><h2>' + escHtml(c.title) + "</h2>" + renderPropsDl(props) + "</article>"
-            );
-          })
-          .join("");
-        chunks.push('<div class="cell lba' + footCls + '" data-slc="' + s + '" data-lane="' + escHtml(svc.lane) + '">' + inner + "</div>");
-      }
-    });
 
-    // GWT row
-    chunks.push('<div class="cell lane open">GWT</div>');
-    for (let s = 1; s <= slices; s++) {
-      const sp = ast.sliceProps[s] || {};
-      const rmoPlaced = (mbaPlacements.get(s) || []).find((c) => c.kind === "rmo");
-      const gwts = sp.gwts || [];
-      if (!gwts.length) {
-        chunks.push('<div class="cell gwt" data-slc="' + s + '"></div>');
-        continue;
-      }
-      const tls = gwts
-        .map((g) => {
-          const id = g.isEmd ? g.idHint || ("emd-gwt-" + (rmoPlaced ? rmoPlaced.id : "slc-" + s)) : "";
-          const cls = g.isEmd ? "timeline emd-gwt" : "timeline";
-          const idAttr = id ? ' id="' + escHtml(id) + '"' : "";
-          const lbl = g.isEmd ? '<p class="emd-gwt-label">EMD GWT</p>' : "";
-          const cards = g.cards
-            .map((c) => '<article class="' + c.kind + '"><h2>' + escHtml(c.title) + "</h2>" + renderPropsDl(c.props) + "</article>")
-            .join("");
-          return '<div class="' + cls + '"' + idAttr + ">" + lbl + cards + "</div>";
-        })
-        .join("");
-      chunks.push('<div class="cell gwt" data-slc="' + s + '">' + tls + "</div>");
+        // RMO
+        const rmoInfo = (sp.rmos || []).find((x) => x.title === c.title) || (sp.rmos || [])[0];
+        const cat = ast.rmoCatalog.get(c.title);
+        const feeds = (feedingEvtsByRmo.get(c.id) || []).slice().sort((a, b) => a.slc - b.slc);
+        const hasEmdGwt = (sp.gwts || []).some((g) => g.isEmd);
+
+        // Initialize starting snapshot (either prior family state or empty structure)
+        let startSnap;
+        if (lastFamilySnap.has(c.title)) {
+          startSnap = cloneSnap(lastFamilySnap.get(c.title));
+        } else {
+          const initProps = [];
+          const initCols = [];
+          if (cat && cat.collections && cat.collections.length) {
+            if (c.title === "Conference Setup") {
+              initProps.push({ name: "startDate", value: "" }, { name: "endDate", value: "" });
+            }
+            cat.collections.forEach((col) => {
+              initCols.push({
+                caption: col.caption || (cat.collections.length === 1 ? c.title : ""),
+                headers: col.headers,
+                rows: [],
+                showCaption: true,
+              });
+            });
+          } else if (rmoInfo && rmoInfo.props.length) {
+            rmoInfo.props.forEach((p) => initProps.push({ name: p.name, value: "" }));
+          } else if (cat && cat.props.length) {
+            cat.props.forEach((n) => initProps.push({ name: n, value: "" }));
+          }
+          startSnap = { props: initProps, collections: initCols };
+        }
+
+        const gwtCards = [];
+        const curSnap = cloneSnap(startSnap);
+
+        const isCollectionRmo = !!(cat && cat.collections && cat.collections.length);
+        if (rmoInfo && rmoInfo.props.length && !isCollectionRmo) {
+          // Explicit flat props (e.g. RMO Signup QR, RMO Open Todos)
+          if (hasEmdGwt) {
+            gwtCards.push({ kind: "rmo", title: c.title, props: cloneSnap(startSnap.props), collections: cloneSnap(startSnap.collections) });
+            feeds.forEach((evCard) => {
+              gwtCards.push({ kind: "evt", title: evCard.title, props: cloneSnap(evCard.props) });
+              const midSnap = cloneSnap(curSnap);
+              applyEvtToRmoSnapshot(c.title, midSnap, evCard);
+              // Apply explicit RMO final values on last feed (handles MAP renames like signupToken -> signupUrl)
+              if (evCard === feeds[feeds.length - 1]) {
+                midSnap.props = cloneSnap(rmoInfo.props);
+              }
+              gwtCards.push({ kind: "rmo", title: c.title, props: midSnap.props, collections: midSnap.collections });
+            });
+          }
+          curSnap.props = cloneSnap(rmoInfo.props);
+        } else if (rmoInfo && rmoInfo.empty) {
+          curSnap.props = [];
+        } else if (feeds.length) {
+          if (hasEmdGwt) {
+            gwtCards.push({ kind: "rmo", title: c.title, props: cloneSnap(startSnap.props), collections: cloneSnap(startSnap.collections) });
+          }
+          feeds.forEach((evCard) => {
+            applyEvtToRmoSnapshot(c.title, curSnap, evCard);
+            if (hasEmdGwt) {
+              gwtCards.push({ kind: "evt", title: evCard.title, props: cloneSnap(evCard.props) });
+              gwtCards.push({ kind: "rmo", title: c.title, props: cloneSnap(curSnap.props), collections: cloneSnap(curSnap.collections) });
+            }
+          });
+        } else if (rmoInfo && rmoInfo.rows && rmoInfo.rows.length && curSnap.collections.length) {
+          const col = curSnap.collections[0];
+          col.rows = rmoInfo.rows.map((r) =>
+            r.map((val, ci) => ({ name: col.headers[ci] || "", value: val }))
+          );
+        }
+
+        lastFamilySnap.set(c.title, cloneSnap(curSnap));
+        slcRmoProjected.set(c.title, curSnap);
+        if (c.title === "Topic Ballot" && curSnap.collections[0]) {
+          ballotRowsSnapshot = curSnap.collections[0].rows;
+        }
+        if (c.title === "Agenda Builder") agendaBuilderSnap = cloneSnap(curSnap);
+        if (c.title === "Agenda") agendaSnap = cloneSnap(curSnap);
+
+        if (curSnap.props.length) {
+          events.push({ type: "CardPropsSet", cardId: c.id, props: curSnap.props });
+        }
+        if (curSnap.collections.length) {
+          events.push({ type: "CardCollectionsSet", cardId: c.id, collections: curSnap.collections });
+        }
+        if (hasEmdGwt && gwtCards.length) {
+          events.push({
+            type: "GwtTimelineAdded",
+            slc: s,
+            id: "emd-gwt-" + c.id,
+            isEmd: true,
+            rmoId: c.id,
+            cards: gwtCards,
+          });
+        }
+      });
+
+      // MAPs on slice
+      (sp.maps || []).forEach((mText) => {
+        events.push({ type: "MapAdded", slc: s, text: mText });
+      });
+
+      // LBA cards
+      ast.svcs.forEach((svc) => {
+        const lbaCards = lbaPlacements.get(svc.lane + ":" + s) || [];
+        lbaCards.forEach((c) => {
+          events.push({
+            type: "CardAdded",
+            slc: s,
+            band: "lba",
+            lane: svc.lane,
+            kind: c.kind,
+            id: c.id,
+            title: c.title,
+          });
+          if (c.props && c.props.length) {
+            events.push({ type: "CardPropsSet", cardId: c.id, props: c.props });
+          }
+        });
+      });
+
+      // Non-EMD GWT timelines (COM GWTs)
+      (sp.gwts || [])
+        .filter((g) => !g.isEmd && g.cards && g.cards.length)
+        .forEach((g) => {
+          events.push({
+            type: "GwtTimelineAdded",
+            slc: s,
+            isEmd: false,
+            cards: g.cards.map((gc) => ({ kind: gc.kind, title: gc.title, props: gc.props || [] })),
+          });
+        });
+
+      // UBA cards
+      ast.usrs.forEach((usr) => {
+        const ubaCards = ubaPlacements.get(usr.lane + ":" + s) || [];
+        ubaCards.forEach((c) => {
+          events.push({
+            type: "CardAdded",
+            slc: s,
+            band: "uba",
+            lane: usr.lane,
+            kind: c.kind,
+            id: c.id,
+            title: c.title,
+          });
+          if (c.kind === "pro") return;
+
+          let wire = null;
+          const comCard = mbaCards.find((m) => m.kind === "com");
+          const scrInfo =
+            (sp.scrs || []).find((x) => (!x.usr || laneKeyOf(x.usr) === usr.lane) && x.title === c.title) ||
+            (sp.scrs || []).find((x) => !x.usr || laneKeyOf(x.usr) === usr.lane) ||
+            null;
+
+          if (c.title === "Topic Ballot" && ballotRowsSnapshot.length) {
+            const isVoteCom = comCard && comCard.title === "Cast Vote";
+            const votedTopicId = isVoteCom
+              ? ((sp.coms[0]?.props || []).find((p) => p.name === "topicId")?.value || "")
+              : "";
+            wire = {
+              type: "col",
+              children: [
+                { type: "heading", text: "Topics" },
+                {
+                  type: "table",
+                  headers: ["Topic", "Kind", "Suggested by", ""],
+                  rows: ballotRowsSnapshot.map((r) => {
+                    const tid = r[0]?.value || "";
+                    const isPicked = isVoteCom && tid === votedTopicId;
+                    const cellCls = !isVoteCom ? "rmo-data" : "";
+                    return [
+                      { text: r[1]?.value || "", dataProp: "title", dataClass: cellCls },
+                      { text: r[2]?.value || "", dataProp: "kind", dataClass: cellCls },
+                      { text: r[3]?.value || "", dataProp: "name", dataClass: cellCls },
+                      { type: "button", text: "Vote", dataClass: isPicked ? "com-data" : "" },
+                    ];
+                  }),
+                },
+              ],
+            };
+          } else if (c.title === "Agenda Builder" && agendaBuilderSnap) {
+            const dates = (agendaBuilderSnap.collections.find((x) => x.caption === "dates")?.rows || []).map((r) => r[0]?.value || "");
+            const rooms = (agendaBuilderSnap.collections.find((x) => x.caption === "rooms")?.rows || []).map((r) => r[0]?.value || "");
+            const spans = (agendaBuilderSnap.collections.find((x) => x.caption === "spans")?.rows || []).map((r) => ({
+              id: r[0]?.value || "",
+              label: r[1]?.value || "",
+            }));
+            const initialUnassigned = agendaBuilderSnap.collections.find((x) => x.caption === "unassigned")?.rows || [];
+            const isRmoSlice = st === "rmo";
+            const isSchedCom = comCard && comCard.title === "Schedule Session";
+            const activeSlot = isSchedCom ? comCard._scheduledSlot : "";
+            const activeTopic = isSchedCom ? comCard._scheduledTopic : "";
+            const useSlots = isSchedCom ? comCard._preSlots : scheduledSlots;
+            const useTopics = isSchedCom ? comCard._preTopics : scheduledTopics;
+            const remaining = isRmoSlice && mbaCards[0] && slcRmoProjected.has("Agenda Builder")
+              ? slcRmoProjected.get("Agenda Builder").collections.find((x) => x.caption === "unassigned")?.rows || initialUnassigned
+              : initialUnassigned.filter((r) => !useTopics.has(r[0]?.value));
+            const finalSlots = isRmoSlice && mbaCards[0] && slcRmoProjected.has("Agenda Builder")
+              ? new Map(
+                  (slcRmoProjected.get("Agenda Builder").collections.find((x) => x.caption === "schedule")?.rows || []).map((r) => [
+                    (r[0]?.value || "") + "|" + (r[1]?.value || "") + "|" + (r[2]?.value || ""),
+                    r[4]?.value || "",
+                  ])
+                )
+              : useSlots;
+
+            const scheduleGroups = dates.map((d) => ({
+              type: "group",
+              legend: d,
+              dataProp: isRmoSlice && s === 43 ? "date" : "",
+              dataClass: isRmoSlice && s === 43 ? "rmo-data" : "",
+              children: [
+                {
+                  type: "table",
+                  headers: [
+                    "",
+                    ...rooms.map((rm) =>
+                      isRmoSlice && s === 43
+                        ? { type: "span", text: rm, dataProp: "room", dataClass: "rmo-data" }
+                        : rm
+                    ),
+                  ],
+                  rows: spans.map((spn) => [
+                    isRmoSlice && s === 43
+                      ? { type: "span", text: spn.label, dataProp: "label", dataClass: "rmo-data" }
+                      : spn.label,
+                    ...rooms.map((rm) => {
+                      const key = d + "|" + spn.id + "|" + rm;
+                      const filled = finalSlots.get(key);
+                      if (filled) return filled;
+                      const checked = key === activeSlot;
+                      return {
+                        type: "radio",
+                        name: "cell",
+                        value: key,
+                        checked,
+                        dataClass: checked ? "com-data" : "",
+                      };
+                    }),
+                  ]),
+                },
+              ],
+            }));
+
+            const unassignedArea = {
+              type: "area",
+              legend: "Unassigned",
+              children: remaining.map((r) => {
+                const tid = r[0]?.value || "";
+                const tTitle = r[1]?.value || "";
+                const votes = r[3]?.value || "0";
+                const checked = tid === activeTopic;
+                return {
+                  type: "radio",
+                  name: "topic",
+                  value: tTitle,
+                  checked,
+                  dataProp: "title",
+                  dataClass: checked ? "com-data" : isRmoSlice && s === 43 ? "rmo-data" : "",
+                  label: tTitle + " (" + votes + ")",
+                };
+              }),
+            };
+
+            wire = {
+              type: "col",
+              children: [
+                { type: "heading", text: "Build Agenda" },
+                { type: "area", legend: "Schedule", children: scheduleGroups },
+                unassignedArea,
+                {
+                  type: "row",
+                  align: "end",
+                  children: [{ type: "button", text: "Schedule", dataClass: isSchedCom ? "com-data" : "" }],
+                },
+              ],
+            };
+          } else if (c.title === "Agenda" && agendaSnap) {
+            const dates = (agendaSnap.collections.find((x) => x.caption === "dates")?.rows || []).map((r) => r[0]?.value || "");
+            const rooms = (agendaSnap.collections.find((x) => x.caption === "rooms")?.rows || []).map((r) => r[0]?.value || "");
+            const spans = (agendaSnap.collections.find((x) => x.caption === "spans")?.rows || []).map((r) => ({
+              id: r[0]?.value || "",
+              label: r[1]?.value || "",
+            }));
+            const rows = agendaSnap.collections.find((x) => x.caption === "Agenda")?.rows || [];
+            const slotMap = new Map(
+              rows.map((r) => [
+                (r[0]?.value || "") + "|" + (r[1]?.value || "") + "|" + (r[2]?.value || ""),
+                r[4]?.value || "",
+              ])
+            );
+            wire = {
+              type: "col",
+              children: [
+                { type: "heading", text: "Agenda" },
+                ...dates.map((d) => ({
+                  type: "group",
+                  legend: d,
+                  dataProp: "date",
+                  dataClass: "rmo-data",
+                  children: [
+                    {
+                      type: "table",
+                      headers: [
+                        "",
+                        ...rooms.map((rm) => ({ type: "span", text: rm, dataProp: "room", dataClass: "rmo-data" })),
+                      ],
+                      rows: spans.map((spn) => [
+                        { type: "span", text: spn.label, dataProp: "label", dataClass: "rmo-data" },
+                        ...rooms.map((rm) => ({
+                          type: "span",
+                          text: slotMap.get(d + "|" + spn.id + "|" + rm) || "",
+                          dataProp: "title",
+                          dataClass: "rmo-data",
+                        })),
+                      ]),
+                    },
+                  ],
+                })),
+              ],
+            };
+          } else {
+            wire = buildGenericScrWire(scrInfo, c.title, st === "err" ? "com" : st, carriedAreasByTitle);
+            if (c.title === "Close Registration" && wire && Array.isArray(wire.children)) {
+              const hasTitle = wire.children.some((n) => n.dataProp === "title");
+              const regTitle = (ast.sliceProps[9]?.coms?.[0]?.props || []).find((p) => p.name === "title")?.value;
+              if (!hasTitle && regTitle) {
+                const headIdx = wire.children.findIndex((n) => n.type === "heading");
+                wire.children.splice(headIdx + 1, 0, { type: "label", text: regTitle, dataProp: "title" });
+              }
+            }
+          }
+
+          events.push({ type: "ScreenWireSet", cardId: c.id, wire });
+        });
+      });
     }
 
-    chunks.push("</div>");
-    chunks.push("</div>");
+    // Joins
+    joins.forEach((j) => events.push({ type: "JoinAdded", fromId: j.fromId, toId: j.toId }));
 
-    return (
-      '<main class="emd" style="--slices: ' +
-      slices +
-      '" data-joins="' +
-      escHtml(joins.join(",")) +
-      '">\n' +
-      chunks.join("\n") +
-      "\n</main>"
-    );
+    return events;
   }
 
   function compileBoard(markdown) {
-    const ast = parseEmd(markdown);
-    return compileAst(ast);
+    const events = emdToEvents(markdown);
+    const state = builder.projectEvents(events);
+    return builder.renderStateToBoardHtml(state);
   }
 
   function compileHtml(markdown, opts) {
-    const ast = parseEmd(markdown);
-    const board = compileAst(ast);
+    const events = emdToEvents(markdown);
+    const state = builder.projectEvents(events);
     const base = (opts && opts.diagramBase) || "../../diagram/";
     const prefix = base.endsWith("/") ? base : base + "/";
+    const escTitle = String(state.title || "EMD")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;");
+
+    if (opts && opts.embedEvents) {
+      const emptyBoard = builder.renderStateToBoardHtml(builder.createEmptyState());
+      const json = JSON.stringify(events).replace(/<\/script>/gi, "<\\/script>");
+      return (
+        "<!DOCTYPE html>\n" +
+        '<html lang="en">\n' +
+        "<head>\n" +
+        '  <meta charset="utf-8">\n' +
+        "  <title>" + escTitle + "</title>\n" +
+        '  <link rel="stylesheet" href="' + prefix + 'diagram.css">\n' +
+        "</head>\n" +
+        "<body>\n" +
+        emptyBoard + "\n" +
+        '<script type="application/json" id="emd-events">' + json + "</script>\n" +
+        '<script src="' + prefix + 'builder.js"></script>\n' +
+        '<script src="' + prefix + 'connectors.js"></script>\n' +
+        '<script src="' + prefix + 'settings.js"></script>\n' +
+        '<script src="' + prefix + 'modules.js"></script>\n' +
+        "</body>\n" +
+        "</html>\n"
+      );
+    }
+
+    const board = builder.renderStateToBoardHtml(state);
     return (
       "<!DOCTYPE html>\n" +
       '<html lang="en">\n' +
       "<head>\n" +
       '  <meta charset="utf-8">\n' +
-      "  <title>" + escHtml(ast.title) + "</title>\n" +
-      '  <link rel="stylesheet" href="' + escHtml(prefix) + 'diagram.css">\n' +
+      "  <title>" + escTitle + "</title>\n" +
+      '  <link rel="stylesheet" href="' + prefix + 'diagram.css">\n' +
       "</head>\n" +
       "<body>\n" +
       board + "\n" +
-      '<script src="' + escHtml(prefix) + 'connectors.js"></script>\n' +
-      '<script src="' + escHtml(prefix) + 'settings.js"></script>\n' +
-      '<script src="' + escHtml(prefix) + 'modules.js"></script>\n' +
+      '<script src="' + prefix + 'builder.js"></script>\n' +
+      '<script src="' + prefix + 'connectors.js"></script>\n' +
+      '<script src="' + prefix + 'settings.js"></script>\n' +
+      '<script src="' + prefix + 'modules.js"></script>\n' +
       "</body>\n" +
       "</html>\n"
     );
@@ -907,13 +1508,18 @@
 
   const api = {
     parseEmd,
-    compileAst,
+    emdToEvents,
+    compileAst: (ast) => {
+      // Compatibility wrapper if called with parsed AST
+      return compileBoard(ast && ast._rawMarkdown ? ast._rawMarkdown : "");
+    },
     compileBoard,
     compileHtml,
   };
 
   if (typeof window !== "undefined") {
     window.emdCompile = api;
+    if (window.emdBuilder) window.emdBuilder.emdToEvents = emdToEvents;
   }
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
