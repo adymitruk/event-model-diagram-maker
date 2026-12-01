@@ -2630,7 +2630,7 @@
         el.removeEventListener('click', el._joinHover.click);
       }
       const enter = () => {
-        if (focusLock() || emd._rmoReplay || !hoverOn('connectors')) return;
+        if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay || !hoverOn('connectors')) return;
         const ids = joinIdsForConnector(el);
         scheduleHoverHighlight(() => {
           highlightByJoinIds(ids, { connectorHover: true });
@@ -2638,10 +2638,11 @@
         });
       };
       const leave = () => {
-        if (emd._rmoReplay) return;
+        if (emd.classList.contains('emd-editing') || emd._rmoReplay) return;
         clearHoverHighlight();
       };
       const click = (e) => {
+        if (emd.classList.contains('emd-editing')) return;
         e.stopPropagation();
         const ids = joinIdsForConnector(el);
         // Connectors never lock: click only pans clipped ends into view.
@@ -2854,7 +2855,7 @@
           el.removeEventListener('click', el._joinHover.click);
         }
         const over = (e) => {
-          if (focusLock() || emd._rmoReplay) return;
+          if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay) return;
           const propEl = propTargetFromEvent(el, e.target);
           if (propEl && hoverOn('values')) {
             scheduleHoverHighlight(() => highlightPropTrace(propEl));
@@ -2868,10 +2869,11 @@
         };
         const out = (e) => {
           if (el.contains(e.relatedTarget)) return;
-          if (emd._rmoReplay) return;
+          if (emd.classList.contains('emd-editing') || emd._rmoReplay) return;
           clearHoverHighlight();
         };
         const click = (e) => {
+          if (emd.classList.contains('emd-editing')) return;
           if (e.target.closest('.emd-rmo-replay-btn, .emd-rmo-replay')) return;
           if (emd._rmoReplay) return;
           // Any click while locked clears the pin (empty board uses the
@@ -2923,14 +2925,15 @@
         el.removeEventListener('click', el._joinHover.click);
       }
       const enter = () => {
-        if (focusLock() || emd._rmoReplay || !hoverOn('values')) return;
+        if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay || !hoverOn('values')) return;
         scheduleHoverHighlight(() => highlightMap(el));
       };
       const leave = () => {
-        if (emd._rmoReplay) return;
+        if (emd.classList.contains('emd-editing') || emd._rmoReplay) return;
         clearHoverHighlight();
       };
       const click = (e) => {
+        if (emd.classList.contains('emd-editing')) return;
         e.stopPropagation();
         if (emd._rmoReplay || !hoverOn('values')) return;
         if (focusLock()) {
@@ -3198,6 +3201,13 @@
     const paintBands = () => {
       if (lowerCells.length) paintBandLayout(lowerLayout, crossLower, 'lower');
       if (upperCells.length) paintBandLayout(upperLayout, crossUpper, 'upper');
+      if (
+        !emd.classList.contains('emd-editing') &&
+        emd._focusLock &&
+        typeof emd._focusLock.apply === 'function'
+      ) {
+        emd._focusLock.apply();
+      }
     };
     // Replay open/close needs shafts aimed at the post-resize RMO in the same
     // turn — a deferred rAF left tips short while the card had already grown.
