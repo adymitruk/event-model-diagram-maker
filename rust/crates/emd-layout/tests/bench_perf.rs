@@ -444,3 +444,101 @@ fn router_zero_phantom_hops_and_no_vshaft_hop_overlap() {
         assert!(has_below, "Phantom hop at x={hx}, y={hy0}: nothing below it");
     }
 }
+
+#[test]
+fn many_inbound_arrows_never_overflow_rmo_card_at_any_tile_size() {
+    let mut evs = vec![
+        BoardEvent::UserAdded {
+            name: "User (Role)".to_string(),
+            lane: None,
+        },
+        BoardEvent::ServiceAdded {
+            name: "Service".to_string(),
+            lane: None,
+        },
+        BoardEvent::WorkflowAdded {
+            goal: "Heavy Fan-In".to_string(),
+        },
+    ];
+    let mut evt_ids = Vec::new();
+    for s in 1..=24usize {
+        let eid = format!("evt-{s}");
+        evs.push(BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".to_string()),
+            at: Some(s),
+            auto_placeholder: Some(false),
+        });
+        evs.push(BoardEvent::CardAdded {
+            id: Some(eid.clone()),
+            slc: Some(s),
+            band: Some("lba".to_string()),
+            lane: Some("service".to_string()),
+            kind: Some("evt".to_string()),
+            title: format!("Event {s}"),
+            props: Vec::new(),
+            collections: Vec::new(),
+            wire: None,
+            emd_gwt_id: None,
+        });
+        evt_ids.push(eid);
+    }
+    evs.push(BoardEvent::SliceAdded {
+        wfl_index: Some(0),
+        slice_type: Some("rmo".to_string()),
+        at: Some(25),
+        auto_placeholder: Some(false),
+    });
+    evs.push(BoardEvent::CardAdded {
+        id: Some("rmo-target".to_string()),
+        slc: Some(25),
+        band: Some("mba".to_string()),
+        lane: None,
+        kind: Some("rmo".to_string()),
+        title: "Agenda Builder".to_string(),
+        props: Vec::new(),
+        collections: Vec::new(),
+        wire: None,
+        emd_gwt_id: None,
+    });
+    for eid in evt_ids {
+        evs.push(BoardEvent::JoinAdded {
+            from_id: eid,
+            to_id: "rmo-target".to_string(),
+        });
+    }
+
+    let st = BoardState::project_events(&evs);
+    let rmo_idx = *st.card_by_id.get("rmo-target").unwrap();
+    let replay = RmoReplayIndex::build(&st);
+
+    for tile in [8.0f32, 16.0, 24.0] {
+        let cfg = LayoutConfig {
+            tile,
+            ..LayoutConfig::default()
+        };
+        let layout = BoardLayout::compute(&st, &replay, &cfg);
+        let rmo_rect = layout.card_rects[rmo_idx];
+        let rmo_si = 24usize;
+        let col_left = layout.col_x[rmo_si];
+        let col_right = layout.col_x[rmo_si + 1];
+        assert_eq!(layout.lower_band.inbound_ports.len(), 24);
+        for port in &layout.lower_band.inbound_ports {
+            assert_eq!(port.si, rmo_si);
+            assert!(
+                port.x >= rmo_rect.x && port.x <= rmo_rect.right(),
+                "tile={tile}: port.x={} overflowed RMO card ({}..{})",
+                port.x,
+                rmo_rect.x,
+                rmo_rect.right()
+            );
+            assert!(
+                port.x >= col_left && port.x <= col_right,
+                "tile={tile}: port.x={} overflowed column ({}..{})",
+                port.x,
+                col_left,
+                col_right
+            );
+        }
+    }
+}

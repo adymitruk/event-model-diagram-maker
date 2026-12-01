@@ -6,7 +6,10 @@ use gpui_kit::{
     Window, canvas, fill, px, size,
 };
 
-const STROKE_W: f32 = 1.5;
+#[inline]
+fn stroke_w_for_tile(tile: f32) -> f32 {
+    (tile * 0.085).clamp(1.0, 2.0)
+}
 
 #[derive(Clone)]
 pub struct PortShaft {
@@ -37,17 +40,21 @@ impl HighlightFilter {
 }
 
 /// Renders one dual-band horizontal/vertical connector row (upper or lower)
-/// in a single GPU `canvas()` call, matching web SVG tiles and opacity-only focus.
+/// in a single GPU `canvas()` call, scaling stroke width cleanly with `tile`.
 pub fn paint_band_canvas(
     band: ConnectorBand,
     origin_x: f32,
     vis_x0: f32,
     vis_x1: f32,
     band_width: f32,
+    tile: f32,
     filter: HighlightFilter,
 ) -> AnyElement {
-    let h = band.band_height.max(16.0);
+    let h = band.band_height.max(12.0);
     let band_y_top = band.y_top;
+    let stroke_w = stroke_w_for_tile(tile);
+    let arrow_hw = (tile * 0.24).clamp(2.2, 6.0);
+    let arrow_h = (tile * 0.44).clamp(4.0, 11.0);
 
     canvas(
         move |_bounds, _window, _cx| (),
@@ -67,8 +74,8 @@ pub fn paint_band_canvas(
                         let py = (by + *y).round();
                         window.paint_quad(fill(
                             Bounds {
-                                origin: Point::new(px(bx + *x0), px(py - STROKE_W * 0.5)),
-                                size: size(px((*x1 - *x0).max(1.0)), px(STROKE_W)),
+                                origin: Point::new(px(bx + *x0), px(py - stroke_w * 0.5)),
+                                size: size(px((*x1 - *x0).max(1.0)), px(stroke_w)),
                             },
                             col,
                         ));
@@ -84,8 +91,8 @@ pub fn paint_band_canvas(
                         let px_c = (bx + *x).round();
                         window.paint_quad(fill(
                             Bounds {
-                                origin: Point::new(px(px_c - STROKE_W * 0.5), px(by + *y0)),
-                                size: size(px(STROKE_W), px((*y1 - *y0).max(1.0))),
+                                origin: Point::new(px(px_c - stroke_w * 0.5), px(by + *y0)),
+                                size: size(px(stroke_w), px((*y1 - *y0).max(1.0))),
                             },
                             col,
                         ));
@@ -102,7 +109,7 @@ pub fn paint_band_canvas(
                         let r = (*sz * 0.25).min(half);
                         let cx = (bx + *x + half).round();
                         let cy = (by + *y + half).round();
-                        let mut pb = PathBuilder::stroke(px(STROKE_W));
+                        let mut pb = PathBuilder::stroke(px(stroke_w));
                         match kind {
                             ElbowKind::BottomRight => {
                                 pb.move_to(Point::new(px(cx), px(by + *y + *sz)));
@@ -139,21 +146,18 @@ pub fn paint_band_canvas(
                         let vx = (bx + *x + half).round();
                         let hy = (by + *y + half).round();
 
-                        // Vertical pass-through underneath hop
                         let vcol = connector_ink(filter.alpha_for(v_join_idxs, v_local_cards));
                         window.paint_quad(fill(
                             Bounds {
-                                origin: Point::new(px(vx - STROKE_W * 0.5), px(by + *y)),
-                                size: size(px(STROKE_W), px(*sz)),
+                                origin: Point::new(px(vx - stroke_w * 0.5), px(by + *y)),
+                                size: size(px(stroke_w), px(*sz)),
                             },
                             vcol,
                         ));
 
-                        // Web hop-vh semicircle bridge flipped upward:
-                        // M 0 0.5*sz L 0.2*sz 0.5*sz A 0.3*sz 0.3*sz 0 0 1 0.8*sz 0.5*sz L sz 0.5*sz
                         let hcol = connector_ink(filter.alpha_for(h_join_idxs, &[]));
                         let r = *sz * 0.3;
-                        let mut pb = PathBuilder::stroke(px(STROKE_W));
+                        let mut pb = PathBuilder::stroke(px(stroke_w));
                         pb.move_to(Point::new(px(bx + *x), px(hy)));
                         pb.line_to(Point::new(px(vx - r), px(hy)));
                         let arc_segs = 12usize;
@@ -175,14 +179,14 @@ pub fn paint_band_canvas(
                     } => {
                         let col = connector_ink(filter.alpha_for(join_idxs, &[]));
                         let cx = (bx + *x + *sz * 0.5).round();
-                        let tip_y = if *up { by + *y + 1.0 } else { by + *y + *sz - 1.0 };
-                        let base_y = if *up { tip_y + 7.5 } else { tip_y - 7.5 };
+                        let tip_y = if *up { by + *y + 0.5 } else { by + *y + *sz - 0.5 };
+                        let base_y = if *up { tip_y + arrow_h } else { tip_y - arrow_h };
                         let mut pb = PathBuilder::fill();
                         pb.add_polygon(
                             &[
                                 Point::new(px(cx), px(tip_y)),
-                                Point::new(px(cx - 4.0), px(base_y)),
-                                Point::new(px(cx + 4.0), px(base_y)),
+                                Point::new(px(cx - arrow_hw), px(base_y)),
+                                Point::new(px(cx + arrow_hw), px(base_y)),
                             ],
                             true,
                         );
@@ -199,7 +203,12 @@ pub fn paint_band_canvas(
     .into_any_element()
 }
 
-fn paint_port_shafts_canvas(shafts: Vec<PortShaft>) -> gpui_kit::Canvas<()> {
+fn paint_port_shafts_canvas(shafts: Vec<PortShaft>, tile: f32) -> gpui_kit::Canvas<()> {
+    let stroke_w = stroke_w_for_tile(tile);
+    let arrow_hw = (tile * 0.24).clamp(2.2, 6.0);
+    let arrow_h = (tile * 0.44).clamp(4.0, 11.0);
+    let trim = arrow_h * 0.72;
+
     canvas(
         move |_bounds, _window, _cx| (),
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
@@ -213,14 +222,14 @@ fn paint_port_shafts_canvas(shafts: Vec<PortShaft>) -> gpui_kit::Canvas<()> {
                 let _ = sh.hot;
                 let col = connector_ink(sh.alpha);
                 let cx = (origin_x + sh.rel_x.unwrap_or(half_w)).round();
-                let line_y0 = if sh.arrow_up { (y0 + 6.0).min(y1) } else { y0 };
-                let line_y1 = if sh.arrow_down { (y1 - 6.0).max(line_y0) } else { y1 };
+                let line_y0 = if sh.arrow_up { (y0 + trim).min(y1) } else { y0 };
+                let line_y1 = if sh.arrow_down { (y1 - trim).max(line_y0) } else { y1 };
 
                 if line_y1 > line_y0 {
                     window.paint_quad(fill(
                         Bounds {
-                            origin: Point::new(px(cx - STROKE_W * 0.5), px(line_y0)),
-                            size: size(px(STROKE_W), px((line_y1 - line_y0).max(1.0))),
+                            origin: Point::new(px(cx - stroke_w * 0.5), px(line_y0)),
+                            size: size(px(stroke_w), px((line_y1 - line_y0).max(1.0))),
                         },
                         col,
                     ));
@@ -231,8 +240,8 @@ fn paint_port_shafts_canvas(shafts: Vec<PortShaft>) -> gpui_kit::Canvas<()> {
                     pb.add_polygon(
                         &[
                             Point::new(px(cx), px(y0 + 0.5)),
-                            Point::new(px(cx - 4.0), px(y0 + 8.0)),
-                            Point::new(px(cx + 4.0), px(y0 + 8.0)),
+                            Point::new(px(cx - arrow_hw), px(y0 + arrow_h)),
+                            Point::new(px(cx + arrow_hw), px(y0 + arrow_h)),
                         ],
                         true,
                     );
@@ -245,8 +254,8 @@ fn paint_port_shafts_canvas(shafts: Vec<PortShaft>) -> gpui_kit::Canvas<()> {
                     pb.add_polygon(
                         &[
                             Point::new(px(cx), px(y1 - 0.5)),
-                            Point::new(px(cx - 4.0), px(y1 - 8.0)),
-                            Point::new(px(cx + 4.0), px(y1 - 8.0)),
+                            Point::new(px(cx - arrow_hw), px(y1 - arrow_h)),
+                            Point::new(px(cx + arrow_hw), px(y1 - arrow_h)),
                         ],
                         true,
                     );
@@ -259,15 +268,15 @@ fn paint_port_shafts_canvas(shafts: Vec<PortShaft>) -> gpui_kit::Canvas<()> {
     )
 }
 
-pub fn paint_ports_gap_fixed(height: f32, shafts: Vec<PortShaft>) -> AnyElement {
-    paint_port_shafts_canvas(shafts)
+pub fn paint_ports_gap_fixed(height: f32, tile: f32, shafts: Vec<PortShaft>) -> AnyElement {
+    paint_port_shafts_canvas(shafts, tile)
         .w_full()
         .h(px(height.max(8.0)))
         .into_any_element()
 }
 
-pub fn paint_ports_gap_flex(min_h: f32, shafts: Vec<PortShaft>) -> AnyElement {
-    paint_port_shafts_canvas(shafts)
+pub fn paint_ports_gap_flex(min_h: f32, tile: f32, shafts: Vec<PortShaft>) -> AnyElement {
+    paint_port_shafts_canvas(shafts, tile)
         .w_full()
         .flex_1()
         .min_h(px(min_h.max(8.0)))
@@ -275,9 +284,10 @@ pub fn paint_ports_gap_flex(min_h: f32, shafts: Vec<PortShaft>) -> AnyElement {
 }
 
 /// Paints a pixel-exact vertical riser span inside the LBA grid for cross-join outbound ports.
-pub fn paint_vertical_riser(x: f32, y0: f32, y1: f32, alpha: f32, _hot: bool) -> AnyElement {
+pub fn paint_vertical_riser(x: f32, y0: f32, y1: f32, tile: f32, alpha: f32) -> AnyElement {
     let h = (y1 - y0).max(1.0);
     let col = connector_ink(alpha);
+    let stroke_w = stroke_w_for_tile(tile);
     gpui_kit::div()
         .absolute()
         .left(px(x.round() - 3.0))
@@ -291,8 +301,8 @@ pub fn paint_vertical_riser(x: f32, y0: f32, y1: f32, alpha: f32, _hot: bool) ->
                     let cx = (f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5).round();
                     window.paint_quad(fill(
                         Bounds {
-                            origin: Point::new(px(cx - STROKE_W * 0.5), bounds.origin.y),
-                            size: size(px(STROKE_W), bounds.size.height),
+                            origin: Point::new(px(cx - stroke_w * 0.5), bounds.origin.y),
+                            size: size(px(stroke_w), bounds.size.height),
                         },
                         col,
                     ));

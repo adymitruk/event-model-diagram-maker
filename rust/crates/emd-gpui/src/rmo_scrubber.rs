@@ -1,6 +1,6 @@
 use crate::theme::{border_subtle, evt_bg, evt_hdr, text_muted, text_primary};
-use emd_core::{Collection, GwtCard, RmoFamilyReplay};
-use emd_layout::{Rect, RmoTapeLayout};
+use emd_core::{Collection, GwtCard, Prop, RmoFamilyReplay};
+use emd_layout::{Rect, RmoTapeLayout, collection_col_widths};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Hsla, InteractiveElement, IntoElement, MouseButton,
@@ -57,110 +57,129 @@ pub fn paint_clock_icon(size_px: f32, color: Hsla) -> AnyElement {
     .into_any_element()
 }
 
-pub fn render_rmo_snapshot_body(card: &GwtCard, scale: f32) -> Vec<AnyElement> {
+pub fn render_card_data_body(
+    props: &[Prop],
+    collections: &[Collection],
+    scale: f32,
+) -> Vec<AnyElement> {
     let mut nodes: Vec<AnyElement> = Vec::new();
-    let txt_sz = (11.5 * scale).clamp(8.5, 17.0);
+    let txt_sz = (11.5 * scale).clamp(8.5, 18.0);
 
-    if !card.props.is_empty() {
-        let props_col = div().flex().flex_col().gap(px(2.0)).children(card.props.iter().map(|p| {
-            div()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .gap(px(8.0))
-                .text_size(px(txt_sz))
-                .child(div().text_color(text_muted()).child(p.name.clone()))
-                .child(
-                    div()
-                        .font_weight(gpui_kit::FontWeight::BOLD)
-                        .text_color(text_primary())
-                        .child(p.value.clone()),
-                )
-        }));
+    if !props.is_empty() {
+        let props_col = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0 * scale))
+            .children(props.iter().map(|p| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .gap(px(10.0 * scale))
+                    .px(px(2.0 * scale))
+                    .text_size(px(txt_sz))
+                    .child(div().text_color(text_muted()).child(p.name.clone()))
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .text_color(text_primary())
+                            .child(p.value.clone()),
+                    )
+            }));
         nodes.push(props_col.into_any_element());
     }
 
-    for col in &card.collections {
-        nodes.push(render_collection_mini(col, scale, card.collections.len() > 1));
+    let multi = collections.len() > 1;
+    for col in collections {
+        nodes.push(render_collection_table(col, scale, multi));
     }
     nodes
 }
 
-fn render_collection_mini(col: &Collection, scale: f32, multi: bool) -> AnyElement {
-    let sm = (10.5 * scale).clamp(8.0, 15.0);
-    let mut wrap = div()
-        .flex()
-        .flex_col()
-        .border_1()
-        .border_color(hsla(0.0, 0.0, 0.0, 0.12))
-        .rounded(px(4.0))
-        .bg(hsla(0.0, 0.0, 1.0, 0.55))
-        .overflow_hidden();
+pub fn render_rmo_snapshot_body(card: &GwtCard, scale: f32) -> Vec<AnyElement> {
+    render_card_data_body(&card.props, &card.collections, scale)
+}
 
+/// Renders an entire `Collection` as a web-faithful bordered table (caption,
+/// column headers, and every row — zero truncation).
+pub fn render_collection_table(col: &Collection, scale: f32, multi: bool) -> AnyElement {
+    let sm = (10.5 * scale).clamp(8.0, 16.0);
+    let cap_sz = (11.0 * scale).clamp(8.5, 16.5);
+    let rule = hsla(0.0, 0.0, 0.11, 0.22);
+    let col_widths = collection_col_widths(col, scale);
+    let n_cols = col_widths.len();
+
+    let mut outer = div().flex().flex_col().gap(px(2.0 * scale));
     if !col.caption.is_empty() && (multi || col.show_caption != Some(false)) {
-        wrap = wrap.child(
+        outer = outer.child(
             div()
-                .px(px(5.0))
-                .py(px(2.0))
-                .text_size(px(sm))
+                .text_size(px(cap_sz))
                 .font_weight(gpui_kit::FontWeight::BOLD)
                 .text_color(text_primary())
                 .child(col.caption.clone()),
         );
     }
 
-    if !col.headers.is_empty() {
-        wrap = wrap.child(
-            div()
-                .flex()
-                .flex_row()
-                .bg(hsla(0.0, 0.0, 0.0, 0.05))
-                .border_b_1()
-                .border_color(hsla(0.0, 0.0, 0.0, 0.1))
-                .children(col.headers.iter().map(|h| {
-                    div()
-                        .flex_1()
-                        .px(px(4.0))
-                        .py(px(2.0))
-                        .text_size(px(sm))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(text_muted())
-                        .child(h.clone())
-                })),
-        );
-    }
+    let mut table = div()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(rule)
+        .rounded(px(2.0))
+        .bg(hsla(0.0, 0.0, 1.0, 0.22))
+        .overflow_hidden();
 
-    for row in col.rows.iter().take(12) {
-        wrap = wrap.child(
+    if !col.headers.is_empty() && n_cols > 0 {
+        table = table.child(
             div()
                 .flex()
                 .flex_row()
-                .border_b_1()
-                .border_color(hsla(0.0, 0.0, 0.0, 0.05))
-                .children(row.iter().map(|cell| {
+                .bg(hsla(0.0, 0.0, 0.11, 0.06))
+                .children((0..n_cols).map(|ci| {
+                    let h = col.headers.get(ci).cloned().unwrap_or_default();
+                    let w = col_widths[ci];
                     div()
-                        .flex_1()
-                        .px(px(4.0))
-                        .py(px(1.5))
+                        .w(px(w))
+                        .flex_shrink(1.0)
+                        .px(px(4.5 * scale))
+                        .py(px(2.0 * scale))
+                        .when(ci + 1 < n_cols, |d| d.border_r_1().border_color(rule))
                         .text_size(px(sm))
+                        .font_weight(gpui_kit::FontWeight::NORMAL)
                         .text_color(text_primary())
-                        .child(cell.value_str().to_string())
+                        .child(h)
                 })),
         );
     }
 
-    if col.rows.len() > 12 {
-        wrap = wrap.child(
+    for (ri, row) in col.rows.iter().enumerate() {
+        let has_top_rule = ri > 0 || !col.headers.is_empty();
+        table = table.child(
             div()
-                .px(px(5.0))
-                .py(px(2.0))
-                .text_size(px(sm))
-                .text_color(text_muted())
-                .child(format!("+ {} more rows", col.rows.len() - 12)),
+                .flex()
+                .flex_row()
+                .when(has_top_rule, |d| d.border_t_1().border_color(rule))
+                .children((0..n_cols).map(|ci| {
+                    let val = row
+                        .get(ci)
+                        .map(|c| c.value_str().to_string())
+                        .unwrap_or_default();
+                    let w = col_widths[ci];
+                    div()
+                        .w(px(w))
+                        .flex_shrink(1.0)
+                        .px(px(4.5 * scale))
+                        .py(px(2.0 * scale))
+                        .when(ci + 1 < n_cols, |d| d.border_r_1().border_color(rule))
+                        .text_size(px(sm))
+                        .font_weight(gpui_kit::FontWeight::BOLD)
+                        .text_color(text_primary())
+                        .child(val)
+                })),
         );
     }
 
-    wrap.into_any_element()
+    outer.child(table).into_any_element()
 }
 
 /// Floating vertical event-tape scrubber matching the web RMO replayer:
@@ -333,7 +352,6 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
                     let h = f32::from(bounds.size.height);
                     let mut pb = PathBuilder::fill();
                     if flipped {
-                        // Base on left (RMO side), tip pointing RIGHT into the tape
                         pb.add_polygon(
                             &[
                                 Point::new(px(x0), px(y0)),
@@ -343,7 +361,6 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
                             true,
                         );
                     } else {
-                        // Base on right (RMO side), tip pointing LEFT into the tape
                         pb.add_polygon(
                             &[
                                 Point::new(px(x0 + w), px(y0)),

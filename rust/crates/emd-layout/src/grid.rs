@@ -1,5 +1,7 @@
 use crate::router::{route_band, ConnectorBand, LocalVertical, RoutedJoin};
-use emd_core::{BoardState, CorridorPlan, GwtCard, RmoReplayIndex, UbaGapMode, WireNode};
+use emd_core::{
+    BoardState, Collection, CorridorPlan, GwtCard, Prop, RmoReplayIndex, UbaGapMode, WireNode,
+};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
@@ -173,48 +175,96 @@ fn estimate_wire_size(node: &WireNode, scale: f32) -> (f32, f32) {
     }
 }
 
-fn estimate_props_card_size(
+/// Shared per-column pixel widths for a `Collection` table, keeping layout sizing
+/// and GPUI cell widths 100% identical.
+pub fn collection_col_widths(col: &Collection, scale: f32) -> Vec<f32> {
+    let n_cols = col
+        .headers
+        .len()
+        .max(col.rows.iter().map(Vec::len).max().unwrap_or(0));
+    if n_cols == 0 {
+        return Vec::new();
+    }
+    let mut chars = vec![4usize; n_cols];
+    for (ci, h) in col.headers.iter().enumerate() {
+        chars[ci] = chars[ci].max(h.chars().count());
+    }
+    for row in &col.rows {
+        for (ci, cell) in row.iter().enumerate() {
+            if ci < n_cols {
+                chars[ci] = chars[ci].max(cell.value_str().chars().count());
+            }
+        }
+    }
+    let mut widths: Vec<f32> = chars
+        .into_iter()
+        .map(|len| ((len.clamp(3, 28) as f32) * 7.2 + 12.0) * scale)
+        .collect();
+    let total: f32 = widths.iter().sum();
+    let max_table_w = 660.0 * scale;
+    if total > max_table_w && total > 1.0 {
+        let ratio = max_table_w / total;
+        for w in &mut widths {
+            *w = (*w * ratio).max(28.0 * scale);
+        }
+    }
+    widths
+}
+
+fn estimate_card_box(
     title: &str,
-    prop_count: usize,
-    max_prop_chars: usize,
-    collection_rows: usize,
-    collection_cols: usize,
+    props: &[Prop],
+    collections: &[Collection],
     scale: f32,
 ) -> (f32, f32) {
-    let min_w = 216.0 * scale;
-    let title_w = (title.len() as f32 * 9.0 + 36.0) * scale;
-    let prop_w = (max_prop_chars as f32 * 7.8 + 44.0) * scale;
-    let col_w = if collection_cols > 0 {
-        (collection_cols as f32 * 64.0 + 28.0) * scale
-    } else {
-        0.0
-    };
-    let w = min_w.max(title_w).max(prop_w).max(col_w).min(460.0 * scale);
-    let rows_h = prop_count as f32 * 22.0 * scale
-        + if collection_rows > 0 {
-            (collection_rows as f32 * 24.0 + 36.0) * scale
-        } else {
-            0.0
-        };
-    let h = (42.0 * scale + rows_h + 12.0 * scale).max(64.0 * scale);
+    let min_w = 200.0 * scale;
+    let title_w = (title.chars().count() as f32 * 8.6 + 48.0) * scale;
+    let max_prop_chars = props
+        .iter()
+        .map(|p| p.name.chars().count() + p.value.chars().count() + 4)
+        .max()
+        .unwrap_or(14);
+    let prop_w = (max_prop_chars as f32 * 7.6 + 34.0) * scale;
+
+    let multi = collections.len() > 1;
+    let mut max_table_w = 0.0f32;
+    let mut collections_h = 0.0f32;
+    for col in collections {
+        let col_widths = collection_col_widths(col, scale);
+        let tbl_w: f32 = col_widths.iter().sum::<f32>() + 18.0 * scale;
+        max_table_w = max_table_w.max(tbl_w);
+
+        if !col.caption.is_empty() && (multi || col.show_caption != Some(false)) {
+            collections_h += 18.0 * scale;
+        }
+        if !col.headers.is_empty() {
+            collections_h += 22.0 * scale;
+        }
+        for row in &col.rows {
+            let mut row_lines = 1usize;
+            for (ci, cell) in row.iter().enumerate() {
+                let col_w = col_widths.get(ci).copied().unwrap_or(64.0 * scale);
+                let cap = ((col_w - 8.0 * scale) / (6.8 * scale)).max(4.0);
+                let lines = (cell.value_str().chars().count() as f32 / cap).ceil() as usize;
+                row_lines = row_lines.max(lines.max(1));
+            }
+            collections_h += (row_lines as f32 * 16.0 + 6.0) * scale;
+        }
+        collections_h += 10.0 * scale;
+    }
+
+    let w = min_w
+        .max(title_w)
+        .max(prop_w)
+        .max(max_table_w)
+        .min(720.0 * scale);
+    let props_h = props.len() as f32 * 20.0 * scale;
+    let h = (38.0 * scale + props_h + collections_h + 16.0 * scale).max(60.0 * scale);
     (w, h)
 }
 
 fn estimate_gwt_card_size(c: &GwtCard, scale: f32) -> (f32, f32) {
-    let max_chars = c
-        .props
-        .iter()
-        .map(|p| p.name.len() + p.value.len() + 3)
-        .max()
-        .unwrap_or(16);
-    let col_rows: usize = c.collections.iter().map(|col| col.rows.len() + 1).sum();
-    let col_cols = c
-        .collections
-        .iter()
-        .map(|col| col.headers.len())
-        .max()
-        .unwrap_or(0);
-    estimate_props_card_size(&c.title, c.props.len(), max_chars, col_rows, col_cols, scale)
+    estimate_card_box(&c.title, &c.props, &c.collections, scale)
 }
 
 impl BoardLayout {
@@ -306,27 +356,7 @@ impl BoardLayout {
                     .unwrap_or((180.0 * s_scale, 80.0 * s_scale));
                 (ww + 24.0 * s_scale, wh + 44.0 * s_scale)
             } else {
-                let max_chars = c
-                    .props
-                    .iter()
-                    .map(|p| p.name.len() + p.value.len() + 3)
-                    .max()
-                    .unwrap_or(14);
-                let col_rows: usize = c.collections.iter().map(|col| col.rows.len() + 1).sum();
-                let col_cols = c
-                    .collections
-                    .iter()
-                    .map(|col| col.headers.len())
-                    .max()
-                    .unwrap_or(0);
-                estimate_props_card_size(
-                    &c.title,
-                    c.props.len(),
-                    max_chars,
-                    col_rows,
-                    col_cols,
-                    s_scale,
-                )
+                estimate_card_box(&c.title, &c.props, &c.collections, s_scale)
             };
             est_sizes[idx] = (cw, ch);
             if c.slc >= 1 && c.slc <= slices {
@@ -343,6 +373,100 @@ impl BoardLayout {
                     .entry((c.slc, band_tag, c.lane.clone()))
                     .or_default()
                     .push(idx);
+            }
+        }
+
+        // Prevent inbound/outbound connector arrows from overflowing cards or columns at any tile size.
+        let mut lower_in = vec![0usize; slices];
+        let mut lower_out = vec![0usize; slices];
+        let mut upper_in = vec![0usize; slices];
+        let mut upper_out = vec![0usize; slices];
+        for j in &state.joins {
+            let Some(&fi) = state.card_by_id.get(&j.from_id) else {
+                continue;
+            };
+            let Some(&ti) = state.card_by_id.get(&j.to_id) else {
+                continue;
+            };
+            let fc = &state.cards[fi];
+            let tc = &state.cards[ti];
+            if fc.slc == 0 || tc.slc == 0 || fc.slc > slices || tc.slc > slices || fc.slc >= tc.slc
+            {
+                continue;
+            }
+            if fc.kind == "rmo" && (tc.kind == "scr" || tc.kind == "pro") {
+                upper_out[fc.slc - 1] += 1;
+                upper_in[tc.slc - 1] += 1;
+            } else {
+                lower_out[fc.slc - 1] += 1;
+                lower_in[tc.slc - 1] += 1;
+            }
+        }
+        let mut has_lower_vert = vec![false; slices];
+        let mut has_upper_vert = vec![false; slices];
+        for s in 1..=slices {
+            has_lower_vert[s - 1] = state
+                .cards
+                .iter()
+                .any(|c| c.slc == s && c.band == "mba" && c.kind == "com");
+            let has_mba = state
+                .cards
+                .iter()
+                .any(|c| c.slc == s && c.band == "mba" && (c.kind == "com" || c.kind == "rmo"));
+            let has_uba = state
+                .cards
+                .iter()
+                .any(|c| c.slc == s && c.band == "uba" && (c.kind == "scr" || c.kind == "pro"));
+            has_upper_vert[s - 1] = has_mba && has_uba;
+        }
+        for (idx, c) in state.cards.iter().enumerate() {
+            if c.slc == 0 || c.slc > slices {
+                continue;
+            }
+            let si = c.slc - 1;
+            if c.band == "mba" && lower_in[si] > 0 {
+                let min_in_w = lower_in[si] as f32 * tile + 16.0;
+                est_sizes[idx].0 = est_sizes[idx].0.max(min_in_w);
+            }
+            if c.band == "uba" && upper_in[si] > 0 {
+                let min_in_w = upper_in[si] as f32 * tile + 16.0;
+                est_sizes[idx].0 = est_sizes[idx].0.max(min_in_w);
+            }
+            if c.band == "lba" && lower_out[si] > 0 {
+                let base_offset = if has_lower_vert[si] { 0.5 } else { -0.5 };
+                let half_span = (lower_out[si] as f32 + base_offset) * tile + 6.0;
+                est_sizes[idx].0 = est_sizes[idx].0.max(half_span * 2.0);
+            }
+            if c.band == "mba" && upper_out[si] > 0 {
+                let base_offset = if has_upper_vert[si] { 0.5 } else { -0.5 };
+                let half_span = (upper_out[si] as f32 + base_offset) * tile + 6.0;
+                est_sizes[idx].0 = est_sizes[idx].0.max(half_span * 2.0);
+            }
+            col_w[si] = col_w[si].max(est_sizes[idx].0 + config.col_gap * s_scale);
+        }
+        for si in 0..slices {
+            let max_in = lower_in[si].max(upper_in[si]);
+            if max_in > 0 {
+                col_w[si] = col_w[si].max(max_in as f32 * tile + 28.0);
+            }
+            for (out_c, has_v) in [
+                (lower_out[si], has_lower_vert[si]),
+                (upper_out[si], has_upper_vert[si]),
+            ] {
+                if out_c > 0 {
+                    let base_offset = if has_v { 0.5 } else { -0.5 };
+                    let needed = 2.0 * ((out_c as f32 + base_offset) * tile + tile * 0.5) + 16.0;
+                    col_w[si] = col_w[si].max(needed);
+                }
+            }
+        }
+
+        for g in &state.gwts {
+            if g.slc >= 1 && g.slc <= slices {
+                for gc in &g.cards {
+                    let (gw, _) = estimate_gwt_card_size(gc, s_scale);
+                    col_w[g.slc - 1] = col_w[g.slc - 1].max(gw + config.col_gap * s_scale);
+                }
             }
         }
 
@@ -457,14 +581,10 @@ impl BoardLayout {
                 .iter()
                 .position(|c| c.slc == s && c.band == "mba" && c.kind == "com")
             {
-                let lba_idx = state
-                    .cards
-                    .iter()
-                    .position(|c| c.slc == s && c.band == "lba" && (c.kind == "evt" || c.kind == "err"));
                 local_lower.push(LocalVertical {
                     si: s - 1,
                     from_card_idx: Some(com_idx),
-                    to_card_idx: lba_idx,
+                    to_card_idx: None,
                     dir_up: false,
                 });
             }

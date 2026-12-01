@@ -3,7 +3,8 @@ use crate::connectors_view::{
     paint_vertical_riser,
 };
 use crate::rmo_scrubber::{
-    ActiveReplay, paint_clock_icon, render_rmo_scrubber, render_rmo_snapshot_body,
+    ActiveReplay, paint_clock_icon, render_card_data_body, render_rmo_scrubber,
+    render_rmo_snapshot_body,
 };
 use crate::theme::{
     board_bg, border_subtle, card_colors, map_bg, map_fg, text_muted, text_primary, wfl_blue,
@@ -983,14 +984,13 @@ impl EmdBoardView {
 
         let (hdr_bg, body_bg) = card_colors(&card.kind);
         let title_sz = (13.0 * s_scale).clamp(9.0, 20.0);
-        let prop_sz = (11.5 * s_scale).clamp(8.5, 17.0);
         let cid_for_click = card.id.clone();
         let picker_tgt_click = picker_target_id.clone();
 
         let mut card_div = div()
             .id(("emd-card", card_idx))
             .w(px(rect.w))
-            .rounded(px(7.0))
+            .rounded(px(4.0))
             .bg(body_bg)
             .border_1()
             .border_color(if is_locked || is_replaying || is_picker_target || is_picker_linked {
@@ -1253,51 +1253,14 @@ impl EmdBoardView {
                     .children(render_rmo_snapshot_body(snap, s_scale)),
             );
         } else {
-            let mut body = div()
-                .p(px(7.0 * s_scale))
-                .flex()
-                .flex_col()
-                .gap(px(3.0 * s_scale));
-
-            for p in &card.props {
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .text_size(px(prop_sz))
-                        .child(div().text_color(text_muted()).child(p.name.clone()))
-                        .child(
-                            div()
-                                .font_weight(gpui_kit::FontWeight::BOLD)
-                                .text_color(text_primary())
-                                .child(p.value.clone()),
-                        ),
-                );
-            }
-
-            for col in &card.collections {
-                body = body.child(
-                    div()
-                        .mt(px(3.0))
-                        .p(px(4.0))
-                        .rounded(px(4.0))
-                        .bg(hsla(0.0, 0.0, 1.0, 0.55))
-                        .border_1()
-                        .border_color(hsla(0.0, 0.0, 0.0, 0.1))
-                        .text_size(px((10.5 * s_scale).clamp(8.0, 15.0)))
-                        .text_color(text_primary())
-                        .child(format!(
-                            "{} [{}] ({} rows)",
-                            col.caption,
-                            col.headers.join(", "),
-                            col.rows.len()
-                        )),
-                );
-            }
-
-            card_div = card_div.child(body);
+            card_div = card_div.child(
+                div()
+                    .p(px(7.0 * s_scale))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0 * s_scale))
+                    .children(render_card_data_body(&card.props, &card.collections, s_scale)),
+            );
         }
 
         card_div.into_any_element()
@@ -1313,14 +1276,26 @@ impl EmdBoardView {
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let s_scale = self.config.scale;
-        let slc_active = |slc: usize| -> bool {
-            filter.active
-                && self
-                    .state
-                    .cards
-                    .iter()
-                    .enumerate()
-                    .any(|(i, c)| c.slc == slc && filter.active_cards.contains(i))
+        let tile = self.config.tile;
+        let upper_corridor_alpha = |slc: usize| -> f32 {
+            if !filter.active {
+                return 1.0;
+            }
+            let lit = self.state.cards.iter().enumerate().any(|(i, c)| {
+                c.slc == slc
+                    && (c.band == "uba" || c.band == "mba")
+                    && filter.active_cards.contains(i)
+            });
+            if lit { 1.0 } else { self.focus_fade }
+        };
+        let lower_corridor_alpha = |slc: usize| -> f32 {
+            if !filter.active {
+                return 1.0;
+            }
+            let lit = self.state.cards.iter().enumerate().any(|(i, c)| {
+                c.slc == slc && c.band == "mba" && c.kind == "com" && filter.active_cards.contains(i)
+            });
+            if lit { 1.0 } else { self.focus_fade }
         };
 
         // Slice headers + WFL spans (sticky Y at top = 0)
@@ -1407,13 +1382,7 @@ impl EmdBoardView {
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 let gap_mode = self.layout.corridors.uba_gap_mode(&self.state, s, u_idx);
-
-                let hot_slc = slc_active(s);
-                let shaft_alpha = if filter.active && !hot_slc {
-                    self.focus_fade
-                } else {
-                    1.0
-                };
+                let shaft_alpha = upper_corridor_alpha(s);
 
                 let mut cell = div()
                     .absolute()
@@ -1462,7 +1431,7 @@ impl EmdBoardView {
                         }
                     }
                     if !shafts.is_empty() {
-                        cell = cell.child(paint_ports_gap_fixed(row_h, shafts));
+                        cell = cell.child(paint_ports_gap_fixed(row_h, tile, shafts));
                     }
                 } else {
                     cell = cell.pt(px(8.0 * s_scale));
@@ -1496,7 +1465,7 @@ impl EmdBoardView {
                         }
                     }
                     if !bottom_shafts.is_empty() {
-                        cell = cell.child(paint_ports_gap_flex(12.0, bottom_shafts));
+                        cell = cell.child(paint_ports_gap_flex(12.0, tile, bottom_shafts));
                     }
                 }
                 out.push(cell.into_any_element());
@@ -1507,7 +1476,6 @@ impl EmdBoardView {
         let mba_y = self.layout.mba_y - oy;
         let mba_h = self.layout.mba_h;
         if mba_y + mba_h >= -40.0 && mba_y <= self.viewport_h + 40.0 {
-            let tile = self.config.tile;
             for s in vis.clone() {
                 let si = s - 1;
                 let x = self.layout.col_x[si] - ox;
@@ -1565,12 +1533,8 @@ impl EmdBoardView {
                     continue;
                 }
 
-                let hot_slc = slc_active(s);
-                let shaft_alpha = if filter.active && !hot_slc {
-                    self.focus_fade
-                } else {
-                    1.0
-                };
+                let top_alpha = upper_corridor_alpha(s);
+                let bot_alpha = lower_corridor_alpha(s);
                 let mut cell = div()
                     .absolute()
                     .left(px(x))
@@ -1596,7 +1560,7 @@ impl EmdBoardView {
                         rel_x: None,
                         arrow_up: false,
                         arrow_down: is_com,
-                        alpha: shaft_alpha,
+                        alpha: top_alpha,
                         hot: false,
                     });
                 }
@@ -1619,7 +1583,7 @@ impl EmdBoardView {
                 if top_shafts.is_empty() {
                     cell = cell.child(div().h(px(tile * 2.0)));
                 } else {
-                    cell = cell.child(paint_ports_gap_fixed(tile * 2.0, top_shafts));
+                    cell = cell.child(paint_ports_gap_fixed(tile * 2.0, tile, top_shafts));
                 }
 
                 cell = cell.child(self.render_card(c_idx, filter, cx));
@@ -1645,7 +1609,7 @@ impl EmdBoardView {
                         rel_x: None,
                         arrow_up: false,
                         arrow_down: false,
-                        alpha: shaft_alpha,
+                        alpha: bot_alpha,
                         hot: false,
                     });
                 }
@@ -1666,14 +1630,13 @@ impl EmdBoardView {
                     });
                 }
                 if !bot_shafts.is_empty() {
-                    cell = cell.child(paint_ports_gap_flex(12.0, bot_shafts));
+                    cell = cell.child(paint_ports_gap_flex(12.0, tile, bot_shafts));
                 }
                 out.push(cell.into_any_element());
             }
         }
 
         // LBA outbound risers (behind LBA cards, from lower_conn_y bottom flush to EVT card top)
-        let tile = self.config.tile;
         if let Some(&lba_top_y) = self.layout.lba_y.first() {
             let vis_start = *vis.start();
             let vis_end = *vis.end();
@@ -1696,8 +1659,8 @@ impl EmdBoardView {
                 };
                 let y0 = lba_top_y - oy;
                 let y1 = svc_y + tile * 2.0 - oy;
-                let (pa, phot) = port_style(port.join_idx);
-                out.push(paint_vertical_riser(port.x - ox, y0, y1, pa, phot));
+                let (pa, _) = port_style(port.join_idx);
+                out.push(paint_vertical_riser(port.x - ox, y0, y1, tile, pa));
             }
         }
 
@@ -1724,13 +1687,7 @@ impl EmdBoardView {
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 let pass = self.layout.corridors.lba_needs_passthrough(&self.state, s, svc_idx);
-
-                let hot_slc = slc_active(s);
-                let shaft_alpha = if filter.active && !hot_slc {
-                    self.focus_fade
-                } else {
-                    1.0
-                };
+                let shaft_alpha = lower_corridor_alpha(s);
 
                 let mut cell = div()
                     .absolute()
@@ -1746,6 +1703,7 @@ impl EmdBoardView {
                     if pass {
                         cell = cell.child(paint_ports_gap_fixed(
                             row_h,
+                            tile,
                             vec![PortShaft {
                                 rel_x: None,
                                 arrow_up: false,
@@ -1758,6 +1716,7 @@ impl EmdBoardView {
                 } else {
                     cell = cell.child(paint_ports_gap_fixed(
                         tile * 2.0,
+                        tile,
                         vec![PortShaft {
                             rel_x: None,
                             arrow_up: false,
@@ -1774,10 +1733,11 @@ impl EmdBoardView {
             }
         }
 
-        // GWT row (lightweight summary cards for visible slices)
+        // GWT row (full web-style vertical timelines — all GWT cards and all table rows visible)
         let gwt_y = self.layout.gwt_y - oy;
         let gwt_h = self.layout.gwt_h;
         if gwt_y + gwt_h >= -40.0 && gwt_y <= self.viewport_h + 40.0 {
+            let gwt_alpha = if filter.active { self.focus_fade } else { 1.0 };
             for s in vis {
                 let si = s - 1;
                 let x = self.layout.col_x[si] - ox;
@@ -1786,49 +1746,91 @@ impl EmdBoardView {
                 if gwts.is_empty() {
                     continue;
                 }
-                let tl_cards = gwts.into_iter().map(|g| {
+                let timelines = gwts.into_iter().map(|g| {
+                    let mut tl_cards: Vec<AnyElement> = Vec::new();
+                    for (ci, gc) in g.cards.iter().enumerate() {
+                        if ci > 0 {
+                            tl_cards.push(paint_ports_gap_fixed(
+                                tile * 2.0,
+                                tile,
+                                vec![PortShaft {
+                                    rel_x: None,
+                                    arrow_up: false,
+                                    arrow_down: true,
+                                    alpha: 1.0,
+                                    hot: false,
+                                }],
+                            ));
+                        }
+                        let (hdr_bg, body_bg) = card_colors(&gc.kind);
+                        tl_cards.push(
+                            div()
+                                .w(px((w - 16.0 * s_scale).max(180.0 * s_scale)))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(border_subtle())
+                                .bg(body_bg)
+                                .shadow_sm()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .px(px(8.0 * s_scale))
+                                        .py(px(4.5 * s_scale))
+                                        .bg(hdr_bg)
+                                        .text_size(px((12.0 * s_scale).clamp(9.0, 18.0)))
+                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .text_color(text_primary())
+                                        .child(gc.title.clone()),
+                                )
+                                .when(!gc.props.is_empty() || !gc.collections.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .p(px(6.0 * s_scale))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0 * s_scale))
+                                            .children(render_rmo_snapshot_body(gc, s_scale)),
+                                    )
+                                })
+                                .into_any_element(),
+                        );
+                    }
+
                     div()
-                        .w(px(w - 16.0))
-                        .p(px(6.0))
-                        .rounded(px(5.0))
-                        .border_1()
-                        .border_color(border_subtle())
-                        .bg(rgb(0xf8fafc))
+                        .w(px(w - 10.0))
+                        .p(px(5.0))
+                        .rounded(px(4.0))
+                        .when(g.is_emd, |d| {
+                            d.border_1()
+                                .border_color(rgb(0xa8c9b4))
+                                .bg(hsla(0.38, 0.28, 0.96, 0.45))
+                        })
+                        .opacity(gwt_alpha)
                         .flex()
                         .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(gpui_kit::FontWeight::BOLD)
-                                .text_color(text_muted())
-                                .child(if g.is_emd {
-                                    format!("EMD GWT ({} cards)", g.cards.len())
-                                } else {
-                                    format!("GWT ({} cards)", g.cards.len())
-                                }),
-                        )
-                        .children(g.cards.iter().take(3).map(|gc| {
-                            let (hdr, _) = card_colors(&gc.kind);
-                            div()
-                                .px(px(5.0))
-                                .py(px(2.0))
-                                .rounded(px(3.0))
-                                .bg(hdr)
-                                .text_size(px(10.5))
-                                .text_color(text_primary())
-                                .child(format!("{} {}", gc.kind.to_uppercase(), gc.title))
-                        }))
+                        .items_center()
+                        .when(g.is_emd, |d| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .mb(px(4.0))
+                                    .text_size(px((10.5 * s_scale).clamp(8.5, 14.0)))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .text_color(rgb(0x5a7a64))
+                                    .child("EMD GWT"),
+                            )
+                        })
+                        .children(tl_cards)
                 });
                 out.push(
                     div()
                         .absolute()
-                        .left(px(x + 8.0))
-                        .top(px(gwt_y + 6.0))
+                        .left(px(x + 5.0))
+                        .top(px(gwt_y + 16.0))
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
-                        .children(tl_cards)
+                        .gap(px(8.0))
+                        .children(timelines)
                         .into_any_element(),
                 );
             }
@@ -2542,14 +2544,14 @@ impl EmdBoardView {
             out.push(pop.into_any_element());
         }
 
-        // Settings popover (Scale zoom & focus fade)
+        // Settings popover (Scale zoom, Connector tile size, Focus fade — matching web Settings)
         if self.settings_open {
             let pop = deferred(
                 div()
                     .absolute()
                     .left(px(10.0))
                     .top(px(42.0))
-                    .w(px(260.0))
+                    .w(px(300.0))
                     .p(px(10.0))
                     .rounded(px(8.0))
                     .border_1()
@@ -2593,7 +2595,7 @@ impl EmdBoardView {
                                             MouseButton::Left,
                                             cx.listener(|this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                this.config.scale = (this.config.scale - 0.1).max(0.3);
+                                                this.config.scale = (this.config.scale - 0.1).max(0.2);
                                                 this.recompute_layout();
                                                 cx.notify();
                                             }),
@@ -2615,8 +2617,136 @@ impl EmdBoardView {
                                             MouseButton::Left,
                                             cx.listener(|this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                this.config.scale = (this.config.scale + 0.1).min(2.5);
+                                                this.config.scale = (this.config.scale + 0.1).min(3.0);
                                                 this.recompute_layout();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        div().text_size(px(12.0)).child(format!(
+                                            "Connector tiles: {:.0}px",
+                                            self.config.tile
+                                        )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap(px(4.0))
+                                            .child(
+                                                btn(("tile-down", 1), "−".into(), false)
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.config.tile =
+                                                                (this.config.tile - 2.0).max(4.0);
+                                                            this.recompute_layout();
+                                                            cx.notify();
+                                                        }),
+                                                    ),
+                                            )
+                                            .child(
+                                                btn(("tile-up", 2), "+".into(), false)
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.config.tile =
+                                                                (this.config.tile + 2.0).min(32.0);
+                                                            this.recompute_layout();
+                                                            cx.notify();
+                                                        }),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap(px(4.0))
+                                    .children([6.0f32, 8.0, 12.0, 16.0, 24.0, 32.0].into_iter().enumerate().map(
+                                        |(idx, preset)| {
+                                            let active = (self.config.tile - preset).abs() < 0.5;
+                                            btn(
+                                                ("tile-preset", idx + 10),
+                                                format!("{}px", preset as u32),
+                                                active,
+                                            )
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.config.tile = preset;
+                                                    this.recompute_layout();
+                                                    cx.notify();
+                                                }),
+                                            )
+                                        },
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div().text_size(px(12.0)).child(format!(
+                                    "Focus fade: {:.0}%",
+                                    self.focus_fade * 100.0
+                                )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(4.0))
+                                    .child(
+                                        btn(("fade-down", 1), "−".into(), false).on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_fade = (this.focus_fade - 0.1).max(0.0);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        btn(("fade-reset", 2), "20%".into(), false).on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_fade = 0.2;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        btn(("fade-up", 3), "+".into(), false).on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_fade = (this.focus_fade + 0.1).min(1.0);
                                                 cx.notify();
                                             }),
                                         ),
@@ -2756,6 +2886,7 @@ impl Render for EmdBoardView {
         // Dual-band connector GPU canvases (strictly clipped to [vis_x0, vis_x1])
         let band_w = (vis_x1 - vis_x0).max(1.0);
         if self.layout.slices > 0 {
+            let tile = self.config.tile;
             let upper_el = div()
                 .absolute()
                 .left(px(vis_x0 - ox))
@@ -2766,6 +2897,7 @@ impl Render for EmdBoardView {
                     vis_x0,
                     vis_x1,
                     band_w,
+                    tile,
                     filter.clone(),
                 ))
                 .into_any_element();
@@ -2779,6 +2911,7 @@ impl Render for EmdBoardView {
                     vis_x0,
                     vis_x1,
                     band_w,
+                    tile,
                     filter.clone(),
                 ))
                 .into_any_element();
