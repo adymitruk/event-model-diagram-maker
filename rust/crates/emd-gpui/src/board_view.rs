@@ -4,7 +4,11 @@ use crate::theme::{
     board_bg, border_subtle, card_colors, map_bg, map_fg, text_muted, text_primary, wfl_blue,
 };
 use crate::wireframe::render_wireframe;
-use emd_core::{BitSet, BoardEvent, BoardState, Card, EventLog, RmoReplayIndex, UbaGapMode, describe_event};
+use emd_core::state::kebab;
+use emd_core::{
+    BitSet, BoardEvent, BoardState, Card, EventLog, Prop, RmoReplayIndex, UbaGapMode, WireNode,
+    describe_event,
+};
 use emd_layout::{BoardLayout, LayoutConfig, Rect};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -12,6 +16,7 @@ use gpui_kit::{
     MouseButton, ParentElement, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement,
     Styled, Window, deferred, div, hsla, px, rgb,
 };
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
@@ -62,6 +67,19 @@ pub struct BoardLaunchOptions {
     pub store_label: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EditTarget {
+    Workflow(usize),
+    Lane { band: &'static str, lane: String },
+    CardTitle(String),
+}
+
+#[derive(Debug, Clone)]
+struct InlineEdit {
+    target: EditTarget,
+    draft: String,
+}
+
 pub struct EmdBoardView {
     #[cfg(not(target_arch = "wasm32"))]
     store: Option<FlatFileEventStore>,
@@ -78,6 +96,7 @@ pub struct EmdBoardView {
     viewport_h: f32,
     focus_fade: f32,
     editing: bool,
+    inline_edit: Option<InlineEdit>,
     history_open: bool,
     settings_open: bool,
     active_replay: Option<ActiveReplay>,
@@ -123,6 +142,7 @@ impl EmdBoardView {
         let log = EventLog::from_events(initial_events);
         let cursor = log.len();
         let state = log.current_state().clone();
+        let initial_editing = cursor == 0 || state.slices == 0;
         let config = LayoutConfig::default();
         let t0 = start_timer();
         let replay_index = RmoReplayIndex::build(&state);
@@ -144,7 +164,8 @@ impl EmdBoardView {
             viewport_w: 1280.0,
             viewport_h: 820.0,
             focus_fade: 0.2,
-            editing: cursor == 0,
+            editing: initial_editing,
+            inline_edit: None,
             history_open: false,
             settings_open: false,
             active_replay: None,
@@ -188,6 +209,7 @@ impl EmdBoardView {
         }
         self.cursor = self.log.len();
         self.state = self.log.current_state().clone();
+        self.inline_edit = None;
         self.active_replay = None;
         self.lock_card_idx = None;
         self.recompute_layout();
@@ -201,10 +223,321 @@ impl EmdBoardView {
         }
         self.cursor = clamped;
         self.state = self.log.state_at(self.cursor);
+        self.inline_edit = None;
         self.active_replay = None;
         self.lock_card_idx = None;
         self.recompute_layout();
         cx.notify();
+    }
+
+    fn inline_draft_for(&self, target: &EditTarget) -> Option<&str> {
+        self.inline_edit
+            .as_ref()
+            .filter(|e| &e.target == target)
+            .map(|e| e.draft.as_str())
+    }
+
+    fn start_inline_edit(&mut self, target: EditTarget, initial: String, cx: &mut Context<Self>) {
+        if self.inline_edit.as_ref().is_some_and(|e| e.target == target) {
+            return;
+        }
+        if self.inline_edit.is_some() {
+            self.commit_inline_edit(cx);
+        }
+        self.inline_edit = Some(InlineEdit {
+            target,
+            draft: initial,
+        });
+        cx.notify();
+    }
+
+    fn commit_inline_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.inline_edit.take() else {
+            return;
+        };
+        let val = edit.draft.trim().to_string();
+        if val.is_empty() {
+            cx.notify();
+            return;
+        }
+        let ev = match edit.target {
+            EditTarget::Workflow(wfl_index) => {
+                if self
+                    .state
+                    .wfls
+                    .get(wfl_index)
+                    .is_some_and(|w| w.goal == val)
+                {
+                    None
+                } else {
+                    Some(BoardEvent::WorkflowRenamed {
+                        wfl_index,
+                        goal: val,
+                    })
+                }
+            }
+            EditTarget::Lane { band, lane } => {
+                let same = if band == "usr" {
+                    self.state
+                        .usrs
+                        .iter()
+                        .find(|l| l.lane == lane)
+                        .is_some_and(|l| l.name == val)
+                } else {
+                    self.state
+                        .svcs
+                        .iter()
+                        .find(|l| l.lane == lane)
+                        .is_some_and(|l| l.name == val)
+                };
+                if same {
+                    None
+                } else {
+                    Some(BoardEvent::LaneRenamed {
+                        band: band.to_string(),
+                        lane,
+                        name: val,
+                    })
+                }
+            }
+            EditTarget::CardTitle(card_id) => {
+                if self.state.card(&card_id).is_some_and(|c| c.title == val) {
+                    None
+                } else {
+                    Some(BoardEvent::CardRenamed {
+                        card_id,
+                        title: val,
+                    })
+                }
+            }
+        };
+        if let Some(ev) = ev {
+            self.append_events(vec![ev], cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn cancel_inline_edit(&mut self, cx: &mut Context<Self>) {
+        if self.inline_edit.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn unique_card_id_with(
+        &self,
+        prefix: &str,
+        title: &str,
+        reserved: &mut HashSet<String>,
+    ) -> String {
+        let base = format!(
+            "{prefix}-{}",
+            kebab(if title.is_empty() { "Card" } else { title })
+        );
+        if !self.state.card_by_id.contains_key(&base) && !reserved.contains(&base) {
+            reserved.insert(base.clone());
+            return base;
+        }
+        let mut n = 2usize;
+        loop {
+            let cand = format!("{base}-{n}");
+            if !self.state.card_by_id.contains_key(&cand) && !reserved.contains(&cand) {
+                reserved.insert(cand.clone());
+                return cand;
+            }
+            n += 1;
+        }
+    }
+
+    fn populate_slice_events(&self, slc: usize, slice_type: &str) -> Vec<BoardEvent> {
+        let mut evs = Vec::new();
+        let usr_lane = if let Some(u) = self.state.usrs.first() {
+            u.lane.clone()
+        } else {
+            evs.push(BoardEvent::UserAdded {
+                name: "User (Role)".to_string(),
+                lane: None,
+            });
+            "user".to_string()
+        };
+        let mut reserved = HashSet::new();
+        let heading_wire = Some(WireNode::Col {
+            children: vec![WireNode::Heading {
+                text: "Heading".to_string(),
+            }],
+        });
+
+        match slice_type {
+            "com" | "err" | "pro" => {
+                let svc_lane = if let Some(s) = self.state.svcs.first() {
+                    s.lane.clone()
+                } else {
+                    evs.push(BoardEvent::ServiceAdded {
+                        name: "Service".to_string(),
+                        lane: None,
+                    });
+                    "service".to_string()
+                };
+                let uba_kind = if slice_type == "pro" { "pro" } else { "scr" };
+                let uba_title = if slice_type == "pro" {
+                    "Processor"
+                } else {
+                    "Screen"
+                };
+                let uba_id = self.unique_card_id_with(uba_kind, uba_title, &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(uba_id),
+                    slc: Some(slc),
+                    band: Some("uba".to_string()),
+                    lane: Some(usr_lane),
+                    kind: Some(uba_kind.to_string()),
+                    title: uba_title.to_string(),
+                    props: Vec::new(),
+                    collections: Vec::new(),
+                    wire: if uba_kind == "scr" {
+                        heading_wire
+                    } else {
+                        None
+                    },
+                    emd_gwt_id: None,
+                });
+
+                let com_id = self.unique_card_id_with("com", "Command", &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(com_id),
+                    slc: Some(slc),
+                    band: Some("mba".to_string()),
+                    lane: Some(String::new()),
+                    kind: Some("com".to_string()),
+                    title: "Command".to_string(),
+                    props: vec![Prop {
+                        name: "name".to_string(),
+                        value: "value".to_string(),
+                    }],
+                    collections: Vec::new(),
+                    wire: None,
+                    emd_gwt_id: None,
+                });
+
+                let lba_kind = if slice_type == "err" { "err" } else { "evt" };
+                let lba_title = if slice_type == "err" {
+                    "Error"
+                } else {
+                    "Event"
+                };
+                let lba_id = self.unique_card_id_with(lba_kind, lba_title, &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(lba_id),
+                    slc: Some(slc),
+                    band: Some("lba".to_string()),
+                    lane: Some(svc_lane),
+                    kind: Some(lba_kind.to_string()),
+                    title: lba_title.to_string(),
+                    props: vec![Prop {
+                        name: "name".to_string(),
+                        value: "value".to_string(),
+                    }],
+                    collections: Vec::new(),
+                    wire: None,
+                    emd_gwt_id: None,
+                });
+            }
+            "rmo" => {
+                let scr_id = self.unique_card_id_with("scr", "Screen", &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(scr_id),
+                    slc: Some(slc),
+                    band: Some("uba".to_string()),
+                    lane: Some(usr_lane),
+                    kind: Some("scr".to_string()),
+                    title: "Screen".to_string(),
+                    props: Vec::new(),
+                    collections: Vec::new(),
+                    wire: heading_wire,
+                    emd_gwt_id: None,
+                });
+
+                let rmo_id = self.unique_card_id_with("rmo", "Read model", &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(rmo_id),
+                    slc: Some(slc),
+                    band: Some("mba".to_string()),
+                    lane: Some(String::new()),
+                    kind: Some("rmo".to_string()),
+                    title: "Read model".to_string(),
+                    props: vec![Prop {
+                        name: "name".to_string(),
+                        value: "value".to_string(),
+                    }],
+                    collections: Vec::new(),
+                    wire: None,
+                    emd_gwt_id: None,
+                });
+            }
+            "nav" => {
+                let scr_id = self.unique_card_id_with("scr", "Screen", &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(scr_id),
+                    slc: Some(slc),
+                    band: Some("uba".to_string()),
+                    lane: Some(usr_lane),
+                    kind: Some("scr".to_string()),
+                    title: "Screen".to_string(),
+                    props: Vec::new(),
+                    collections: Vec::new(),
+                    wire: heading_wire,
+                    emd_gwt_id: None,
+                });
+            }
+            _ => {}
+        }
+        evs
+    }
+
+    fn add_workflow_and_blank_slice(&mut self, cx: &mut Context<Self>) {
+        let next_wfl = self.state.wfls.len();
+        let next_slc = self.state.slices + 1;
+        let goal = format!("Workflow {}", next_wfl + 1);
+        self.append_events(
+            vec![
+                BoardEvent::WorkflowAdded { goal: goal.clone() },
+                BoardEvent::SliceAdded {
+                    wfl_index: Some(next_wfl),
+                    slice_type: Some("blank".to_string()),
+                    at: Some(next_slc),
+                    auto_placeholder: Some(false),
+                },
+            ],
+            cx,
+        );
+        self.editing = true;
+        self.start_inline_edit(EditTarget::Workflow(next_wfl), goal, cx);
+    }
+
+    fn add_typed_slice(
+        &mut self,
+        wfl_index: Option<usize>,
+        slice_type: &str,
+        at: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut evs = Vec::new();
+        let target_wfl = if self.state.wfls.is_empty() {
+            evs.push(BoardEvent::WorkflowAdded {
+                goal: "Workflow 1".to_string(),
+            });
+            0
+        } else {
+            wfl_index.unwrap_or_else(|| self.state.wfls.len().saturating_sub(1))
+        };
+        let insert_at = at.unwrap_or(self.state.slices + 1);
+        evs.push(BoardEvent::SliceAdded {
+            wfl_index: Some(target_wfl),
+            slice_type: Some(slice_type.to_string()),
+            at: Some(insert_at),
+            auto_placeholder: Some(slice_type != "blank"),
+        });
+        self.append_events(evs, cx);
     }
 
     fn open_rmo_replay(&mut self, rmo_card_idx: usize, cx: &mut Context<Self>) {
@@ -366,6 +699,12 @@ impl EmdBoardView {
             );
 
         // Card Header
+        let cid_for_edit = card.id.clone();
+        let title_target = EditTarget::CardTitle(cid_for_edit.clone());
+        let title_draft = self
+            .inline_draft_for(&title_target)
+            .map(|d| format!("{d}|"));
+        let cur_title = card.title.clone();
         let header = div()
             .px(px(8.0 * s_scale))
             .py(px(5.0 * s_scale))
@@ -377,10 +716,38 @@ impl EmdBoardView {
             .gap(px(6.0))
             .child(
                 div()
+                    .id(("card-title", card_idx))
+                    .flex_1()
                     .text_size(px(title_sz))
                     .font_weight(gpui_kit::FontWeight::BOLD)
                     .text_color(text_primary())
-                    .child(card.title.clone()),
+                    .when(title_draft.is_some(), |d| {
+                        d.px(px(4.0))
+                            .py(px(1.0))
+                            .rounded(px(3.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(0x2563eb))
+                    })
+                    .when(self.editing, |d| {
+                        let tgt = title_target.clone();
+                        let val = cur_title.clone();
+                        d.cursor_text().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_handle.focus(window, cx);
+                                this.start_inline_edit(tgt.clone(), val.clone(), cx);
+                            }),
+                        )
+                    })
+                    .child(title_draft.unwrap_or_else(|| {
+                        if cur_title.is_empty() {
+                            "(untitled)".to_string()
+                        } else {
+                            cur_title
+                        }
+                    })),
             )
             .when(has_replay, |d| {
                 d.child(
@@ -669,9 +1036,10 @@ impl EmdBoardView {
                     .get(&(s, 1, String::new()))
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
+                let slice_type = self.state.slice_types.get(&s).map(String::as_str);
 
                 if cards_here.is_empty() {
-                    if self.editing {
+                    if self.editing && matches!(slice_type, None | Some("blank")) {
                         out.push(
                             div()
                                 .absolute()
@@ -699,17 +1067,11 @@ impl EmdBoardView {
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |this, _, _window, cx| {
+                                            cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
-                                                this.append_events(
-                                                    vec![BoardEvent::SliceAdded {
-                                                        wfl_index: Some(0),
-                                                        slice_type: Some(t.to_string()),
-                                                        at: Some(s),
-                                                        auto_placeholder: Some(true),
-                                                    }],
-                                                    cx,
-                                                );
+                                                this.focus_handle.focus(window, cx);
+                                                let evs = this.populate_slice_events(s, t);
+                                                this.append_events(evs, cx);
                                             }),
                                         )
                                         .child(t.to_uppercase())
@@ -885,16 +1247,23 @@ impl EmdBoardView {
         out
     }
 
-    fn render_sticky_chrome(&self, vis: RangeInclusive<usize>, ox: f32, oy: f32) -> Vec<AnyElement> {
+    fn render_sticky_chrome(
+        &self,
+        vis: RangeInclusive<usize>,
+        ox: f32,
+        oy: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let gutter = self.layout.config.lane_gutter;
 
         // Sticky Top Workflow Bar
         let mut wfl_items: Vec<AnyElement> = Vec::new();
+        let mut max_wfl_right = gutter;
         let vis_start = *vis.start();
         let vis_end = *vis.end();
         if !vis.is_empty() {
-            for w in &self.state.wfls {
+            for (w_idx, w) in self.state.wfls.iter().enumerate() {
                 if w.end < w.start || w.start == 0 || w.end > self.layout.slices {
                     continue;
                 }
@@ -904,29 +1273,123 @@ impl EmdBoardView {
                 let x0 = self.layout.col_x[w.start - 1] - ox;
                 let x1 = self.layout.col_x[w.end] - ox;
                 let left = x0.max(gutter);
-                let width = (x1 - left).max(80.0);
+                let width = (x1 - left).max(96.0);
+                max_wfl_right = max_wfl_right.max(left + width);
+                let w_target = EditTarget::Workflow(w_idx);
+                let w_draft = self.inline_draft_for(&w_target).map(|d| format!("{d}|"));
+                let w_goal = w.goal.clone();
+                let insert_at = w.end + 1;
+
                 wfl_items.push(
                     div()
                         .absolute()
                         .left(px(left))
-                        .top(px(18.0))
+                        .top(px(16.0))
                         .w(px(width))
-                        .h(px(24.0))
+                        .h(px(26.0))
                         .border_b_2()
                         .border_color(wfl_blue())
                         .px(px(6.0))
                         .flex()
+                        .flex_row()
+                        .justify_between()
                         .items_center()
+                        .gap(px(6.0))
                         .child(
                             div()
+                                .id(("wfl-goal", w_idx))
                                 .text_size(px(12.5))
                                 .font_weight(gpui_kit::FontWeight::BOLD)
                                 .text_color(text_primary())
-                                .child(w.goal.clone()),
+                                .when(w_draft.is_some(), |d| {
+                                    d.px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(rgb(0xffffff))
+                                        .border_1()
+                                        .border_color(rgb(0x2563eb))
+                                })
+                                .when(self.editing, |d| {
+                                    let tgt = w_target.clone();
+                                    let goal_val = w_goal.clone();
+                                    d.cursor_text().on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            this.start_inline_edit(
+                                                tgt.clone(),
+                                                goal_val.clone(),
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                })
+                                .child(w_draft.unwrap_or(w_goal)),
                         )
+                        .when(self.editing, |d| {
+                            d.child(
+                                div()
+                                    .id(("wfl-add-slc", w_idx))
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgb(0xeff6ff))
+                                    .border_1()
+                                    .border_color(wfl_blue())
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .text_color(wfl_blue())
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            this.add_typed_slice(
+                                                Some(w_idx),
+                                                "blank",
+                                                Some(insert_at),
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .child("+"),
+                            )
+                        })
                         .into_any_element(),
                 );
             }
+        }
+
+        if self.editing {
+            let add_wfl_left = (max_wfl_right + 12.0).max(gutter + 8.0);
+            wfl_items.push(
+                div()
+                    .id("wfl-bar-add")
+                    .absolute()
+                    .left(px(add_wfl_left))
+                    .top(px(15.0))
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(0x2563eb))
+                    .text_size(px(11.5))
+                    .font_weight(gpui_kit::FontWeight::BOLD)
+                    .text_color(rgb(0xffffff))
+                    .shadow_sm()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            this.add_workflow_and_blank_slice(cx);
+                        }),
+                    )
+                    .child("+ WFL")
+                    .into_any_element(),
+            );
         }
 
         out.push(
@@ -944,7 +1407,7 @@ impl EmdBoardView {
         );
 
         // Floating Left Swim-Lane Chips
-        let chip = |y: f32, label: &str| {
+        let static_chip = |y: f32, label: &str| {
             div()
                 .absolute()
                 .left(px(10.0))
@@ -969,7 +1432,44 @@ impl EmdBoardView {
                 continue;
             };
             if y - oy > self.layout.config.wfl_h - 16.0 && y - oy < self.viewport_h {
-                out.push(chip(y, &u.name));
+                let target = EditTarget::Lane {
+                    band: "usr",
+                    lane: u.lane.clone(),
+                };
+                let draft = self.inline_draft_for(&target).map(|d| format!("{d}|"));
+                let name = u.name.clone();
+                let mut chip = div()
+                    .id(("usr-chip", i))
+                    .absolute()
+                    .left(px(10.0))
+                    .top(px(y - oy + 10.0))
+                    .max_w(px(gutter - 16.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(if draft.is_some() {
+                        rgb(0x2563eb).into()
+                    } else {
+                        border_subtle()
+                    })
+                    .bg(hsla(0.0, 0.0, 1.0, 0.94))
+                    .shadow_sm()
+                    .text_size(px(11.5))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(text_primary())
+                    .child(draft.unwrap_or_else(|| name.clone()));
+                if self.editing {
+                    chip = chip.cursor_text().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            this.start_inline_edit(target.clone(), name.clone(), cx);
+                        }),
+                    );
+                }
+                out.push(chip.into_any_element());
             }
         }
         for (i, s) in self.state.svcs.iter().enumerate() {
@@ -977,13 +1477,50 @@ impl EmdBoardView {
                 continue;
             };
             if y - oy > self.layout.config.wfl_h - 16.0 && y - oy < self.viewport_h {
-                out.push(chip(y, &s.name));
+                let target = EditTarget::Lane {
+                    band: "svc",
+                    lane: s.lane.clone(),
+                };
+                let draft = self.inline_draft_for(&target).map(|d| format!("{d}|"));
+                let name = s.name.clone();
+                let mut chip = div()
+                    .id(("svc-chip", i))
+                    .absolute()
+                    .left(px(10.0))
+                    .top(px(y - oy + 10.0))
+                    .max_w(px(gutter - 16.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(if draft.is_some() {
+                        rgb(0x2563eb).into()
+                    } else {
+                        border_subtle()
+                    })
+                    .bg(hsla(0.0, 0.0, 1.0, 0.94))
+                    .shadow_sm()
+                    .text_size(px(11.5))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(text_primary())
+                    .child(draft.unwrap_or_else(|| name.clone()));
+                if self.editing {
+                    chip = chip.cursor_text().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            this.start_inline_edit(target.clone(), name.clone(), cx);
+                        }),
+                    );
+                }
+                out.push(chip.into_any_element());
             }
         }
         if self.layout.gwt_y - oy > self.layout.config.wfl_h - 16.0
             && self.layout.gwt_y - oy < self.viewport_h
         {
-            out.push(chip(self.layout.gwt_y, "GWT"));
+            out.push(static_chip(self.layout.gwt_y, "GWT"));
         }
 
         out
@@ -1024,24 +1561,27 @@ impl EmdBoardView {
 
         let toolbar = div()
             .absolute()
-            .left(px(10.0))
-            .top(px(8.0))
+            .left(px(8.0))
+            .top(px(10.0))
             .flex()
             .flex_row()
-            .gap(px(5.0))
+            .gap(px(4.0))
             .child(
-                btn(("hud-settings", 1), "⚙".to_string(), self.settings_open).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.settings_open = !this.settings_open;
-                        this.history_open = false;
-                        cx.notify();
-                    }),
-                ),
+                btn(("hud-settings", 1), "⚙".to_string(), self.settings_open)
+                    .px(px(7.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.settings_open = !this.settings_open;
+                            this.history_open = false;
+                            cx.notify();
+                        }),
+                    ),
             )
             .child(
                 btn(("hud-history", 2), format!("🕒 {}/{}", self.cursor, self.log.len()), self.history_open)
+                    .px(px(7.0))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -1055,66 +1595,81 @@ impl EmdBoardView {
             .child(
                 btn(
                     ("hud-edit", 3),
-                    if self.editing { "✎ Editing".into() } else { "✎ Edit".into() },
+                    if self.editing { "✎".to_string() } else { "✎ Edit".to_string() },
                     self.editing,
                 )
+                .px(px(7.0))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
+                        this.focus_handle.focus(window, cx);
                         this.editing = !this.editing;
+                        if !this.editing {
+                            this.commit_inline_edit(cx);
+                        }
                         cx.notify();
                     }),
                 ),
-            )
-            .when(self.editing, |d| {
-                d.child(
-                    btn(("hud-add-com", 4), "+ COM".into(), false).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            let mut evs = Vec::new();
-                            if this.state.wfls.is_empty() {
-                                evs.push(BoardEvent::WorkflowAdded {
-                                    goal: "Main workflow".to_string(),
-                                });
-                            }
-                            evs.push(BoardEvent::SliceAdded {
-                                wfl_index: Some(this.state.wfls.len().saturating_sub(1)),
-                                slice_type: Some("com".to_string()),
-                                at: Some(this.state.slices + 1),
-                                auto_placeholder: Some(true),
-                            });
-                            this.append_events(evs, cx);
-                        }),
-                    ),
-                )
+            );
+        out.push(toolbar.into_any_element());
+
+        if self.editing {
+            let authoring_bar = div()
+                .absolute()
+                .right(px(12.0))
+                .bottom(px(10.0))
+                .p(px(5.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(border_subtle())
+                .bg(hsla(0.0, 0.0, 1.0, 0.96))
+                .shadow_md()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    btn(("hud-add-rmo", 5), "+ RMO".into(), false).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            let mut evs = Vec::new();
-                            if this.state.wfls.is_empty() {
-                                evs.push(BoardEvent::WorkflowAdded {
-                                    goal: "Main workflow".to_string(),
-                                });
-                            }
-                            evs.push(BoardEvent::SliceAdded {
-                                wfl_index: Some(this.state.wfls.len().saturating_sub(1)),
-                                slice_type: Some("rmo".to_string()),
-                                at: Some(this.state.slices + 1),
-                                auto_placeholder: Some(true),
-                            });
-                            this.append_events(evs, cx);
-                        }),
-                    ),
+                    div()
+                        .id("hud-add-wfl")
+                        .px(px(9.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(0x2563eb))
+                        .text_size(px(11.5))
+                        .font_weight(gpui_kit::FontWeight::BOLD)
+                        .text_color(rgb(0xffffff))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_handle.focus(window, cx);
+                                this.add_workflow_and_blank_slice(cx);
+                            }),
+                        )
+                        .child("+ WFL"),
                 )
+                .children(["com", "rmo", "nav", "err", "pro"].into_iter().enumerate().map(
+                    |(idx, st)| {
+                        btn(("hud-add-slice", idx + 10), format!("+ {}", st.to_uppercase()), false)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.focus_handle.focus(window, cx);
+                                    this.add_typed_slice(None, st, None, cx);
+                                }),
+                            )
+                    },
+                ))
                 .child(
-                    btn(("hud-add-usr", 6), "+ User".into(), false).on_mouse_down(
+                    btn(("hud-add-usr", 20), "+ User".into(), false).on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
                             this.append_events(
                                 vec![BoardEvent::UserAdded {
                                     name: format!("User {} (Role)", this.state.usrs.len() + 1),
@@ -1126,10 +1681,11 @@ impl EmdBoardView {
                     ),
                 )
                 .child(
-                    btn(("hud-add-svc", 7), "+ Service".into(), false).on_mouse_down(
+                    btn(("hud-add-svc", 21), "+ Service".into(), false).on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
                             this.append_events(
                                 vec![BoardEvent::ServiceAdded {
                                     name: format!("Service {}", this.state.svcs.len() + 1),
@@ -1139,9 +1695,80 @@ impl EmdBoardView {
                             );
                         }),
                     ),
-                )
-            });
-        out.push(toolbar.into_any_element());
+                );
+            out.push(authoring_bar.into_any_element());
+        }
+
+        if self.state.slices == 0 {
+            let gutter = self.layout.config.lane_gutter;
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(gutter + 24.0))
+                    .top(px(self.layout.config.wfl_h + 24.0))
+                    .p(px(14.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(border_subtle())
+                    .bg(hsla(0.0, 0.0, 1.0, 0.96))
+                    .shadow_sm()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .text_color(text_primary())
+                            .child("Blank Event Model — Start by adding a Workflow or Slice"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(text_muted())
+                            .child("Click + WFL in the top bar (or bottom-right bar) to add a workflow & first blank slice, or click any WFL/Lane/Card title while Editing to rename it."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("empty-add-wfl")
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(0x2563eb))
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .text_color(rgb(0xffffff))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            this.add_workflow_and_blank_slice(cx);
+                                        }),
+                                    )
+                                    .child("+ Add Workflow (WFL)"),
+                            )
+                            .child(
+                                btn(("empty-add-com", 1), "+ Command Slice".into(), false)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            this.add_typed_slice(None, "com", None, cx);
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
 
         // Event-log scrubber popover (uses EventLog 64-event checkpoints!)
         if self.history_open {
@@ -1406,7 +2033,7 @@ impl Render for EmdBoardView {
             slice_elements.push(lower_el);
         }
 
-        let sticky = self.render_sticky_chrome(vis, ox, oy);
+        let sticky = self.render_sticky_chrome(vis, ox, oy, cx);
         let hud = self.render_hud(cx);
 
         // Zero-reflow floating RMO history scrubber overlay
@@ -1468,6 +2095,9 @@ impl Render for EmdBoardView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.focus_handle.focus(window, cx);
+                    if this.inline_edit.is_some() {
+                        this.commit_inline_edit(cx);
+                    }
                     this.lock_card_idx = None;
                     this.active_replay = None;
                     this.history_open = false;
@@ -1477,6 +2107,38 @@ impl Render for EmdBoardView {
             )
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
                 let key = ev.keystroke.key.as_str();
+                if this.inline_edit.is_some() {
+                    match key {
+                        "enter" | "tab" => this.commit_inline_edit(cx),
+                        "escape" => this.cancel_inline_edit(cx),
+                        "backspace" => {
+                            if let Some(edit) = &mut this.inline_edit {
+                                edit.draft.pop();
+                                cx.notify();
+                            }
+                        }
+                        "space" => {
+                            if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt
+                                && let Some(edit) = &mut this.inline_edit
+                            {
+                                edit.draft.push(' ');
+                                cx.notify();
+                            }
+                        }
+                        _ => {
+                            if !ev.keystroke.modifiers.control
+                                && !ev.keystroke.modifiers.alt
+                                && let Some(ch) = &ev.keystroke.key_char
+                                && ch.chars().all(|c| !c.is_control())
+                                && let Some(edit) = &mut this.inline_edit
+                            {
+                                edit.draft.push_str(ch);
+                                cx.notify();
+                            }
+                        }
+                    }
+                    return;
+                }
                 match key {
                     "escape" => {
                         this.active_replay = None;
