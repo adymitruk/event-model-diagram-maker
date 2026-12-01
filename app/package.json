@@ -5,7 +5,8 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "postinstall": "node scripts/ensure-electron.js"
+    "postinstall": "node scripts/ensure-electron.js",
+    "sync-diagram": "node scripts/sync-diagram.js"
   },
   "author": "",
   "license": "UNLICENSED",

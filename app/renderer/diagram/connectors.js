@@ -3203,48 +3203,274 @@
     // turn — a deferred rAF left tips short while the card had already grown.
     if (emd._replaySyncPaint) paintBands();
     else requestAnimationFrame(paintBands);
+
+    function findCardById(id) {
+      if (!id) return null;
+      const esc =
+        typeof CSS !== 'undefined' && CSS.escape
+          ? CSS.escape
+          : (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1');
+      return emd.querySelector('#' + esc(id)) || document.getElementById(id);
+    }
+
+    function replayStatus() {
+      const r = emd._rmoReplay;
+      if (!r) return { open: false, cardId: null, step: -1, total: 0 };
+      return {
+        open: true,
+        cardId: r.rmo ? r.rmo.id || null : null,
+        step: typeof r.index === 'number' ? r.index : 0,
+        total: Array.isArray(r.stepEls) ? r.stepEls.length : 0,
+      };
+    }
+
+    emd._controller = {
+      getPropertyFlow(opts) {
+        const adj = propGraph();
+        const nodesMap = new Map();
+        const edges = [];
+        const seenEdges = new Set();
+        const filterProp = opts && opts.prop ? String(opts.prop).trim() : '';
+        const filterCardId = opts && opts.cardId ? String(opts.cardId).trim() : '';
+
+        adj.forEach((list, key) => {
+          const [cardId, prop, value] = key.split('\0');
+          if (!nodesMap.has(key)) {
+            const card = findCardById(cardId);
+            nodesMap.set(key, {
+              key,
+              cardId,
+              kind: card ? cardKindOf(card) : '',
+              title: card ? cardTitleOf(card) : '',
+              slc: card ? sliceOf(card) : 0,
+              prop,
+              value,
+            });
+          }
+          list.forEach((edge) => {
+            const pairKey = [key, edge.key, String(edge.joinId || '')].sort().join('|');
+            if (seenEdges.has(pairKey)) return;
+            seenEdges.add(pairKey);
+            if (!nodesMap.has(edge.key)) {
+              nodesMap.set(edge.key, {
+                key: edge.key,
+                cardId: edge.card ? edge.card.id || '' : '',
+                kind: edge.card ? cardKindOf(edge.card) : '',
+                title: edge.card ? cardTitleOf(edge.card) : '',
+                slc: edge.card ? sliceOf(edge.card) : 0,
+                prop: edge.prop,
+                value: edge.value,
+              });
+            }
+            edges.push({
+              from: key,
+              to: edge.key,
+              joinId: edge.joinId != null ? String(edge.joinId) : null,
+              map: edge.mapEl ? edge.mapEl.textContent.replace(/\s+/g, ' ').trim() : null,
+            });
+          });
+        });
+
+        let nodes = [...nodesMap.values()];
+        let outEdges = edges;
+        if (filterProp || filterCardId) {
+          const keepKeys = new Set(
+            nodes
+              .filter(
+                (n) =>
+                  (!filterProp || n.prop === filterProp) &&
+                  (!filterCardId || n.cardId === filterCardId)
+              )
+              .map((n) => n.key)
+          );
+          outEdges = edges.filter((e) => keepKeys.has(e.from) || keepKeys.has(e.to));
+          const connected = new Set(keepKeys);
+          outEdges.forEach((e) => {
+            connected.add(e.from);
+            connected.add(e.to);
+          });
+          nodes = nodes.filter((n) => connected.has(n.key));
+        }
+        return { nodes, edges: outEdges };
+      },
+
+      getHoverLock() {
+        const lock = focusLock();
+        if (!lock) return null;
+        return {
+          locked: true,
+          kind: lock.kind || 'card',
+          label: lock.label || '',
+          index: lock.index || 0,
+          count: (lock.instances && lock.instances.length) || 0,
+          instances: (lock.instances || []).map((el) => ({
+            id: el.id || '',
+            kind: cardKindOf(el),
+            title: cardTitleOf(el),
+            slc: sliceOf(el),
+          })),
+        };
+      },
+
+      setHoverLock(opts) {
+        if (!opts || opts.clear) {
+          unlockFocus();
+          return null;
+        }
+        if (opts.mapText || opts.slc != null) {
+          const maps = [...emd.querySelectorAll('.mba > .map')];
+          const match = maps.find((m) => {
+            if (opts.slc != null && sliceOf(m) !== Number(opts.slc)) return false;
+            if (opts.mapText && !m.textContent.toLowerCase().includes(String(opts.mapText).toLowerCase())) {
+              return false;
+            }
+            return true;
+          });
+          if (match) {
+            lockFocus(() => highlightMap(match), mapLockLabel(match), {
+              kind: 'map',
+              mapEl: match,
+              startEl: match,
+              instances: mapTraceInstances(match),
+            });
+          }
+          return this.getHoverLock();
+        }
+        if (opts.cardId && opts.prop) {
+          const card = findCardById(opts.cardId);
+          if (card) {
+            let sites = propSitesOn(card, opts.prop, opts.value !== undefined ? opts.value : null);
+            if (!sites.length && card.classList.contains('scr')) {
+              const found = scrPropSites(card).find((s) => s.name === opts.prop);
+              if (found) sites = [{ el: found.el, prop: found.name, value: propValueOf(found.el) }];
+            }
+            const site = sites[0];
+            if (site && site.el) {
+              lockFocus(() => highlightPropTrace(site.el), propLockLabel(site.el, card), {
+                kind: 'prop',
+                propEl: site.el,
+                startEl: card,
+                instances: propTraceInstances(site.el),
+              });
+            }
+          }
+          return this.getHoverLock();
+        }
+        if (opts.cardId) {
+          const card = findCardById(opts.cardId);
+          if (card) {
+            lockFocus(() => highlightCard(card), cardLockLabel(card), {
+              kind: 'card',
+              startEl: card,
+              instances: sameTitleInstances(card),
+            });
+          }
+          return this.getHoverLock();
+        }
+        return this.getHoverLock();
+      },
+
+      focusLockedInstance(opts) {
+        const lock = focusLock();
+        if (!lock || !lock.instances || !lock.instances.length) return null;
+        if (opts && typeof opts.index === 'number' && Number.isFinite(opts.index)) {
+          const n = lock.instances.length;
+          lock.index = ((Math.trunc(opts.index) % n) + n) % n;
+          syncUnlockNav();
+          if (typeof lock.apply === 'function') lock.apply();
+          centerInEffectiveView(lock.instances[lock.index]);
+        } else {
+          const dir = opts && opts.dir === -1 ? -1 : 1;
+          stepFocusInstance(dir);
+        }
+        return this.getHoverLock();
+      },
+
+      openRmoReplayer(opts) {
+        if (opts && opts.close) {
+          closeRmoReplay();
+          return replayStatus();
+        }
+        const rmo = opts && opts.cardId ? findCardById(opts.cardId) : emd.querySelector('article.rmo[data-emd-gwt]');
+        if (rmo) openRmoReplay(rmo);
+        return replayStatus();
+      },
+
+      seekRmoReplayer(opts) {
+        if (!emd._rmoReplay) return replayStatus();
+        const step = opts && typeof opts.step === 'number' ? opts.step : 0;
+        selectRmoReplayStep(step, { jump: true });
+        return replayStatus();
+      },
+
+      scrollConnectorEnd(opts) {
+        if (opts && opts.cardId) {
+          const el = findCardById(opts.cardId);
+          if (el) {
+            scrollCardIntoEffectiveView(el);
+            return { scrolled: true, cardId: el.id || null };
+          }
+        }
+        if (opts && opts.fromId && opts.toId) {
+          const hit = joins.find((j) => j.fromId === opts.fromId && j.toId === opts.toId);
+          if (hit) {
+            revealJoinEndpointSlices(String(hit.id), null);
+            return { scrolled: true, joinId: hit.id };
+          }
+        }
+        return { scrolled: false };
+      },
+    };
   }
 
-  function boot() {
-    document.querySelectorAll('main.emd[data-joins]').forEach((emd) => {
-      let timer = 0;
-      let lastW = 0;
-      let lastH = 0;
-      const board = () => emd.querySelector('.board') || emd;
-      /**
-       * Full connector retile is expensive. Skip no-op resizes, and defer any
-       * ResizeObserver blip that fires while the board is scrolling (scrollbar
-       * gutter / sticky reflow) until scroll settles.
-       */
-      const run = (force) => {
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          const el = board();
-          const w = el.clientWidth;
-          const h = el.clientHeight;
-          if (!force && emd._scrolling) {
-            // Only schedule a post-scroll retile when size actually moved.
-            if (w !== lastW || h !== lastH) emd._retileAfterScroll = true;
-            return;
-          }
-          // Replay stack holds max snapshot size — skip expensive retile while open.
-          if (!force && emd.classList.contains('is-rmo-replaying')) return;
-          if (!force && w === lastW && h === lastH) return;
-          lastW = w;
-          lastH = h;
-          drawJoins(emd);
-        }, 40);
-      };
-      drawJoins(emd);
-      const el0 = board();
-      lastW = el0.clientWidth;
-      lastH = el0.clientHeight;
-      window.addEventListener('resize', () => run(true));
-      window.addEventListener('emd:retile', () => run(true));
-      window.addEventListener('emd:retile-check', () => run(false));
-      // Replay open/close: redraw shafts immediately at the post-resize RMO box
-      // (syncPaint so tips land in this turn, not the next animation frame).
-      window.addEventListener('emd:retile-sync', () => {
+  function bindBoard(emd) {
+    if (!emd) return;
+    if (emd._emdBindAbort) emd._emdBindAbort.abort();
+    if (emd._emdRO) emd._emdRO.disconnect();
+
+    if (!emd.hasAttribute('data-joins')) emd.setAttribute('data-joins', '');
+
+    const abort = new AbortController();
+    emd._emdBindAbort = abort;
+    const { signal } = abort;
+
+    let timer = 0;
+    let lastW = 0;
+    let lastH = 0;
+    const board = () => emd.querySelector('.board') || emd;
+    /**
+     * Full connector retile is expensive. Skip no-op resizes, and defer any
+     * ResizeObserver blip that fires while the board is scrolling (scrollbar
+     * gutter / sticky reflow) until scroll settles.
+     */
+    const run = (force) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const el = board();
+        const w = el.clientWidth;
+        const h = el.clientHeight;
+        if (!force && emd._scrolling) {
+          if (w !== lastW || h !== lastH) emd._retileAfterScroll = true;
+          return;
+        }
+        if (!force && emd.classList.contains('is-rmo-replaying')) return;
+        if (!force && w === lastW && h === lastH) return;
+        lastW = w;
+        lastH = h;
+        drawJoins(emd);
+      }, 40);
+    };
+
+    drawJoins(emd);
+    const el0 = board();
+    lastW = el0.clientWidth;
+    lastH = el0.clientHeight;
+    window.addEventListener('resize', () => run(true), { signal });
+    window.addEventListener('emd:retile', () => run(true), { signal });
+    window.addEventListener('emd:retile-check', () => run(false), { signal });
+    window.addEventListener(
+      'emd:retile-sync',
+      () => {
         clearTimeout(timer);
         const el = board();
         lastW = el.clientWidth;
@@ -3255,13 +3481,71 @@
         } finally {
           emd._replaySyncPaint = false;
         }
+      },
+      { signal }
+    );
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (!signal.aborted) run(true);
       });
-      if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(() => run(true));
-      }
-      const ro = new ResizeObserver(() => run(false));
-      ro.observe(el0);
+    }
+    const ro = new ResizeObserver(() => run(false));
+    ro.observe(el0);
+    emd._emdRO = ro;
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      ro.disconnect();
     });
+  }
+
+  function activeCtrl() {
+    const emd = document.querySelector('main.emd');
+    return emd && emd._controller ? emd._controller : null;
+  }
+
+  window.emdConnectors = {
+    bind: bindBoard,
+    retile(emd, sync) {
+      const target = emd || document.querySelector('main.emd');
+      if (!target) return;
+      if (sync) window.dispatchEvent(new Event('emd:retile-sync'));
+      else window.dispatchEvent(new Event('emd:retile'));
+    },
+  };
+
+  window.emd = Object.assign(window.emd || {}, {
+    getPropertyFlow: (opts) => {
+      const c = activeCtrl();
+      return c ? c.getPropertyFlow(opts) : { nodes: [], edges: [] };
+    },
+    getHoverLock: () => {
+      const c = activeCtrl();
+      return c ? c.getHoverLock() : null;
+    },
+    setHoverLock: (opts) => {
+      const c = activeCtrl();
+      return c ? c.setHoverLock(opts) : null;
+    },
+    focusLockedInstance: (opts) => {
+      const c = activeCtrl();
+      return c ? c.focusLockedInstance(opts) : null;
+    },
+    openRmoReplayer: (opts) => {
+      const c = activeCtrl();
+      return c ? c.openRmoReplayer(opts) : { open: false, cardId: null, step: -1, total: 0 };
+    },
+    seekRmoReplayer: (opts) => {
+      const c = activeCtrl();
+      return c ? c.seekRmoReplayer(opts) : { open: false, cardId: null, step: -1, total: 0 };
+    },
+    scrollConnectorEnd: (opts) => {
+      const c = activeCtrl();
+      return c ? c.scrollConnectorEnd(opts) : { scrolled: false };
+    },
+  });
+
+  function boot() {
+    document.querySelectorAll('main.emd').forEach(bindBoard);
   }
 
   if (document.readyState === 'loading') {

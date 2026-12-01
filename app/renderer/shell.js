@@ -1,4 +1,7 @@
 (function () {
+  // Discover repo-root modules/ relative to app/renderer/index.html.
+  window.emdModulesRoot = new URL("../../modules/", location.href).href;
+
   const host = document.getElementById("board-host");
   const menu = document.getElementById("side-menu");
   const backdrop = document.getElementById("menu-backdrop");
@@ -17,9 +20,20 @@
   }
 
   function currentBoardHtml() {
+    if (window.emd && typeof window.emd.getBoardHtml === "function") {
+      const clean = window.emd.getBoardHtml();
+      if (clean) return clean + "\n";
+    }
     const board = host.querySelector("main.emd");
     if (!board) return "";
-    return board.outerHTML + "\n";
+    const clone = board.cloneNode(true);
+    clone.classList.remove("emd-editing");
+    if (window.emdEdit && typeof window.emdEdit.stripEditChrome === "function") {
+      const inner = clone.querySelector(".board");
+      if (inner) window.emdEdit.stripEditChrome(inner);
+    }
+    clone.querySelectorAll(".emd-corner-tools, .emd-popover, #emd-history-btn, #emd-history-pop, #emd-edit-help-pop").forEach((el) => el.remove());
+    return clone.outerHTML + "\n";
   }
 
   function mountBoard(html) {
@@ -27,7 +41,18 @@
     const board = doc.querySelector("main.emd");
     host.replaceChildren();
     if (board) {
-      host.appendChild(document.importNode(board, true));
+      const imported = document.importNode(board, true);
+      if (!imported.hasAttribute("data-joins")) imported.setAttribute("data-joins", "");
+      host.appendChild(imported);
+      if (window.emdSettings && typeof window.emdSettings.mount === "function") {
+        window.emdSettings.mount();
+      }
+      if (window.emdConnectors && typeof window.emdConnectors.bind === "function") {
+        window.emdConnectors.bind(imported);
+      }
+      if (window.emdModules && typeof window.emdModules.rebind === "function") {
+        window.emdModules.rebind();
+      }
     } else {
       const fallback = document.createElement("p");
       fallback.style.padding = "2rem";

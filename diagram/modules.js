@@ -11,7 +11,9 @@
  * Anything discovered and not listed there is on.
  */
 (function () {
-  const modulesRoot = new URL("../modules/", document.currentScript.src);
+  const modulesRoot = window.emdModulesRoot
+    ? new URL(window.emdModulesRoot, location.href)
+    : new URL("../modules/", document.currentScript.src);
   const OFF_KEY = "emd-modules-off";
 
   /** @type {Map<string, { id: string, name: string, description: string, main: string, base: URL }>} */
@@ -208,6 +210,17 @@
       registered.set(mod.id, mod);
       if (isEnabled(mod.id)) activate(mod);
     },
+    rebind() {
+      const root = document.querySelector("main.emd");
+      if (!root) return;
+      for (const id of [...active]) {
+        deactivate(id);
+      }
+      for (const [id, mod] of registered) {
+        if (isEnabled(id)) activate(mod);
+      }
+    },
+    refresh,
   };
 
   function whenSettings(done) {

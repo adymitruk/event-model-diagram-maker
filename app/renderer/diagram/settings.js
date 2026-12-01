@@ -197,6 +197,87 @@
     if (changed) window.dispatchEvent(new Event('emd:retile'));
   }
 
+  let globalListenersBound = false;
+
+  function getViewPrefs() {
+    return {
+      scale: readNum(SCALE_KEY, SCALE_DEFAULT),
+      fade: readNum(FADE_KEY, FADE_DEFAULT),
+      tile: readNum(TILE_KEY, TILE_DEFAULT),
+      hoverDelay: readNum(HOVER_DELAY_KEY, HOVER_DELAY_DEFAULT),
+      hoverConnectors: readBool(HOVER_CONNECTORS_KEY, true),
+      hoverValues: readBool(HOVER_VALUES_KEY, true),
+      hoverCards: readBool(HOVER_CARDS_KEY, true),
+      hoverClippedEnds: readBool(HOVER_CLIPPED_ENDS_KEY, true),
+    };
+  }
+
+  function syncSettingsUi(prefs) {
+    const scaleInput = document.getElementById('emd-scale');
+    const scaleOut = document.getElementById('emd-scale-out');
+    if (scaleInput) scaleInput.value = String(Math.round(prefs.scale * 100));
+    if (scaleOut) scaleOut.textContent = scaleLabel(prefs.scale);
+
+    const fadeInput = document.getElementById('emd-fade');
+    const fadeOut = document.getElementById('emd-fade-out');
+    if (fadeInput) fadeInput.value = String(Math.round(prefs.fade * 100));
+    if (fadeOut) fadeOut.textContent = pct(prefs.fade);
+
+    const tileInput = document.getElementById('emd-tile');
+    const tileOut = document.getElementById('emd-tile-out');
+    if (tileInput) tileInput.value = String(prefs.tile);
+    if (tileOut) tileOut.textContent = prefs.tile + 'px';
+
+    const hc = document.getElementById('emd-hover-connectors');
+    if (hc) hc.checked = prefs.hoverConnectors;
+    const hv = document.getElementById('emd-hover-values');
+    if (hv) hv.checked = prefs.hoverValues;
+    const hcards = document.getElementById('emd-hover-cards');
+    if (hcards) hcards.checked = prefs.hoverCards;
+    const hce = document.getElementById('emd-hover-clipped-ends');
+    if (hce) hce.checked = prefs.hoverClippedEnds;
+
+    const hdInput = document.getElementById('emd-hover-delay');
+    const hdOut = document.getElementById('emd-hover-delay-out');
+    if (hdInput) hdInput.value = String(prefs.hoverDelay);
+    if (hdOut) hdOut.textContent = delayLabel(prefs.hoverDelay);
+  }
+
+  function setViewPrefs(prefs) {
+    if (!prefs || typeof prefs !== 'object') return getViewPrefs();
+    let needsRetile = false;
+    if (typeof prefs.scale === 'number' && Number.isFinite(prefs.scale)) {
+      applyScale(prefs.scale, false);
+      needsRetile = true;
+    }
+    if (typeof prefs.fade === 'number' && Number.isFinite(prefs.fade)) {
+      applyFade(prefs.fade);
+    }
+    if (typeof prefs.tile === 'number' && Number.isFinite(prefs.tile)) {
+      applyTile(prefs.tile, false);
+      needsRetile = true;
+    }
+    if (typeof prefs.hoverDelay === 'number' && Number.isFinite(prefs.hoverDelay)) {
+      applyHoverDelay(prefs.hoverDelay);
+    }
+    if (typeof prefs.hoverConnectors === 'boolean') {
+      applyHoverPref(HOVER_CONNECTORS_KEY, 'emdHoverConnectors', prefs.hoverConnectors);
+    }
+    if (typeof prefs.hoverValues === 'boolean') {
+      applyHoverPref(HOVER_VALUES_KEY, 'emdHoverValues', prefs.hoverValues);
+    }
+    if (typeof prefs.hoverCards === 'boolean') {
+      applyHoverPref(HOVER_CARDS_KEY, 'emdHoverCards', prefs.hoverCards);
+    }
+    if (typeof prefs.hoverClippedEnds === 'boolean') {
+      applyHoverPref(HOVER_CLIPPED_ENDS_KEY, 'emdHoverClippedEnds', prefs.hoverClippedEnds);
+    }
+    const next = getViewPrefs();
+    syncSettingsUi(next);
+    if (needsRetile) window.dispatchEvent(new Event('emd:retile'));
+    return next;
+  }
+
   function mount() {
     // Drop abandoned scroll-lerp experiment (fought trackpad momentum).
     try {
@@ -323,7 +404,7 @@
       '<li><strong>Settings (gear)</strong> — scale (cards + RMO history strip), fade, connector tile size, hover delay (0–5s), and which hover highlights are on (connectors, values, cards, off-screen ends — all on by default). <strong>AST</strong> downloads <code>EMD.md</code> for the current board (the EMD is the AST; the board is its HTML rendering).</li>' +
       '</ul>' +
       '<h3>MCP actions</h3>' +
-      '<p style="margin:0 0 0.35rem;font-size:0.8rem;color:#555">Living inventory of tools an EMD MCP server will expose (not shipped yet).</p>' +
+      '<p style="margin:0 0 0.35rem;font-size:0.8rem;color:#555">Tools exposed by <code>modules/mcp</code> (live bridge via <code>window.emd</code> or offline on <code>.emd.html</code> files).</p>' +
       '<ul class="emd-help-mcp">' +
       '<li><code>export_ast</code> — return / download <code>EMD.md</code> for the current board</li>' +
       '<li><code>set_view_prefs</code> — scale, fade, tile size, hover delay, highlight toggles</li>' +
@@ -418,25 +499,55 @@
       );
     });
 
-    document.addEventListener('click', (e) => {
-      if (!corner.contains(e.target)) closePanels(corner);
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closePanels(corner);
-    });
+    if (!globalListenersBound) {
+      globalListenersBound = true;
+      document.addEventListener('click', (e) => {
+        const activeCorner = document.querySelector('.board > .lane:first-child');
+        if (activeCorner && !activeCorner.contains(e.target)) closePanels(activeCorner);
+      });
+      document.addEventListener('keydown', (e) => {
+        const activeCorner = document.querySelector('.board > .lane:first-child');
+        if (e.key === 'Escape' && activeCorner) closePanels(activeCorner);
+      });
+    }
 
     sizeLaneColumn();
   }
 
-  // AST export (EMD.md download) — shared sibling script.
-  (function loadAst() {
-    if (document.querySelector('script[data-emd-ast]')) return;
+  window.emdSettings = {
+    mount,
+    sizeLaneColumn,
+    getViewPrefs,
+    setViewPrefs,
+  };
+  window.emd = Object.assign(window.emd || {}, {
+    getViewPrefs,
+    setViewPrefs,
+    exportAst: (opts) => (window.emdAst ? window.emdAst.download(opts) : ''),
+  });
+
+  // Sibling shared scripts: AST export, compiler, and module host.
+  (function loadSiblings() {
     const src = document.currentScript && document.currentScript.src;
     if (!src) return;
-    const script = document.createElement('script');
-    script.src = new URL('ast.js', src).href;
-    script.dataset.emdAst = '1';
-    document.head.appendChild(script);
+    if (!window.emdAst && !document.querySelector('script[data-emd-ast], script[src*="ast.js"]')) {
+      const astScript = document.createElement('script');
+      astScript.src = new URL('ast.js', src).href;
+      astScript.dataset.emdAst = '1';
+      document.head.appendChild(astScript);
+    }
+    if (!window.emdCompile && !document.querySelector('script[data-emd-compile], script[src*="compile.js"]')) {
+      const compileScript = document.createElement('script');
+      compileScript.src = new URL('compile.js', src).href;
+      compileScript.dataset.emdCompile = '1';
+      document.head.appendChild(compileScript);
+    }
+    if (!window.emdModules && !document.querySelector('script[data-emd-modules], script[src*="modules.js"]')) {
+      const modScript = document.createElement('script');
+      modScript.src = new URL('modules.js', src).href;
+      modScript.dataset.emdModules = '1';
+      document.head.appendChild(modScript);
+    }
   })();
 
   if (document.readyState === 'loading') {

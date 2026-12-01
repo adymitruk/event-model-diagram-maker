@@ -242,17 +242,48 @@
     return cell ? parseInt(cell.getAttribute("data-slc"), 10) : 0;
   }
 
-  function buildAst(root) {
+  function cleanRootClone(root) {
+    if (!root) return null;
+    const clone = root.cloneNode(true);
+    clone.classList.remove("emd-editing");
+    const board = clone.querySelector(".board");
+    if (board) {
+      if (window.emdEdit && typeof window.emdEdit.stripEditChrome === "function") {
+        window.emdEdit.stripEditChrome(board);
+      } else {
+        board
+          .querySelectorAll(
+            ".emd-edit-x, .emd-edit-addbar, .emd-edit-hint, .emd-edit-joins, .emd-edit-overlays, .emd-edit-plus"
+          )
+          .forEach((el) => el.remove());
+        board.querySelectorAll(".emd-edit-item, .emd-edit-part, .emd-edit-ph").forEach((el) => {
+          el.classList.remove("emd-edit-item", "emd-edit-part", "emd-edit-ph");
+        });
+      }
+      const corner = board.querySelector(":scope > .emd-corner, :scope > .lane:first-child");
+      if (corner) {
+        corner
+          .querySelectorAll(".emd-corner-tools, .emd-popover")
+          .forEach((el) => el.remove());
+      }
+    }
+    clone
+      .querySelectorAll(
+        "#emd-history-btn, #emd-history-pop, #emd-edit-help-pop, .emd-edit-overlays, .emd-unlock-focus, .emd-rmo-replay, .emd-rmo-replay-btn"
+      )
+      .forEach((el) => el.remove());
+    return clone;
+  }
+
+  function analyzeBoard(rawRoot) {
+    const root = cleanRootClone(rawRoot) || rawRoot;
     const board = root.querySelector(".board") || root;
-    const sliceCount = Math.max(
-      0,
-      parseInt(
-        (root.style && root.style.getPropertyValue("--slices")) ||
-          getComputedStyle(root).getPropertyValue("--slices") ||
-          "0",
-        10
-      ) || 0
-    );
+    const rawSlices =
+      (root.style && root.style.getPropertyValue("--slices")) ||
+      (rawRoot && rawRoot.isConnected
+        ? getComputedStyle(rawRoot).getPropertyValue("--slices")
+        : "");
+    const sliceCount = Math.max(0, parseInt(rawSlices, 10) || 0);
     const slices = sliceCount || Math.max(
       0,
       ...[...board.querySelectorAll("[data-slc]")].map((el) => parseInt(el.getAttribute("data-slc"), 10) || 0)
@@ -261,6 +292,8 @@
     // USRs: UBA lanes (have .uba siblings / lane text with role).
     const usrs = [];
     const svcs = [];
+    const usrLanes = [];
+    const svcLanes = [];
     [...board.children].forEach((cell) => {
       if (!cell.classList.contains("lane") || !cell.classList.contains("open")) return;
       if (cell.classList.contains("emd-corner")) return;
@@ -270,9 +303,15 @@
       let next = cell.nextElementSibling;
       while (next && next.classList.contains("lane")) next = next.nextElementSibling;
       if (!next) return;
-      if (next.classList.contains("uba")) usrs.push(label);
-      else if (next.classList.contains("lba")) {
-        if (!svcs.includes(label)) svcs.push(label);
+      const laneKey = (next.getAttribute("data-lane") || "").trim();
+      if (next.classList.contains("uba")) {
+        usrs.push(label);
+        usrLanes.push({ name: label, lane: laneKey });
+      } else if (next.classList.contains("lba")) {
+        if (!svcs.includes(label)) {
+          svcs.push(label);
+          svcLanes.push({ name: label, lane: laneKey });
+        }
       }
     });
 
@@ -285,6 +324,7 @@
         goal: text(w.querySelector("span") || w),
         start,
         end: start + span - 1,
+        span,
       };
     });
 
@@ -303,11 +343,13 @@
     }
     board.querySelectorAll(":scope > .mba[data-slc]").forEach((cell) => {
       const s = parseInt(cell.getAttribute("data-slc"), 10);
+      if (!mbaBySlc[s]) mbaBySlc[s] = [];
       cell.querySelectorAll(":scope > article").forEach((a) => mbaBySlc[s].push(a));
     });
     board.querySelectorAll(":scope > .lba[data-slc]").forEach((cell) => {
       const s = parseInt(cell.getAttribute("data-slc"), 10);
       const lane = cell.getAttribute("data-lane") || "";
+      if (!lbaBySlc[s]) lbaBySlc[s] = [];
       cell.querySelectorAll(":scope > article").forEach((a) => {
         a._emdSvcLane = lane;
         lbaBySlc[s].push(a);
@@ -316,6 +358,7 @@
     board.querySelectorAll(":scope > .uba[data-slc]").forEach((cell) => {
       const s = parseInt(cell.getAttribute("data-slc"), 10);
       const lane = cell.getAttribute("data-lane") || "";
+      if (!ubaBySlc[s]) ubaBySlc[s] = [];
       // Match USR display name for this lane.
       let usr = usrs.find((u) => u.toLowerCase().startsWith(lane.replace(/-/g, " "))) || "";
       if (!usr) {
@@ -327,6 +370,7 @@
       }
       cell.querySelectorAll(":scope > article").forEach((a) => {
         a._emdUsr = usr;
+        a._emdUsrLane = lane;
         ubaBySlc[s].push(a);
       });
     });
@@ -344,11 +388,33 @@
     const rmoCatalog = new Map();
     const errCatalog = new Map();
     const mapCatalog = [];
+    const cards = [];
 
     for (let s = 1; s <= slices; s++) {
+      ubaBySlc[s].forEach((card) => {
+        const k = kindOf(card);
+        cards.push({
+          id: card.id || "",
+          kind: prefix(k),
+          title: cardTitle(card),
+          slc: s,
+          lane: card._emdUsrLane || "",
+          props: propPairs(card),
+          collections: collections(card),
+        });
+      });
       mbaBySlc[s].forEach((card) => {
         const k = kindOf(card);
         const title = cardTitle(card);
+        cards.push({
+          id: card.id || "",
+          kind: prefix(k),
+          title,
+          slc: s,
+          lane: "",
+          props: propPairs(card),
+          collections: collections(card),
+        });
         if (k === "com" && !comCatalog.has(title)) {
           const from =
             ubaBySlc[s].find((a) => kindOf(a) === "scr" || kindOf(a) === "pro") || null;
@@ -403,6 +469,15 @@
       lbaBySlc[s].forEach((card) => {
         const k = kindOf(card);
         const title = cardTitle(card);
+        cards.push({
+          id: card.id || "",
+          kind: prefix(k),
+          title,
+          slc: s,
+          lane: card._emdSvcLane || "",
+          props: propPairs(card),
+          collections: collections(card),
+        });
         if (k === "evt" && !evtCatalog.has(title)) {
           const fromCom = mbaBySlc[s].find((a) => kindOf(a) === "com");
           evtCatalog.set(title, {
@@ -423,9 +498,6 @@
             card,
             slc: s,
           });
-          if (fromCom && comCatalog.has(cardTitle(fromCom))) {
-            // filled after joins
-          }
         }
       });
     }
@@ -436,6 +508,7 @@
       .map((s) => s.trim())
       .filter(Boolean);
     const arrows = [];
+    const joins = [];
     joinsRaw.forEach((pair) => {
       const [fromId, toId] = pair.split(":").map((s) => s.trim());
       if (!fromId || !toId) return;
@@ -446,54 +519,62 @@
       const tk = kindOf(toEl);
       const fs = sliceOf(fromEl);
       const ts = sliceOf(toEl);
+      const ft = cardTitle(fromEl);
+      const tt = cardTitle(toEl);
       const line =
         prefix(fk) +
         " " +
-        cardTitle(fromEl) +
+        ft +
         " (SLC" +
         fs +
         ") → " +
         prefix(tk) +
         " " +
-        cardTitle(toEl) +
+        tt +
         " (SLC" +
         ts +
         ")";
       arrows.push({ line, fk, tk, fromEl, toEl, fs, ts });
+      joins.push({
+        fromId,
+        toId,
+        fromKind: prefix(fk),
+        toKind: prefix(tk),
+        fromTitle: ft,
+        toTitle: tt,
+        fromSlc: fs,
+        toSlc: ts,
+        band: fk === "rmo" && tk === "scr" && ts > fs ? "upper" : "lower",
+      });
 
       if (fk === "evt" && tk === "rmo") {
-        const et = cardTitle(fromEl);
-        const rt = cardTitle(toEl);
-        if (evtCatalog.has(et)) {
-          const list = evtCatalog.get(et).to;
-          const label = "RMO " + rt;
+        if (evtCatalog.has(ft)) {
+          const list = evtCatalog.get(ft).to;
+          const label = "RMO " + tt;
           if (!list.includes(label)) list.push(label);
         }
-        if (rmoCatalog.has(rt)) {
-          const list = rmoCatalog.get(rt).from;
-          const label = "EVT " + et;
+        if (rmoCatalog.has(tt)) {
+          const list = rmoCatalog.get(tt).from;
+          const label = "EVT " + ft;
           if (!list.includes(label)) list.push(label);
         }
       }
       if (fk === "rmo" && tk === "scr") {
-        const rt = cardTitle(fromEl);
-        if (rmoCatalog.has(rt)) {
-          rmoCatalog.get(rt).to = "SCR " + cardTitle(toEl);
+        if (rmoCatalog.has(ft)) {
+          rmoCatalog.get(ft).to = "SCR " + tt;
         }
       }
       if (fk === "err" && tk === "scr") {
-        const et = cardTitle(fromEl);
-        if (errCatalog.has(et)) {
-          errCatalog.get(et).to = "SCR " + cardTitle(toEl) + " (SLC" + ts + ")";
+        if (errCatalog.has(ft)) {
+          errCatalog.get(ft).to = "SCR " + tt + " (SLC" + ts + ")";
         }
         // Attach fails to COM of that ERR's slice.
-        const errMeta = errCatalog.get(et);
+        const errMeta = errCatalog.get(ft);
         if (errMeta) {
           const com = mbaBySlc[errMeta.slc] && mbaBySlc[errMeta.slc].find((a) => kindOf(a) === "com");
           if (com && comCatalog.has(cardTitle(com))) {
             const c = comCatalog.get(cardTitle(com));
-            const fail =
-              "ERR " + et + " → SCR " + cardTitle(toEl);
+            const fail = "ERR " + ft + " → SCR " + tt;
             c.fails = c.fails ? c.fails + "; " + fail : fail;
           }
         }
@@ -523,19 +604,82 @@
     const comSlices = [];
     const rmoSlices = [];
     const navSlices = [];
+    const sliceMeta = [];
     for (let s = 1; s <= slices; s++) {
       const hasCom = mbaBySlc[s].some((a) => kindOf(a) === "com");
       const hasRmo = mbaBySlc[s].some((a) => kindOf(a) === "rmo");
       const hasErr = lbaBySlc[s].some((a) => kindOf(a) === "err");
+      const wfl = wflFor(s);
       if (hasCom) comSlices.push(hasErr ? "SLC" + s + " (ERR)" : "SLC" + s);
       else if (hasRmo) rmoSlices.push("SLC" + s);
       else navSlices.push("SLC" + s);
+      sliceMeta.push({
+        slc: s,
+        type: hasCom ? "COM" : hasRmo ? "RMO" : "NAV",
+        hasErr,
+        wfl: wfl ? wfl.n : null,
+      });
     }
 
     const title =
       text(document.querySelector("title")) ||
       (wfls[0] && wfls[0].goal) ||
       "EMD";
+
+    return {
+      root,
+      board,
+      title,
+      slices,
+      usrs,
+      svcs,
+      usrLanes,
+      svcLanes,
+      wfls,
+      wflFor,
+      mbaBySlc,
+      lbaBySlc,
+      ubaBySlc,
+      svcNameForEvt,
+      comCatalog,
+      evtCatalog,
+      rmoCatalog,
+      errCatalog,
+      mapCatalog,
+      arrows,
+      joins,
+      comSlices,
+      rmoSlices,
+      navSlices,
+      sliceMeta,
+      cards,
+    };
+  }
+
+  function buildAst(rawRoot) {
+    const info = analyzeBoard(rawRoot);
+    const {
+      board,
+      title,
+      slices,
+      usrs,
+      svcs,
+      wfls,
+      wflFor,
+      mbaBySlc,
+      lbaBySlc,
+      ubaBySlc,
+      svcNameForEvt,
+      comCatalog,
+      evtCatalog,
+      rmoCatalog,
+      errCatalog,
+      mapCatalog,
+      arrows,
+      comSlices,
+      rmoSlices,
+      navSlices,
+    } = info;
 
     const out = [];
     out.push("# EMD: " + title);
@@ -798,24 +942,88 @@
     return out.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
   }
 
-  function downloadAst() {
+  function downloadAst(opts) {
     const root = document.querySelector("main.emd");
-    if (!root) return;
-    // Prefer a clean board: temporarily strip edit chrome if the helper exists.
-    const board = root.querySelector(".board");
-    if (board && window.emdEdit && typeof window.emdEdit.stripEditChrome === "function") {
-      window.emdEdit.stripEditChrome(board);
-    }
+    if (!root) return "";
     const md = buildAst(root);
-    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "EMD.md";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (!opts || opts.download !== false) {
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "EMD.md";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    return md;
+  }
+
+  function activeRoot(root) {
+    return root || (typeof document !== "undefined" ? document.querySelector("main.emd") : null);
+  }
+
+  function getAst(root) {
+    const r = activeRoot(root);
+    return r ? buildAst(r) : "";
+  }
+
+  function getBoardHtml(root) {
+    const r = activeRoot(root);
+    if (!r) return "";
+    const clone = cleanRootClone(r);
+    return clone ? clone.outerHTML : "";
+  }
+
+  function listWorkflows(root) {
+    const r = activeRoot(root);
+    return r ? analyzeBoard(r).wfls : [];
+  }
+
+  function listSlices(root) {
+    const r = activeRoot(root);
+    return r ? analyzeBoard(r).sliceMeta : [];
+  }
+
+  function listUsers(root) {
+    const r = activeRoot(root);
+    return r ? analyzeBoard(r).usrLanes : [];
+  }
+
+  function listServices(root) {
+    const r = activeRoot(root);
+    return r ? analyzeBoard(r).svcLanes : [];
+  }
+
+  function listCards(filter, root) {
+    const r = activeRoot(root);
+    if (!r) return [];
+    let list = analyzeBoard(r).cards;
+    if (filter && typeof filter === "object") {
+      if (filter.kind) {
+        const want = String(filter.kind).toUpperCase();
+        list = list.filter((c) => c.kind === want);
+      }
+      if (filter.slc != null) {
+        const slc = Number(filter.slc);
+        list = list.filter((c) => c.slc === slc);
+      }
+      if (filter.lane) {
+        const lane = String(filter.lane);
+        list = list.filter((c) => c.lane === lane);
+      }
+      if (filter.title) {
+        const q = String(filter.title).toLowerCase();
+        list = list.filter((c) => c.title.toLowerCase().includes(q));
+      }
+    }
+    return list;
+  }
+
+  function listJoins(root) {
+    const r = activeRoot(root);
+    return r ? analyzeBoard(r).joins : [];
   }
 
   function ensureButton(pop) {
@@ -855,23 +1063,53 @@
     observer.observe(document.documentElement, { childList: true, subtree: true });
   }
 
-  const style = document.createElement("style");
-  style.textContent =
-    ".emd-settings-actions { margin: 0.85rem 0 0; display: flex; gap: 0.4rem; }" +
-    ".emd-settings-action {" +
-    "  flex: 1; font: 600 0.8rem/1.2 system-ui, sans-serif; padding: 0.4rem 0.55rem;" +
-    "  border: 1px solid #c8c8c8; border-radius: 4px; background: #fff; cursor: pointer;" +
-    "}" +
-    ".emd-settings-action:hover { background: #f3f3f3; }";
-  document.head.appendChild(style);
+  const astApi = {
+    build: buildAst,
+    download: downloadAst,
+    cleanRootClone,
+    analyzeBoard,
+    getAst,
+    getBoardHtml,
+    listWorkflows,
+    listSlices,
+    listUsers,
+    listServices,
+    listCards,
+    listJoins,
+  };
 
-  window.emdAst = { build: buildAst, download: downloadAst };
+  if (typeof window !== "undefined") {
+    window.emdAst = astApi;
+    window.emd = Object.assign(window.emd || {}, {
+      getAst: () => getAst(),
+      getBoardHtml: () => getBoardHtml(),
+      exportAst: (opts) => downloadAst(opts),
+      listWorkflows: () => listWorkflows(),
+      listSlices: () => listSlices(),
+      listUsers: () => listUsers(),
+      listServices: () => listServices(),
+      listCards: (filter) => listCards(filter),
+      listJoins: () => listJoins(),
+    });
+  }
 
-  whenSettings((pop) => {
-    ensureButton(pop);
-    const gear = document.getElementById("emd-settings-btn");
-    if (gear) {
-      gear.addEventListener("click", () => ensureButton(pop));
-    }
-  });
+  if (typeof document !== "undefined") {
+    const style = document.createElement("style");
+    style.textContent =
+      ".emd-settings-actions { margin: 0.85rem 0 0; display: flex; gap: 0.4rem; }" +
+      ".emd-settings-action {" +
+      "  flex: 1; font: 600 0.8rem/1.2 system-ui, sans-serif; padding: 0.4rem 0.55rem;" +
+      "  border: 1px solid #c8c8c8; border-radius: 4px; background: #fff; cursor: pointer;" +
+      "}" +
+      ".emd-settings-action:hover { background: #f3f3f3; }";
+    if (document.head) document.head.appendChild(style);
+
+    whenSettings((pop) => {
+      ensureButton(pop);
+      const gear = document.getElementById("emd-settings-btn");
+      if (gear) {
+        gear.addEventListener("click", () => ensureButton(pop));
+      }
+    });
+  }
 })();
