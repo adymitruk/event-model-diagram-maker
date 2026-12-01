@@ -33,6 +33,14 @@ pub struct LocalVertical {
 }
 
 #[derive(Debug, Clone)]
+pub struct BandPort {
+    pub si: usize,
+    pub x: f32,
+    pub card_idx: Option<usize>,
+    pub join_idx: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
 pub enum ConnectorPrimitive {
     HRun {
         y: f32,
@@ -99,6 +107,8 @@ pub struct ConnectorBand {
     pub y_top: f32,
     pub routed_joins: Vec<RoutedJoin>,
     pub primitives: Vec<ConnectorPrimitive>,
+    pub outbound_ports: Vec<BandPort>,
+    pub inbound_ports: Vec<BandPort>,
 }
 
 impl ConnectorBand {
@@ -245,7 +255,8 @@ pub fn route_band(
     }
 
     let mut primitives = Vec::with_capacity(placed_joins.len() * 4 + locals.len() * 2);
-    let stub_y = y_top + (n_bands as f32 + 1.0) * tile;
+    let mut outbound_ports = Vec::with_capacity(placed_joins.len());
+    let mut inbound_ports = Vec::with_capacity(placed_joins.len());
 
     for si in 0..slice_count {
         let x_left = col_x[si];
@@ -313,10 +324,16 @@ pub fn route_band(
             let ox_mid = ox_left + tile * 0.5;
             let jids: Vec<usize> = j.join_idx.into_iter().collect();
 
+            outbound_ports.push(BandPort {
+                si,
+                x: ox_mid,
+                card_idx: j.from_card_idx,
+                join_idx: j.join_idx,
+            });
             primitives.push(ConnectorPrimitive::VShaft {
                 x: ox_mid,
-                y0: by + tile * 0.5,
-                y1: stub_y + tile,
+                y0: by + tile,
+                y1: y_top + band_height,
                 join_idxs: jids.clone(),
                 local_cards: Vec::new(),
             });
@@ -360,7 +377,7 @@ pub fn route_band(
             );
         }
 
-        // Inbound HRun from slice left edge + top-left elbow + vertical + arrowhead up.
+        // Inbound HRun from slice left edge + top-left elbow + vertical to band top.
         for (ii, &j_idx) in in_to[si].iter().enumerate() {
             let j = &placed_joins[j_idx];
             let by = y_top + (j.band as f32 + 1.0) * tile;
@@ -368,6 +385,12 @@ pub fn route_band(
             let ax_mid = ax_left + tile * 0.5;
             let jids: Vec<usize> = j.join_idx.into_iter().collect();
 
+            inbound_ports.push(BandPort {
+                si,
+                x: ax_mid,
+                card_idx: j.to_card_idx,
+                join_idx: j.join_idx,
+            });
             emit_hopped_hrun(
                 &mut primitives,
                 by + tile * 0.5,
@@ -387,16 +410,9 @@ pub fn route_band(
             primitives.push(ConnectorPrimitive::VShaft {
                 x: ax_mid,
                 y0: y_top,
-                y1: by + tile * 0.5,
-                join_idxs: jids.clone(),
-                local_cards: Vec::new(),
-            });
-            primitives.push(ConnectorPrimitive::ArrowHead {
-                up: true,
-                x: ax_left,
-                y: y_top,
-                size: tile,
+                y1: by,
                 join_idxs: jids,
+                local_cards: Vec::new(),
             });
         }
     }
@@ -409,6 +425,8 @@ pub fn route_band(
         y_top,
         routed_joins: placed_joins,
         primitives,
+        outbound_ports,
+        inbound_ports,
     }
 }
 

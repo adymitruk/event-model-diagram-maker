@@ -1,4 +1,7 @@
-use crate::connectors_view::{HighlightFilter, paint_band_canvas, paint_vertical_gap};
+use crate::connectors_view::{
+    HighlightFilter, PortShaft, paint_band_canvas, paint_ports_gap_fixed, paint_ports_gap_flex,
+    paint_vertical_riser,
+};
 use crate::rmo_scrubber::{ActiveReplay, render_rmo_scrubber};
 use crate::theme::{
     board_bg, border_subtle, card_colors, map_bg, map_fg, text_muted, text_primary, wfl_blue,
@@ -12,13 +15,16 @@ use emd_core::{
 use emd_layout::{BoardLayout, LayoutConfig, Rect};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement,
-    Styled, Window, deferred, div, hsla, px, rgb,
+    AnyElement, Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Window, canvas, deferred,
+    div, hsla, px, rgb,
 };
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
@@ -80,6 +86,12 @@ struct InlineEdit {
     draft: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrubTrackKind {
+    Mini,
+    Popover,
+}
+
 pub struct EmdBoardView {
     #[cfg(not(target_arch = "wasm32"))]
     store: Option<FlatFileEventStore>,
@@ -97,7 +109,11 @@ pub struct EmdBoardView {
     focus_fade: f32,
     editing: bool,
     inline_edit: Option<InlineEdit>,
+    connect_picker_card_id: Option<String>,
     history_open: bool,
+    history_dragging: Option<ScrubTrackKind>,
+    mini_scrub_bounds: Rc<Cell<(f32, f32)>>,
+    pop_scrub_bounds: Rc<Cell<(f32, f32)>>,
     settings_open: bool,
     active_replay: Option<ActiveReplay>,
     lock_card_idx: Option<usize>,
@@ -166,7 +182,11 @@ impl EmdBoardView {
             focus_fade: 0.2,
             editing: initial_editing,
             inline_edit: None,
+            connect_picker_card_id: None,
             history_open: false,
+            history_dragging: None,
+            mini_scrub_bounds: Rc::new(Cell::new((0.0, 0.0))),
+            pop_scrub_bounds: Rc::new(Cell::new((0.0, 0.0))),
             settings_open: false,
             active_replay: None,
             lock_card_idx: None,
@@ -210,6 +230,8 @@ impl EmdBoardView {
         self.cursor = self.log.len();
         self.state = self.log.current_state().clone();
         self.inline_edit = None;
+        self.connect_picker_card_id = None;
+        self.history_dragging = None;
         self.active_replay = None;
         self.lock_card_idx = None;
         self.recompute_layout();
@@ -224,10 +246,197 @@ impl EmdBoardView {
         self.cursor = clamped;
         self.state = self.log.state_at(self.cursor);
         self.inline_edit = None;
+        self.connect_picker_card_id = None;
         self.active_replay = None;
         self.lock_card_idx = None;
         self.recompute_layout();
         cx.notify();
+    }
+
+    fn scrub_from_mouse_x(&mut self, mouse_x: f32, bounds: (f32, f32), cx: &mut Context<Self>) {
+        let (origin_x, width) = bounds;
+        let max_c = self.log.len();
+        if max_c == 0 || width <= 1.0 {
+            return;
+        }
+        let pad = 6.0f32;
+        let usable = (width - pad * 2.0).max(1.0);
+        let frac = ((mouse_x - origin_x - pad) / usable).clamp(0.0, 1.0);
+        let target = (frac * max_c as f32).round() as usize;
+        self.scrub_to(target, cx);
+    }
+
+    fn is_eligible_source_card(&self, candidate: &Card, target_id: &str) -> bool {
+        let Some(target) = self.state.card(target_id) else {
+            return false;
+        };
+        if candidate.slc == 0 || candidate.slc >= target.slc {
+            return false;
+        }
+        match target.kind.as_str() {
+            "rmo" => candidate.kind == "evt",
+            "scr" | "pro" => candidate.kind == "rmo" || candidate.kind == "err",
+            _ => false,
+        }
+    }
+
+    fn eligible_sources_for(&self, target_id: &str) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .state
+            .cards
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| self.is_eligible_source_card(c, target_id))
+            .map(|(i, _)| i)
+            .collect();
+        out.sort_by_key(|&i| (self.state.cards[i].slc, i));
+        out
+    }
+
+    fn is_joined(&self, from_id: &str, to_id: &str) -> bool {
+        self.state
+            .joins
+            .iter()
+            .any(|j| j.from_id == from_id && j.to_id == to_id)
+    }
+
+    fn toggle_join(&mut self, from_id: String, to_id: String, cx: &mut Context<Self>) {
+        let mut source_ids: Vec<String> = self
+            .state
+            .joins
+            .iter()
+            .filter(|j| j.to_id == to_id)
+            .map(|j| j.from_id.clone())
+            .collect();
+        if let Some(pos) = source_ids.iter().position(|id| id == &from_id) {
+            source_ids.remove(pos);
+        } else {
+            source_ids.push(from_id);
+        }
+        let keep_picker = self.connect_picker_card_id.clone();
+        self.append_events(
+            vec![BoardEvent::JoinsSet {
+                target_id: to_id,
+                source_ids,
+            }],
+            cx,
+        );
+        self.connect_picker_card_id = keep_picker;
+        cx.notify();
+    }
+
+    fn render_scrub_track(
+        &self,
+        id: &'static str,
+        kind: ScrubTrackKind,
+        track_w: f32,
+        bounds_cell: Rc<Cell<(f32, f32)>>,
+        show_ticks: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let max_c = self.log.len();
+        let frac = if max_c == 0 {
+            0.0
+        } else {
+            (self.cursor as f32 / max_c as f32).clamp(0.0, 1.0)
+        };
+        let pad = 6.0f32;
+        let usable = (track_w - pad * 2.0).max(1.0);
+        let knob_x = pad + usable * frac;
+        let fill_w = (knob_x - pad).max(0.0);
+        let bounds_for_canvas = bounds_cell.clone();
+        let bounds_for_down = bounds_cell;
+
+        div()
+            .id(id)
+            .relative()
+            .w(px(track_w))
+            .h(px(22.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.focus_handle.focus(window, cx);
+                    this.history_dragging = Some(kind);
+                    this.scrub_from_mouse_x(f32::from(ev.position.x), bounds_for_down.get(), cx);
+                }),
+            )
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
+                cx.stop_propagation();
+                let dy = match ev.delta {
+                    ScrollDelta::Pixels(p) => f32::from(p.y),
+                    ScrollDelta::Lines(l) => l.y,
+                };
+                if dy > 0.0 {
+                    this.scrub_to(this.cursor.saturating_sub(1), cx);
+                } else if dy < 0.0 {
+                    this.scrub_to(this.cursor + 1, cx);
+                }
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(pad))
+                    .top(px(8.0))
+                    .w(px(usable))
+                    .h(px(6.0))
+                    .rounded(px(99.0))
+                    .bg(rgb(0xe2e8f0)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(pad))
+                    .top(px(8.0))
+                    .w(px(fill_w))
+                    .h(px(6.0))
+                    .rounded(px(99.0))
+                    .bg(rgb(0x2563eb)),
+            )
+            .when(show_ticks && max_c > 1 && max_c <= 40, |d| {
+                d.children((0..=max_c).map(|step| {
+                    let tx = pad + usable * (step as f32 / max_c as f32);
+                    div()
+                        .absolute()
+                        .left(px(tx - 0.5))
+                        .top(px(16.0))
+                        .w(px(1.0))
+                        .h(px(4.0))
+                        .bg(if step <= self.cursor {
+                            rgb(0x93c5fd)
+                        } else {
+                            rgb(0xcbd5e1)
+                        })
+                }))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(px((knob_x - 6.0).clamp(0.0, track_w - 12.0)))
+                    .top(px(5.0))
+                    .w(px(12.0))
+                    .h(px(12.0))
+                    .rounded(px(99.0))
+                    .bg(rgb(0x2563eb))
+                    .border_2()
+                    .border_color(rgb(0xffffff))
+                    .shadow_sm(),
+            )
+            .child(
+                canvas(
+                    move |bounds: Bounds<Pixels>, _window, _cx| {
+                        bounds_for_canvas
+                            .set((f32::from(bounds.origin.x), f32::from(bounds.size.width)));
+                    },
+                    move |_bounds, _, _window, _cx| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
     }
 
     fn inline_draft_for(&self, target: &EditTarget) -> Option<&str> {
@@ -652,8 +861,35 @@ impl EmdBoardView {
             .as_ref()
             .is_some_and(|r| r.rmo_card_idx == card_idx);
         let is_locked = self.lock_card_idx == Some(card_idx);
+        let is_picker_target = self
+            .connect_picker_card_id
+            .as_deref()
+            .is_some_and(|id| id == card.id);
+        let picker_target_id = self
+            .connect_picker_card_id
+            .as_ref()
+            .filter(|tgt_id| self.is_eligible_source_card(card, tgt_id))
+            .cloned();
+        let is_picker_linked = picker_target_id
+            .as_ref()
+            .is_some_and(|tgt_id| self.is_joined(&card.id, tgt_id));
+        let linked_count = if card.kind == "rmo" || card.kind == "scr" || card.kind == "pro" {
+            self.state
+                .joins
+                .iter()
+                .filter(|j| j.to_id == card.id)
+                .count()
+        } else {
+            0
+        };
+        let can_connect = self.editing
+            && (card.kind == "rmo"
+                || ((card.kind == "scr" || card.kind == "pro")
+                    && (linked_count > 0 || !self.eligible_sources_for(&card.id).is_empty())));
 
-        let opacity = if filter.active && !filter.active_cards.contains(card_idx) {
+        let opacity = if picker_target_id.is_some() || is_picker_target {
+            1.0
+        } else if filter.active && !filter.active_cards.contains(card_idx) {
             self.focus_fade
         } else {
             1.0
@@ -662,6 +898,8 @@ impl EmdBoardView {
         let (hdr_bg, body_bg) = card_colors(&card.kind);
         let title_sz = (13.0 * s_scale).clamp(9.0, 20.0);
         let prop_sz = (11.5 * s_scale).clamp(8.5, 17.0);
+        let cid_for_click = card.id.clone();
+        let picker_tgt_click = picker_target_id.clone();
 
         let mut card_div = div()
             .id(("emd-card", card_idx))
@@ -669,8 +907,10 @@ impl EmdBoardView {
             .rounded(px(7.0))
             .bg(body_bg)
             .border_1()
-            .border_color(if is_locked || is_replaying {
-                rgb(0x0055ff)
+            .border_color(if is_locked || is_replaying || is_picker_target || is_picker_linked {
+                rgb(0x2563eb)
+            } else if picker_target_id.is_some() {
+                rgb(0xf59e0b)
             } else {
                 border_subtle().into()
             })
@@ -687,8 +927,13 @@ impl EmdBoardView {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _window, cx| {
+                cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
+                    this.focus_handle.focus(window, cx);
+                    if let Some(tgt_id) = &picker_tgt_click {
+                        this.toggle_join(cid_for_click.clone(), tgt_id.clone(), cx);
+                        return;
+                    }
                     if this.lock_card_idx == Some(card_idx) {
                         this.lock_card_idx = None;
                     } else {
@@ -749,6 +994,75 @@ impl EmdBoardView {
                         }
                     })),
             )
+            .when(picker_target_id.is_some(), |d| {
+                d.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(1.5))
+                        .rounded(px(4.0))
+                        .bg(if is_picker_linked {
+                            rgb(0x2563eb)
+                        } else {
+                            rgb(0xf59e0b)
+                        })
+                        .text_size(px(10.5))
+                        .font_weight(gpui_kit::FontWeight::BOLD)
+                        .text_color(rgb(0xffffff))
+                        .child(if is_picker_linked { "✓ Linked" } else { "+ Link" }),
+                )
+            })
+            .when(can_connect, |d| {
+                let cid_pick = card.id.clone();
+                let label = if card.kind == "rmo" {
+                    if linked_count > 0 {
+                        format!("🔗 Events ({linked_count})")
+                    } else {
+                        "🔗 Events".to_string()
+                    }
+                } else {
+                    format!("🔗 ({linked_count})")
+                };
+                d.child(
+                    div()
+                        .id(("connect-events-btn", card_idx))
+                        .px(px(6.0))
+                        .py(px(1.5))
+                        .rounded(px(4.0))
+                        .bg(if is_picker_target {
+                            rgb(0x2563eb)
+                        } else {
+                            rgb(0xffffff)
+                        })
+                        .border_1()
+                        .border_color(hsla(0.0, 0.0, 0.0, 0.16))
+                        .text_size(px(11.0))
+                        .font_weight(gpui_kit::FontWeight::BOLD)
+                        .text_color(if is_picker_target {
+                            rgb(0xffffff)
+                        } else {
+                            text_primary().into()
+                        })
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_handle.focus(window, cx);
+                                if this.connect_picker_card_id.as_deref() == Some(cid_pick.as_str())
+                                {
+                                    this.connect_picker_card_id = None;
+                                } else {
+                                    this.connect_picker_card_id = Some(cid_pick.clone());
+                                    this.active_replay = None;
+                                    this.history_open = false;
+                                    this.settings_open = false;
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .child(label),
+                )
+            })
             .when(has_replay, |d| {
                 d.child(
                     div()
@@ -951,6 +1265,16 @@ impl EmdBoardView {
             );
         }
 
+        let port_style = |join_idx: Option<usize>| -> (f32, bool) {
+            if !filter.active {
+                (1.0, false)
+            } else if join_idx.is_some_and(|ji| filter.active_joins.contains(ji)) {
+                (1.0, true)
+            } else {
+                (self.focus_fade, false)
+            }
+        };
+
         // UBA rows for visible slices only
         for (u_idx, usr) in self.state.usrs.iter().enumerate() {
             let Some(&uba_y) = self.layout.uba_y.get(u_idx) else {
@@ -967,6 +1291,7 @@ impl EmdBoardView {
                 let si = s - 1;
                 let x = self.layout.col_x[si] - ox;
                 let w = self.layout.col_w[si];
+                let col_x_start = self.layout.col_x[si];
                 let cards_here = self
                     .layout
                     .cell_cards
@@ -992,29 +1317,74 @@ impl EmdBoardView {
                     .flex_col()
                     .items_center();
 
+                let u_inbound: Vec<_> = self
+                    .layout
+                    .upper_band
+                    .inbound_ports
+                    .iter()
+                    .filter(|p| p.si == si)
+                    .collect();
+
                 if cards_here.is_empty() {
+                    let mut shafts = Vec::new();
                     if gap_mode == UbaGapMode::Shaft {
-                        cell = cell.child(paint_vertical_gap(row_h, false, false, shaft_alpha, false));
+                        shafts.push(PortShaft {
+                            rel_x: None,
+                            arrow_up: false,
+                            arrow_down: false,
+                            alpha: shaft_alpha,
+                            hot: false,
+                        });
+                    }
+                    for port in &u_inbound {
+                        let target_above = port
+                            .card_idx
+                            .and_then(|ci| self.state.cards.get(ci))
+                            .and_then(|tc| self.state.usrs.iter().position(|u| u.lane == tc.lane))
+                            .is_some_and(|tu| tu < u_idx);
+                        if target_above {
+                            let (pa, phot) = port_style(port.join_idx);
+                            shafts.push(PortShaft {
+                                rel_x: Some(port.x - col_x_start),
+                                arrow_up: false,
+                                arrow_down: false,
+                                alpha: pa,
+                                hot: phot,
+                            });
+                        }
+                    }
+                    if !shafts.is_empty() {
+                        cell = cell.child(paint_ports_gap_fixed(row_h, shafts));
                     }
                 } else {
                     cell = cell.pt(px(8.0 * s_scale));
                     for &c_idx in cards_here {
                         cell = cell.child(self.render_card(c_idx, filter, cx));
                     }
-                    let used_h: f32 = cards_here
-                        .iter()
-                        .map(|&ci| self.layout.card_rects[ci].h)
-                        .sum::<f32>()
-                        + 8.0 * s_scale;
-                    let rem_h = (row_h - used_h).max(16.0);
-                    match gap_mode {
-                        UbaGapMode::ArrowUpShaft => {
-                            cell = cell.child(paint_vertical_gap(rem_h, true, false, shaft_alpha, false));
+                    let mut bottom_shafts = Vec::new();
+                    if gap_mode != UbaGapMode::None {
+                        bottom_shafts.push(PortShaft {
+                            rel_x: None,
+                            arrow_up: gap_mode == UbaGapMode::ArrowUpShaft,
+                            arrow_down: false,
+                            alpha: shaft_alpha,
+                            hot: false,
+                        });
+                    }
+                    for port in &u_inbound {
+                        if port.card_idx.is_some_and(|ci| cards_here.contains(&ci)) {
+                            let (pa, phot) = port_style(port.join_idx);
+                            bottom_shafts.push(PortShaft {
+                                rel_x: Some(port.x - col_x_start),
+                                arrow_up: true,
+                                arrow_down: false,
+                                alpha: pa,
+                                hot: phot,
+                            });
                         }
-                        UbaGapMode::Shaft => {
-                            cell = cell.child(paint_vertical_gap(rem_h, false, false, shaft_alpha, false));
-                        }
-                        UbaGapMode::None => {}
+                    }
+                    if !bottom_shafts.is_empty() {
+                        cell = cell.child(paint_ports_gap_flex(12.0, bottom_shafts));
                     }
                 }
                 out.push(cell.into_any_element());
@@ -1030,6 +1400,7 @@ impl EmdBoardView {
                 let si = s - 1;
                 let x = self.layout.col_x[si] - ox;
                 let w = self.layout.col_w[si];
+                let col_x_start = self.layout.col_x[si];
                 let cards_here = self
                     .layout
                     .cell_cards
@@ -1101,7 +1472,44 @@ impl EmdBoardView {
                 let c_idx = cards_here[0];
                 let c = &self.state.cards[c_idx];
                 let is_com = c.kind == "com";
-                cell = cell.child(paint_vertical_gap(tile * 2.0, false, is_com, shaft_alpha, false));
+                let has_uba_card = self
+                    .state
+                    .cards
+                    .iter()
+                    .any(|u| u.slc == s && u.band == "uba" && (u.kind == "scr" || u.kind == "pro"));
+
+                let mut top_shafts = Vec::new();
+                if has_uba_card && (c.kind == "com" || c.kind == "rmo") {
+                    top_shafts.push(PortShaft {
+                        rel_x: None,
+                        arrow_up: false,
+                        arrow_down: is_com,
+                        alpha: shaft_alpha,
+                        hot: false,
+                    });
+                }
+                for port in self
+                    .layout
+                    .upper_band
+                    .outbound_ports
+                    .iter()
+                    .filter(|p| p.si == si)
+                {
+                    let (pa, phot) = port_style(port.join_idx);
+                    top_shafts.push(PortShaft {
+                        rel_x: Some(port.x - col_x_start),
+                        arrow_up: false,
+                        arrow_down: false,
+                        alpha: pa,
+                        hot: phot,
+                    });
+                }
+                if top_shafts.is_empty() {
+                    cell = cell.child(div().h(px(tile * 2.0)));
+                } else {
+                    cell = cell.child(paint_ports_gap_fixed(tile * 2.0, top_shafts));
+                }
+
                 cell = cell.child(self.render_card(c_idx, filter, cx));
 
                 for m in self.state.maps.iter().filter(|m| m.slc == s) {
@@ -1119,17 +1527,69 @@ impl EmdBoardView {
                     );
                 }
 
-                let used_h = tile * 2.0 + self.layout.card_rects[c_idx].h;
-                let rem_h = (mba_h - used_h).max(12.0);
+                let mut bot_shafts = Vec::new();
                 if is_com {
-                    cell = cell.child(paint_vertical_gap(rem_h, false, false, shaft_alpha, false));
+                    bot_shafts.push(PortShaft {
+                        rel_x: None,
+                        arrow_up: false,
+                        arrow_down: false,
+                        alpha: shaft_alpha,
+                        hot: false,
+                    });
+                }
+                for port in self
+                    .layout
+                    .lower_band
+                    .inbound_ports
+                    .iter()
+                    .filter(|p| p.si == si)
+                {
+                    let (pa, phot) = port_style(port.join_idx);
+                    bot_shafts.push(PortShaft {
+                        rel_x: Some(port.x - col_x_start),
+                        arrow_up: true,
+                        arrow_down: false,
+                        alpha: pa,
+                        hot: phot,
+                    });
+                }
+                if !bot_shafts.is_empty() {
+                    cell = cell.child(paint_ports_gap_flex(12.0, bot_shafts));
                 }
                 out.push(cell.into_any_element());
             }
         }
 
-        // LBA rows for visible slices only
+        // LBA outbound risers (behind LBA cards, from lower_conn_y bottom flush to EVT card top)
         let tile = self.config.tile;
+        if let Some(&lba_top_y) = self.layout.lba_y.first() {
+            let vis_start = *vis.start();
+            let vis_end = *vis.end();
+            for port in &self.layout.lower_band.outbound_ports {
+                let s = port.si + 1;
+                if s < vis_start || s > vis_end {
+                    continue;
+                }
+                let Some(card_idx) = port.card_idx else {
+                    continue;
+                };
+                let Some(src_card) = self.state.cards.get(card_idx) else {
+                    continue;
+                };
+                let Some(svc_idx) = self.state.svcs.iter().position(|sv| sv.lane == src_card.lane) else {
+                    continue;
+                };
+                let Some(&svc_y) = self.layout.lba_y.get(svc_idx) else {
+                    continue;
+                };
+                let y0 = lba_top_y - oy;
+                let y1 = svc_y + tile * 2.0 - oy;
+                let (pa, phot) = port_style(port.join_idx);
+                out.push(paint_vertical_riser(port.x - ox, y0, y1, pa, phot));
+            }
+        }
+
+        // LBA rows for visible slices only
         for (svc_idx, svc) in self.state.svcs.iter().enumerate() {
             let Some(&lba_y) = self.layout.lba_y.get(svc_idx) else {
                 continue;
@@ -1172,10 +1632,28 @@ impl EmdBoardView {
 
                 if cards_here.is_empty() {
                     if pass {
-                        cell = cell.child(paint_vertical_gap(row_h, false, false, shaft_alpha, false));
+                        cell = cell.child(paint_ports_gap_fixed(
+                            row_h,
+                            vec![PortShaft {
+                                rel_x: None,
+                                arrow_up: false,
+                                arrow_down: false,
+                                alpha: shaft_alpha,
+                                hot: false,
+                            }],
+                        ));
                     }
                 } else {
-                    cell = cell.child(paint_vertical_gap(tile * 2.0, false, true, shaft_alpha, false));
+                    cell = cell.child(paint_ports_gap_fixed(
+                        tile * 2.0,
+                        vec![PortShaft {
+                            rel_x: None,
+                            arrow_up: false,
+                            arrow_down: true,
+                            alpha: shaft_alpha,
+                            hot: false,
+                        }],
+                    ));
                     for &c_idx in cards_here {
                         cell = cell.child(self.render_card(c_idx, filter, cx));
                     }
@@ -1778,12 +2256,84 @@ impl EmdBoardView {
             } else {
                 describe_event(&self.log.events()[self.cursor - 1])
             };
+            let list_end = (self.cursor + 4).min(max_c);
+            let list_start = list_end.saturating_sub(9);
+            let scrub_track = self.render_scrub_track(
+                "pop-scrub-track",
+                ScrubTrackKind::Popover,
+                318.0,
+                self.pop_scrub_bounds.clone(),
+                true,
+                cx,
+            );
+            let step_rows: Vec<AnyElement> = (list_start..=list_end)
+                .rev()
+                .map(|step| {
+                    let is_cur = step == self.cursor;
+                    let desc = if step == 0 {
+                        "Initial empty board".to_string()
+                    } else {
+                        describe_event(&self.log.events()[step - 1])
+                    };
+                    div()
+                        .id(("hist-row", step))
+                        .px(px(7.0))
+                        .py(px(3.5))
+                        .rounded(px(4.0))
+                        .bg(if is_cur { rgb(0xe8f0ff) } else { rgb(0xf8fafc) })
+                        .border_1()
+                        .border_color(if is_cur {
+                            rgb(0x2563eb).into()
+                        } else {
+                            hsla(0.0, 0.0, 0.0, 0.06)
+                        })
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_handle.focus(window, cx);
+                                this.scrub_to(step, cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .w(px(26.0))
+                                .text_size(px(10.5))
+                                .font_weight(gpui_kit::FontWeight::BOLD)
+                                .text_color(if is_cur {
+                                    rgb(0x1d4ed8).into()
+                                } else {
+                                    text_muted()
+                                })
+                                .child(format!("#{step}")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(11.0))
+                                .font_weight(if is_cur {
+                                    gpui_kit::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui_kit::FontWeight::NORMAL
+                                })
+                                .text_color(text_primary())
+                                .child(desc),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+
             let pop = deferred(
                 div()
                     .absolute()
                     .left(px(10.0))
                     .top(px(42.0))
-                    .w(px(300.0))
+                    .w(px(340.0))
                     .p(px(10.0))
                     .rounded(px(8.0))
                     .border_1()
@@ -1796,9 +2346,23 @@ impl EmdBoardView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(13.0))
-                            .font_weight(gpui_kit::FontWeight::BOLD)
-                            .child("Event-Sourced History"),
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .child("Event-Sourced History"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x2563eb))
+                                    .child(format!("{}/{}", self.cursor, max_c)),
+                            ),
                     )
                     .child(
                         div()
@@ -1806,6 +2370,7 @@ impl EmdBoardView {
                             .text_color(text_muted())
                             .child(format!("Step {} of {} · {}", self.cursor, max_c, ev_desc)),
                     )
+                    .child(scrub_track)
                     .child(
                         div()
                             .flex()
@@ -1814,8 +2379,9 @@ impl EmdBoardView {
                             .child(
                                 btn(("hist-start", 1), "|◀ Start".into(), false).on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
+                                    cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
                                         this.scrub_to(0, cx);
                                     }),
                                 ),
@@ -1823,8 +2389,9 @@ impl EmdBoardView {
                             .child(
                                 btn(("hist-prev", 2), "◀ -1".into(), false).on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
+                                    cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
                                         this.scrub_to(this.cursor.saturating_sub(1), cx);
                                     }),
                                 ),
@@ -1832,8 +2399,9 @@ impl EmdBoardView {
                             .child(
                                 btn(("hist-next", 3), "+1 ▶".into(), false).on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
+                                    cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
                                         this.scrub_to(this.cursor + 1, cx);
                                     }),
                                 ),
@@ -1841,12 +2409,21 @@ impl EmdBoardView {
                             .child(
                                 btn(("hist-end", 4), "End ▶|".into(), false).on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
+                                    cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
                                         this.scrub_to(max_c, cx);
                                     }),
                                 ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .children(step_rows),
                     ),
             )
             .with_priority(15);
@@ -1876,6 +2453,12 @@ impl EmdBoardView {
                             .text_size(px(13.0))
                             .font_weight(gpui_kit::FontWeight::BOLD)
                             .child("Board Display"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(text_muted())
+                            .child(format!("{} · store: {}", self.state.title, self.store_label)),
                     )
                     .child(
                         div()
@@ -1933,7 +2516,7 @@ impl EmdBoardView {
             out.push(pop.into_any_element());
         }
 
-        // Bottom-left flat-file store & telemetry badge
+        // Bottom-left always-visible History Scrubber + telemetry badge
         let vis = self.layout.visible_slices(self.scroll_x, self.viewport_w);
         let vis_count = if vis.is_empty() {
             0
@@ -1944,24 +2527,82 @@ impl EmdBoardView {
             .absolute()
             .left(px(10.0))
             .bottom(px(10.0))
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded(px(6.0))
+            .px(px(6.0))
+            .py(px(4.0))
+            .rounded(px(8.0))
             .border_1()
             .border_color(border_subtle())
-            .bg(hsla(0.0, 0.0, 1.0, 0.92))
+            .bg(hsla(0.0, 0.0, 1.0, 0.96))
             .shadow_sm()
-            .text_size(px(11.0))
-            .text_color(text_muted())
-            .child(format!(
-                "{} · {}/{} slices culled · {} events · layout {}µs · store: {}",
-                self.state.title,
-                vis_count,
-                self.state.slices,
-                self.log.len(),
-                self.last_layout_us,
-                self.store_label,
-            ));
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                btn(("mini-hist-prev", 1), "◀".into(), false)
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            this.scrub_to(this.cursor.saturating_sub(1), cx);
+                        }),
+                    ),
+            )
+            .child(self.render_scrub_track(
+                "mini-scrub-track",
+                ScrubTrackKind::Mini,
+                140.0,
+                self.mini_scrub_bounds.clone(),
+                false,
+                cx,
+            ))
+            .child(
+                btn(("mini-hist-next", 2), "▶".into(), false)
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            this.scrub_to(this.cursor + 1, cx);
+                        }),
+                    ),
+            )
+            .child(
+                btn(
+                    ("mini-hist-toggle", 3),
+                    format!("🕒 {}/{}", self.cursor, self.log.len()),
+                    self.history_open,
+                )
+                .px(px(6.0))
+                .py(px(2.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.focus_handle.focus(window, cx);
+                        this.history_open = !this.history_open;
+                        this.settings_open = false;
+                        this.connect_picker_card_id = None;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                div()
+                    .px(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(text_muted())
+                    .child(format!(
+                        "{}/{} slc · {}µs",
+                        vis_count, self.state.slices, self.last_layout_us,
+                    )),
+            );
         out.push(status.into_any_element());
 
         out
@@ -2065,6 +2706,199 @@ impl Render for EmdBoardView {
             ))
         });
 
+        // Floating Source Picker Overlay (Event -> RMO / RMO|ERR -> SCR|PRO)
+        let connect_overlay = self.connect_picker_card_id.as_ref().and_then(|target_id| {
+            let target_idx = *self.state.card_by_id.get(target_id)?;
+            let target_card = self.state.cards.get(target_idx)?;
+            let r_board = self.layout.card_rects.get(target_idx)?;
+            let r_x = r_board.x - ox;
+            let r_y = r_board.y - oy;
+            let pop_w = 290.0f32;
+            let candidates = self.eligible_sources_for(target_id);
+            let rows_h = (candidates.len().max(1) as f32 * 38.0).min(260.0);
+            let pop_h = rows_h + 78.0;
+            let right_x = r_x + r_board.w + 10.0;
+            let pop_x = if right_x + pop_w <= self.viewport_w - 12.0 {
+                right_x
+            } else {
+                (r_x - pop_w - 10.0).clamp(12.0, (self.viewport_w - pop_w - 12.0).max(12.0))
+            };
+            let pop_y = r_y.clamp(52.0, (self.viewport_h - pop_h - 56.0).max(52.0));
+            let target_id_owned = target_id.clone();
+            let title_text = if target_card.kind == "rmo" {
+                format!("Connect Events → {}", target_card.title)
+            } else {
+                format!("Connect Sources → {}", target_card.title)
+            };
+            let empty_hint = if target_card.kind == "rmo" {
+                "No earlier EVT cards to connect yet."
+            } else {
+                "No earlier RMO or ERR cards to connect yet."
+            };
+
+            let list_content: AnyElement = if candidates.is_empty() {
+                div()
+                    .p(px(8.0))
+                    .rounded(px(5.0))
+                    .bg(rgb(0xf8fafc))
+                    .text_size(px(11.5))
+                    .text_color(text_muted())
+                    .child(empty_hint)
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .max_h(px(260.0))
+                    .overflow_hidden()
+                    .children(candidates.into_iter().enumerate().map(|(row_i, src_idx)| {
+                        let src = &self.state.cards[src_idx];
+                        let checked = self.is_joined(&src.id, &target_id_owned);
+                        let from_id = src.id.clone();
+                        let to_id = target_id_owned.clone();
+                        let preview = src
+                            .props
+                            .first()
+                            .map(|p| format!("{}: {}", p.name, p.value))
+                            .unwrap_or_default();
+                        div()
+                            .id(("pick-join-src", row_i))
+                            .px(px(7.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(if checked {
+                                rgb(0x2563eb).into()
+                            } else {
+                                border_subtle()
+                            })
+                            .bg(if checked { rgb(0xeff6ff) } else { rgb(0xf8fafc) })
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.focus_handle.focus(window, cx);
+                                    this.toggle_join(from_id.clone(), to_id.clone(), cx);
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .text_color(if checked {
+                                        rgb(0x1d4ed8).into()
+                                    } else {
+                                        text_muted()
+                                    })
+                                    .child(if checked { "☑" } else { "☐" }),
+                            )
+                            .child(
+                                div()
+                                    .px(px(4.0))
+                                    .py(px(1.0))
+                                    .rounded(px(3.0))
+                                    .bg(rgb(0xe2e8f0))
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .text_color(text_muted())
+                                    .child(format!("SLC{}", src.slc)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(gpui_kit::FontWeight::BOLD)
+                                            .text_color(text_primary())
+                                            .child(src.title.clone()),
+                                    )
+                                    .when(!preview.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .text_color(text_muted())
+                                                .child(preview),
+                                        )
+                                    }),
+                            )
+                    }))
+                    .into_any_element()
+            };
+
+            Some(
+                deferred(
+                    div()
+                        .absolute()
+                        .left(px(pop_x))
+                        .top(px(pop_y))
+                        .w(px(pop_w))
+                        .p(px(10.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(rgb(0x94a3b8))
+                        .bg(rgb(0xffffff))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .text_color(text_primary())
+                                        .child(title_text),
+                                )
+                                .child(
+                                    div()
+                                        .id("connect-picker-done")
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(rgb(0xe2e8f0))
+                                        .text_size(px(11.0))
+                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_handle.focus(window, cx);
+                                                this.connect_picker_card_id = None;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child("Done"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(text_muted())
+                                .child("Toggle below or click any highlighted card on board"),
+                        )
+                        .child(list_content),
+                )
+                .with_priority(18)
+                .into_any_element(),
+            )
+        });
+
         div()
             .id("emd-root-viewport")
             .track_focus(&self.focus_handle)
@@ -2072,6 +2906,21 @@ impl Render for EmdBoardView {
             .relative()
             .overflow_hidden()
             .bg(board_bg())
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
+                if let Some(kind) = this.history_dragging {
+                    let bounds = match kind {
+                        ScrubTrackKind::Mini => this.mini_scrub_bounds.get(),
+                        ScrubTrackKind::Popover => this.pop_scrub_bounds.get(),
+                    };
+                    this.scrub_from_mouse_x(f32::from(ev.position.x), bounds, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
+                    this.history_dragging = None;
+                }),
+            )
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
                 let (dx, dy) = match ev.delta {
                     ScrollDelta::Pixels(p) => (-f32::from(p.x), -f32::from(p.y)),
@@ -2098,6 +2947,8 @@ impl Render for EmdBoardView {
                     if this.inline_edit.is_some() {
                         this.commit_inline_edit(cx);
                     }
+                    this.connect_picker_card_id = None;
+                    this.history_dragging = None;
                     this.lock_card_idx = None;
                     this.active_replay = None;
                     this.history_open = false;
@@ -2141,11 +2992,25 @@ impl Render for EmdBoardView {
                 }
                 match key {
                     "escape" => {
+                        this.connect_picker_card_id = None;
+                        this.history_dragging = None;
                         this.active_replay = None;
                         this.lock_card_idx = None;
                         this.history_open = false;
                         this.settings_open = false;
                         cx.notify();
+                    }
+                    "left" if this.history_open || ev.keystroke.modifiers.alt => {
+                        this.scrub_to(this.cursor.saturating_sub(1), cx);
+                    }
+                    "right" if this.history_open || ev.keystroke.modifiers.alt => {
+                        this.scrub_to(this.cursor + 1, cx);
+                    }
+                    "home" if this.history_open => {
+                        this.scrub_to(0, cx);
+                    }
+                    "end" if this.history_open => {
+                        this.scrub_to(this.log.len(), cx);
                     }
                     "up" => {
                         if let Some(ar) = &this.active_replay {
@@ -2178,6 +3043,7 @@ impl Render for EmdBoardView {
             .children(slice_elements)
             .children(sticky)
             .children(hud)
+            .when_some(connect_overlay, |d, el| d.child(el))
             .when_some(replay_overlay, |d, el| d.child(el))
     }
 }

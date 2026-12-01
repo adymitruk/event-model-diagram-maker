@@ -274,3 +274,49 @@ fn layout_router_and_500_slice_performance_budget() {
         scrub_ns_per_op,
     );
 }
+
+#[test]
+fn cross_slice_join_ports_and_live_replay_fallback() {
+    let evs = vec![
+        BoardEvent::UserAdded {
+            name: "User (Role)".to_string(),
+            lane: None,
+        },
+        BoardEvent::ServiceAdded {
+            name: "Service 1".to_string(),
+            lane: None,
+        },
+        BoardEvent::WorkflowAdded {
+            goal: "Set Up Conference".to_string(),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".to_string()),
+            at: Some(1),
+            auto_placeholder: Some(true),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("rmo".to_string()),
+            at: Some(2),
+            auto_placeholder: Some(true),
+        },
+        BoardEvent::JoinAdded {
+            from_id: "evt-event".to_string(),
+            to_id: "rmo-read-model".to_string(),
+        },
+    ];
+    let st = BoardState::project_events(&evs);
+    let rmo_idx = *st.card_by_id.get("rmo-read-model").expect("rmo exists");
+    let replay = RmoReplayIndex::build(&st);
+    let fam = replay.get(rmo_idx).expect("synthesized replay family for linked RMO");
+    assert_eq!(fam.steps.len(), 2);
+    assert!(fam.steps[0].is_blank);
+    assert!(!fam.steps[1].is_blank);
+
+    let layout = BoardLayout::compute(&st, &replay, &LayoutConfig::default());
+    assert_eq!(layout.lower_band.outbound_ports.len(), 1);
+    assert_eq!(layout.lower_band.outbound_ports[0].si, 0);
+    assert_eq!(layout.lower_band.inbound_ports.len(), 1);
+    assert_eq!(layout.lower_band.inbound_ports[0].si, 1);
+}

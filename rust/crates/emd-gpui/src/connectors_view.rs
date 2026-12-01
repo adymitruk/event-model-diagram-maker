@@ -2,9 +2,18 @@ use crate::theme::{connector_hot, connector_ink};
 use emd_core::BitSet;
 use emd_layout::{ConnectorBand, ConnectorPrimitive, ElbowKind};
 use gpui_kit::{
-    App, AnyElement, Bounds, IntoElement, PathBuilder, Pixels, Point, Styled, Window, canvas, fill,
-    px, size,
+    App, AnyElement, Bounds, IntoElement, ParentElement, PathBuilder, Pixels, Point, Styled,
+    Window, canvas, fill, px, size,
 };
+
+#[derive(Clone)]
+pub struct PortShaft {
+    pub rel_x: Option<f32>,
+    pub arrow_up: bool,
+    pub arrow_down: bool,
+    pub alpha: f32,
+    pub hot: bool,
+}
 
 #[derive(Clone)]
 pub struct HighlightFilter {
@@ -201,6 +210,81 @@ pub fn paint_band_canvas(
     .into_any_element()
 }
 
+fn paint_port_shafts_canvas(shafts: Vec<PortShaft>) -> gpui_kit::Canvas<()> {
+    canvas(
+        move |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let y0 = f32::from(bounds.origin.y);
+            let h = f32::from(bounds.size.height);
+            let y1 = y0 + h;
+            let origin_x = f32::from(bounds.origin.x);
+            let half_w = f32::from(bounds.size.width) * 0.5;
+
+            for sh in &shafts {
+                let col = if sh.hot {
+                    connector_hot()
+                } else {
+                    connector_ink(sh.alpha)
+                };
+                let cx = origin_x + sh.rel_x.unwrap_or(half_w);
+                let stroke_w = if sh.hot { 2.2 } else { 1.6 };
+
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: Point::new(px(cx - stroke_w * 0.5), px(y0)),
+                        size: size(px(stroke_w), px(h.max(1.0))),
+                    },
+                    col,
+                ));
+
+                if sh.arrow_up {
+                    let mut pb = PathBuilder::fill();
+                    pb.add_polygon(
+                        &[
+                            Point::new(px(cx), px(y0 + 1.0)),
+                            Point::new(px(cx - 4.5), px(y0 + 8.0)),
+                            Point::new(px(cx + 4.5), px(y0 + 8.0)),
+                        ],
+                        true,
+                    );
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, col);
+                    }
+                }
+                if sh.arrow_down {
+                    let mut pb = PathBuilder::fill();
+                    pb.add_polygon(
+                        &[
+                            Point::new(px(cx), px(y1 - 1.0)),
+                            Point::new(px(cx - 4.5), px(y1 - 8.0)),
+                            Point::new(px(cx + 4.5), px(y1 - 8.0)),
+                        ],
+                        true,
+                    );
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, col);
+                    }
+                }
+            }
+        },
+    )
+}
+
+pub fn paint_ports_gap_fixed(height: f32, shafts: Vec<PortShaft>) -> AnyElement {
+    paint_port_shafts_canvas(shafts)
+        .w_full()
+        .h(px(height.max(8.0)))
+        .into_any_element()
+}
+
+pub fn paint_ports_gap_flex(min_h: f32, shafts: Vec<PortShaft>) -> AnyElement {
+    paint_port_shafts_canvas(shafts)
+        .w_full()
+        .flex_1()
+        .min_h(px(min_h.max(8.0)))
+        .into_any_element()
+}
+
 /// Paints a vertical corridor segment inside a UBA, MBA, or LBA cell gap.
 pub fn paint_vertical_gap(
     height: f32,
@@ -209,54 +293,48 @@ pub fn paint_vertical_gap(
     alpha: f32,
     hot: bool,
 ) -> AnyElement {
-    canvas(
-        move |_bounds, _window, _cx| (),
-        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
-            let col = if hot { connector_hot() } else { connector_ink(alpha) };
-            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-            let y0 = f32::from(bounds.origin.y);
-            let y1 = y0 + f32::from(bounds.size.height);
-            let stroke_w = if hot { 2.2 } else { 1.6 };
-
-            window.paint_quad(fill(
-                Bounds {
-                    origin: Point::new(px(cx - stroke_w * 0.5), px(y0)),
-                    size: size(px(stroke_w), px((y1 - y0).max(1.0))),
-                },
-                col,
-            ));
-
-            if arrow_up {
-                let mut pb = PathBuilder::fill();
-                pb.add_polygon(
-                    &[
-                        Point::new(px(cx), px(y0 + 1.0)),
-                        Point::new(px(cx - 4.5), px(y0 + 8.0)),
-                        Point::new(px(cx + 4.5), px(y0 + 8.0)),
-                    ],
-                    true,
-                );
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, col);
-                }
-            }
-            if arrow_down {
-                let mut pb = PathBuilder::fill();
-                pb.add_polygon(
-                    &[
-                        Point::new(px(cx), px(y1 - 1.0)),
-                        Point::new(px(cx - 4.5), px(y1 - 8.0)),
-                        Point::new(px(cx + 4.5), px(y1 - 8.0)),
-                    ],
-                    true,
-                );
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, col);
-                }
-            }
-        },
+    paint_ports_gap_fixed(
+        height,
+        vec![PortShaft {
+            rel_x: None,
+            arrow_up,
+            arrow_down,
+            alpha,
+            hot,
+        }],
     )
-    .w_full()
-    .h(px(height.max(8.0)))
-    .into_any_element()
+}
+
+/// Paints a pixel-exact vertical riser span inside the LBA grid for cross-join outbound ports.
+pub fn paint_vertical_riser(x: f32, y0: f32, y1: f32, alpha: f32, hot: bool) -> AnyElement {
+    let h = (y1 - y0).max(1.0);
+    let col = if hot {
+        connector_hot()
+    } else {
+        connector_ink(alpha)
+    };
+    let stroke_w = if hot { 2.2 } else { 1.6 };
+    gpui_kit::div()
+        .absolute()
+        .left(px(x - 3.0))
+        .top(px(y0))
+        .w(px(6.0))
+        .h(px(h))
+        .child(
+            canvas(
+                move |_bounds, _window, _cx| (),
+                move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+                    let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: Point::new(px(cx - stroke_w * 0.5), bounds.origin.y),
+                            size: size(px(stroke_w), bounds.size.height),
+                        },
+                        col,
+                    ));
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
 }

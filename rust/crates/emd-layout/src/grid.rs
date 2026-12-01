@@ -424,7 +424,12 @@ impl BoardLayout {
             };
             let from_c = &state.cards[from_idx];
             let to_c = &state.cards[to_idx];
-            if from_c.slc == 0 || to_c.slc == 0 || from_c.slc > slices || to_c.slc > slices {
+            if from_c.slc == 0
+                || to_c.slc == 0
+                || from_c.slc > slices
+                || to_c.slc > slices
+                || from_c.slc >= to_c.slc
+            {
                 continue;
             }
             let rj = RoutedJoin {
@@ -437,7 +442,7 @@ impl BoardLayout {
                 to_card_idx: Some(to_idx),
                 band: 0,
             };
-            if from_c.kind == "rmo" && to_c.kind == "scr" && to_c.slc > from_c.slc {
+            if from_c.kind == "rmo" && (to_c.kind == "scr" || to_c.kind == "pro") {
                 cross_upper.push(rj);
             } else {
                 cross_lower.push(rj);

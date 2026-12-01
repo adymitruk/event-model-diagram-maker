@@ -1,4 +1,4 @@
-use crate::events::GwtCard;
+use crate::events::{GwtCard, Prop};
 use crate::state::{BitSet, BoardState, Card};
 use std::collections::{HashMap, HashSet};
 
@@ -242,6 +242,118 @@ impl RmoReplayIndex {
                     },
                 );
             }
+        }
+
+        // Synthesize live fallback replay for any MBA RMO without explicit emd_gwt_id
+        for (rmo_idx, card) in state.cards.iter().enumerate() {
+            if card.band != "mba" || card.kind != "rmo" || by_rmo_card_idx.contains_key(&rmo_idx) {
+                continue;
+            }
+            let mut feeders: Vec<(usize, usize)> = state
+                .joins
+                .iter()
+                .enumerate()
+                .filter_map(|(j_idx, j)| {
+                    if j.to_id != card.id {
+                        return None;
+                    }
+                    let &from_idx = state.card_by_id.get(&j.from_id)?;
+                    if state.cards[from_idx].kind == "evt" {
+                        Some((j_idx, from_idx))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if feeders.is_empty() {
+                continue;
+            }
+            feeders.sort_by_key(|&(_, from_idx)| (state.cards[from_idx].slc, from_idx));
+
+            let blank_snap = GwtCard {
+                kind: "rmo".to_string(),
+                title: card.title.clone(),
+                props: card
+                    .props
+                    .iter()
+                    .map(|p| Prop {
+                        name: p.name.clone(),
+                        value: String::new(),
+                    })
+                    .collect(),
+                collections: Vec::new(),
+            };
+
+            let mut steps = Vec::with_capacity(feeders.len() + 1);
+            let mut cum_cards = BitSet::with_capacity(card_cap);
+            let mut cum_joins = BitSet::with_capacity(join_cap);
+            cum_cards.set(rmo_idx);
+
+            steps.push(ReplayStep {
+                is_blank: true,
+                evt_card: None,
+                rmo_snapshot: blank_snap.clone(),
+                board_evt_idx: None,
+                progress: false,
+                active_cards: cum_cards.clone(),
+                active_joins: cum_joins.clone(),
+            });
+
+            let mut merged_props = blank_snap.props.clone();
+            for (j_idx, from_idx) in feeders {
+                let evt = &state.cards[from_idx];
+                cum_cards.set(from_idx);
+                cum_joins.set(j_idx);
+
+                for ep in &evt.props {
+                    if let Some(existing) = merged_props.iter_mut().find(|p| p.name == ep.name) {
+                        existing.value = ep.value.clone();
+                    } else {
+                        merged_props.push(ep.clone());
+                    }
+                }
+
+                let evt_gwt = GwtCard {
+                    kind: "evt".to_string(),
+                    title: evt.title.clone(),
+                    props: evt.props.clone(),
+                    collections: evt.collections.clone(),
+                };
+                let snap = GwtCard {
+                    kind: "rmo".to_string(),
+                    title: card.title.clone(),
+                    props: merged_props.clone(),
+                    collections: card.collections.clone(),
+                };
+
+                steps.push(ReplayStep {
+                    is_blank: false,
+                    evt_card: Some(evt_gwt),
+                    rmo_snapshot: snap,
+                    board_evt_idx: Some(from_idx),
+                    progress: true,
+                    active_cards: cum_cards.clone(),
+                    active_joins: cum_joins.clone(),
+                });
+            }
+
+            let open_index = steps.len().saturating_sub(1);
+            let end_snapshot = steps
+                .last()
+                .map(|s| s.rmo_snapshot.clone())
+                .unwrap_or(blank_snap);
+
+            by_rmo_card_idx.insert(
+                rmo_idx,
+                RmoFamilyReplay {
+                    rmo_card_idx: rmo_idx,
+                    title: card.title.clone(),
+                    open_index,
+                    family_card_idxs: vec![rmo_idx],
+                    steps,
+                    end_snapshot,
+                },
+            );
         }
 
         Self { by_rmo_card_idx }
