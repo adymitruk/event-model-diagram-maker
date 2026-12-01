@@ -849,15 +849,76 @@ impl EmdBoardView {
             let mut active_cards = BitSet::with_capacity(self.state.cards.len());
             let mut active_joins = BitSet::with_capacity(self.state.joins.len());
             active_cards.set(target_idx);
-            for (j_idx, j) in self.state.joins.iter().enumerate() {
-                if j.from_id == target.id || j.to_id == target.id {
-                    active_joins.set(j_idx);
-                    if let Some(&fi) = self.state.card_by_id.get(&j.from_id) {
-                        active_cards.set(fi);
+            let link_direct = |id: &str, active_cards: &mut BitSet, active_joins: &mut BitSet| {
+                for (j_idx, j) in self.state.joins.iter().enumerate() {
+                    if j.from_id == id || j.to_id == id {
+                        active_joins.set(j_idx);
+                        if let Some(&fi) = self.state.card_by_id.get(&j.from_id) {
+                            active_cards.set(fi);
+                        }
+                        if let Some(&ti) = self.state.card_by_id.get(&j.to_id) {
+                            active_cards.set(ti);
+                        }
                     }
-                    if let Some(&ti) = self.state.card_by_id.get(&j.to_id) {
-                        active_cards.set(ti);
+                }
+            };
+            link_direct(&target.id, &mut active_cards, &mut active_joins);
+
+            // Match web `relatedJoinsFor`: include same-slice local vertical partners.
+            let slc = target.slc;
+            if slc > 0 {
+                match target.kind.as_str() {
+                    "com" => {
+                        for (ci, c) in self.state.cards.iter().enumerate() {
+                            if c.slc == slc && matches!(c.kind.as_str(), "scr" | "pro" | "evt" | "err") {
+                                active_cards.set(ci);
+                            }
+                        }
                     }
+                    "scr" | "pro" => {
+                        let mba = self
+                            .state
+                            .cards
+                            .iter()
+                            .enumerate()
+                            .find(|(_, c)| c.slc == slc && c.band == "mba" && (c.kind == "com" || c.kind == "rmo"));
+                        if let Some((mba_idx, mba_card)) = mba {
+                            active_cards.set(mba_idx);
+                            if mba_card.kind == "com" {
+                                for (ci, c) in self.state.cards.iter().enumerate() {
+                                    if c.slc == slc && matches!(c.kind.as_str(), "evt" | "err") {
+                                        active_cards.set(ci);
+                                    }
+                                }
+                            } else if mba_card.kind == "rmo" {
+                                link_direct(&mba_card.id, &mut active_cards, &mut active_joins);
+                            }
+                        }
+                    }
+                    "evt" | "err" => {
+                        if let Some((com_idx, _)) = self
+                            .state
+                            .cards
+                            .iter()
+                            .enumerate()
+                            .find(|(_, c)| c.slc == slc && c.band == "mba" && c.kind == "com")
+                        {
+                            active_cards.set(com_idx);
+                            for (ci, c) in self.state.cards.iter().enumerate() {
+                                if c.slc == slc && matches!(c.kind.as_str(), "scr" | "pro") {
+                                    active_cards.set(ci);
+                                }
+                            }
+                        }
+                    }
+                    "rmo" => {
+                        for (ci, c) in self.state.cards.iter().enumerate() {
+                            if c.slc == slc && matches!(c.kind.as_str(), "scr" | "pro") {
+                                active_cards.set(ci);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
             return HighlightFilter {
@@ -1316,7 +1377,7 @@ impl EmdBoardView {
             if !filter.active {
                 (1.0, false)
             } else if join_idx.is_some_and(|ji| filter.active_joins.contains(ji)) {
-                (1.0, true)
+                (1.0, false)
             } else {
                 (self.focus_fade, false)
             }
@@ -1409,7 +1470,11 @@ impl EmdBoardView {
                         cell = cell.child(self.render_card(c_idx, filter, cx));
                     }
                     let mut bottom_shafts = Vec::new();
-                    if gap_mode != UbaGapMode::None {
+                    let has_center_inbound = u_inbound.iter().any(|p| {
+                        p.card_idx.is_some_and(|ci| cards_here.contains(&ci))
+                            && (p.x - col_x_start - w * 0.5).abs() < 1.5
+                    });
+                    if gap_mode != UbaGapMode::None && !has_center_inbound {
                         bottom_shafts.push(PortShaft {
                             rel_x: None,
                             arrow_up: gap_mode == UbaGapMode::ArrowUpShaft,

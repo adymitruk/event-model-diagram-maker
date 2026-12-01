@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BandKind {
@@ -68,6 +68,7 @@ pub enum ConnectorPrimitive {
         size: f32,
         h_join_idxs: Vec<usize>,
         v_join_idxs: Vec<usize>,
+        v_local_cards: Vec<usize>,
     },
     ArrowHead {
         up: bool,
@@ -262,6 +263,7 @@ pub fn route_band(
         let x_left = col_x[si];
         let x_right = col_x[si + 1];
         let cx = (x_left + x_right) * 0.5;
+        let cx_tile = cx - tile * 0.5;
         let has_vert = local_by_si.contains_key(&si);
         let vert_cards: Vec<usize> = local_by_si
             .get(&si)
@@ -275,45 +277,121 @@ pub fn route_band(
         let in_count = in_to[si].len();
         let out_count = out_from[si].len();
 
-        let mut in_xs = Vec::with_capacity(in_count);
-        for ii in 0..in_count {
-            let offset = (in_count as f32 - 1.0 - ii as f32) * tile + if has_vert { tile } else { 0.0 };
-            in_xs.push(cx - offset - tile * 0.5);
+        // Exact web tile placement (diagram/connectors.js lines 3042-3048):
+        // Outbound slots sit right of local vertical (`outBase = hasVert ? 1 : 0`);
+        // Inbound slots center around `cx_tile`.
+        let out_base = if has_vert { 1.0 } else { 0.0 };
+        let out_xs: Vec<f32> = (0..out_count)
+            .map(|oi| cx_tile + tile * (oi as f32 + out_base))
+            .collect();
+        let in_start = if in_count > 0 {
+            cx_tile - ((in_count as f32 - 1.0) * tile) * 0.5
+        } else {
+            cx_tile
+        };
+        let in_xs: Vec<f32> = (0..in_count)
+            .map(|ii| in_start + tile * ii as f32)
+            .collect();
+
+        // Collect pass-through bands for this slice first (from_si < si < to_si) so
+        // `hop_ys_at` can match exact horizontal runs.
+        let mut through_by_band: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for j in &placed_joins {
+            if through_slice(j.from_si, j.to_si, si)
+                && let Some(ji) = j.join_idx
+            {
+                through_by_band.entry(j.band).or_default().push(ji);
+            }
         }
 
-        let mut out_xs = Vec::with_capacity(out_count);
-        for oi in 0..out_count {
-            let offset = (oi as f32 + 1.0) * tile + if has_vert { tile } else { 0.0 };
-            out_xs.push(cx + offset - tile * 0.5);
-        }
+        // Exact web `obstaclesOnBand(b, { skipOutOi, skipInIi })` (diagram/connectors.js lines 3058-3070)
+        let obstacles_on_band =
+            |b: usize, skip_out_oi: Option<usize>, skip_in_ii: Option<usize>| -> Vec<VerticalObstacle> {
+                let mut obs = Vec::new();
+                if has_vert {
+                    obs.push(VerticalObstacle {
+                        tile_x: cx_tile,
+                        v_join_idxs: Vec::new(),
+                        v_local_cards: vert_cards.clone(),
+                    });
+                }
+                for (oi, &j_idx) in out_from[si].iter().enumerate() {
+                    if Some(oi) == skip_out_oi {
+                        continue;
+                    }
+                    let pj = &placed_joins[j_idx];
+                    if pj.band < b {
+                        obs.push(VerticalObstacle {
+                            tile_x: out_xs[oi],
+                            v_join_idxs: pj.join_idx.into_iter().collect(),
+                            v_local_cards: Vec::new(),
+                        });
+                    }
+                }
+                for (ii, &j_idx) in in_to[si].iter().enumerate() {
+                    if Some(ii) == skip_in_ii {
+                        continue;
+                    }
+                    let pj = &placed_joins[j_idx];
+                    if pj.band > b {
+                        obs.push(VerticalObstacle {
+                            tile_x: in_xs[ii],
+                            v_join_idxs: pj.join_idx.into_iter().collect(),
+                            v_local_cards: Vec::new(),
+                        });
+                    }
+                }
+                obs
+            };
 
-        // Collect all vertical shafts in this slice with their X coordinates & upper Y extent.
-        let mut vert_x_list: Vec<(f32, f32, Vec<usize>)> = Vec::new();
+        // Exact web `hopYsAt(x)` (diagram/connectors.js lines 3072-3088)
+        let hop_ys_at = |tile_x: f32| -> Vec<f32> {
+            let mut ys = Vec::new();
+            for b in 0..n_bands {
+                let obs = obstacles_on_band(b, None, None);
+                if !obs.iter().any(|o| (o.tile_x - tile_x).abs() < 0.5) {
+                    continue;
+                }
+                let mut covers = through_by_band.contains_key(&b);
+                for (oi, &j_idx) in out_from[si].iter().enumerate() {
+                    if placed_joins[j_idx].band == b
+                        && out_xs[oi] + tile <= tile_x + 0.5
+                        && tile_x < x_right - 0.5
+                    {
+                        covers = true;
+                        break;
+                    }
+                }
+                if !covers {
+                    for (ii, &j_idx) in in_to[si].iter().enumerate() {
+                        if placed_joins[j_idx].band == b
+                            && tile_x + tile > x_left + 0.5
+                            && tile_x < in_xs[ii] - 0.5
+                        {
+                            covers = true;
+                            break;
+                        }
+                    }
+                }
+                if covers {
+                    ys.push(y_top + (b as f32 + 1.0) * tile);
+                }
+            }
+            ys
+        };
+
+        // Local vertical straight through the middle band (hopped so stroke never doubles over hops).
         if has_vert {
-            vert_x_list.push((cx, y_top, Vec::new()));
-        }
-        for (oi, &j_idx) in out_from[si].iter().enumerate() {
-            let b = placed_joins[j_idx].band;
-            let by = y_top + (b as f32 + 1.0) * tile;
-            let jid = placed_joins[j_idx].join_idx.into_iter().collect();
-            vert_x_list.push((out_xs[oi] + tile * 0.5, by, jid));
-        }
-        for (ii, &j_idx) in in_to[si].iter().enumerate() {
-            let b = placed_joins[j_idx].band;
-            let by = y_top + (b as f32 + 1.0) * tile;
-            let jid = placed_joins[j_idx].join_idx.into_iter().collect();
-            vert_x_list.push((in_xs[ii] + tile * 0.5, by, jid));
-        }
-
-        // Local vertical straight through the middle band.
-        if has_vert {
-            primitives.push(ConnectorPrimitive::VShaft {
-                x: cx,
-                y0: y_top,
-                y1: y_top + band_height,
-                join_idxs: Vec::new(),
-                local_cards: vert_cards.clone(),
-            });
+            emit_hopped_vshaft(
+                &mut primitives,
+                cx,
+                y_top,
+                y_top + band_height,
+                &hop_ys_at(cx_tile),
+                tile,
+                Vec::new(),
+                vert_cards.clone(),
+            );
         }
 
         // Outbound verticals + bottom-right elbow + right HRun to slice right edge.
@@ -330,13 +408,16 @@ pub fn route_band(
                 card_idx: j.from_card_idx,
                 join_idx: j.join_idx,
             });
-            primitives.push(ConnectorPrimitive::VShaft {
-                x: ox_mid,
-                y0: by + tile,
-                y1: y_top + band_height,
-                join_idxs: jids.clone(),
-                local_cards: Vec::new(),
-            });
+            emit_hopped_vshaft(
+                &mut primitives,
+                ox_mid,
+                by + tile,
+                y_top + band_height,
+                &hop_ys_at(ox_left),
+                tile,
+                jids.clone(),
+                Vec::new(),
+            );
             primitives.push(ConnectorPrimitive::Elbow {
                 kind: ElbowKind::BottomRight,
                 x: ox_left,
@@ -344,6 +425,7 @@ pub fn route_band(
                 size: tile,
                 join_idxs: jids.clone(),
             });
+            let obs = obstacles_on_band(j.band, Some(oi), None);
             emit_hopped_hrun(
                 &mut primitives,
                 by + tile * 0.5,
@@ -351,29 +433,22 @@ pub fn route_band(
                 x_right,
                 tile,
                 &jids,
-                &vert_x_list,
+                &obs,
             );
         }
 
         // Pass-through horizontal bands crossing this slice (from_si < si < to_si).
-        let mut through_by_band: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for j in &placed_joins {
-            if through_slice(j.from_si, j.to_si, si)
-                && let Some(ji) = j.join_idx
-            {
-                through_by_band.entry(j.band).or_default().push(ji);
-            }
-        }
-        for (b, jids) in through_by_band {
+        for (&b, jids) in &through_by_band {
             let by = y_top + (b as f32 + 1.0) * tile;
+            let obs = obstacles_on_band(b, None, None);
             emit_hopped_hrun(
                 &mut primitives,
                 by + tile * 0.5,
                 x_left,
                 x_right,
                 tile,
-                &jids,
-                &vert_x_list,
+                jids,
+                &obs,
             );
         }
 
@@ -391,6 +466,7 @@ pub fn route_band(
                 card_idx: j.to_card_idx,
                 join_idx: j.join_idx,
             });
+            let obs = obstacles_on_band(j.band, None, Some(ii));
             emit_hopped_hrun(
                 &mut primitives,
                 by + tile * 0.5,
@@ -398,7 +474,7 @@ pub fn route_band(
                 ax_left,
                 tile,
                 &jids,
-                &vert_x_list,
+                &obs,
             );
             primitives.push(ConnectorPrimitive::Elbow {
                 kind: ElbowKind::TopLeft,
@@ -407,13 +483,16 @@ pub fn route_band(
                 size: tile,
                 join_idxs: jids.clone(),
             });
-            primitives.push(ConnectorPrimitive::VShaft {
-                x: ax_mid,
-                y0: y_top,
-                y1: by,
-                join_idxs: jids,
-                local_cards: Vec::new(),
-            });
+            emit_hopped_vshaft(
+                &mut primitives,
+                ax_mid,
+                y_top,
+                by,
+                &hop_ys_at(ax_left),
+                tile,
+                jids,
+                Vec::new(),
+            );
         }
     }
 
@@ -430,6 +509,61 @@ pub fn route_band(
     }
 }
 
+struct VerticalObstacle {
+    tile_x: f32,
+    v_join_idxs: Vec<usize>,
+    v_local_cards: Vec<usize>,
+}
+
+fn emit_hopped_vshaft(
+    primitives: &mut Vec<ConnectorPrimitive>,
+    x_mid: f32,
+    y0: f32,
+    y1: f32,
+    hop_ys: &[f32],
+    tile: f32,
+    join_idxs: Vec<usize>,
+    local_cards: Vec<usize>,
+) {
+    if y1 <= y0 + 0.5 {
+        return;
+    }
+    let mut ys: Vec<f32> = hop_ys
+        .iter()
+        .copied()
+        .filter(|&hy| hy + tile > y0 + 0.5 && hy < y1 - 0.5)
+        .collect();
+    ys.sort_by(|a, b| a.total_cmp(b));
+    let mut cur = y0;
+    let mut prev_hy: Option<f32> = None;
+    for hy in ys {
+        if prev_hy.is_some_and(|p| (p - hy).abs() < 0.5) {
+            continue;
+        }
+        prev_hy = Some(hy);
+        let seg_end = hy.min(y1);
+        if seg_end > cur + 0.5 {
+            primitives.push(ConnectorPrimitive::VShaft {
+                x: x_mid,
+                y0: cur,
+                y1: seg_end,
+                join_idxs: join_idxs.clone(),
+                local_cards: local_cards.clone(),
+            });
+        }
+        cur = cur.max(hy + tile);
+    }
+    if y1 > cur + 0.5 {
+        primitives.push(ConnectorPrimitive::VShaft {
+            x: x_mid,
+            y0: cur,
+            y1,
+            join_idxs,
+            local_cards,
+        });
+    }
+}
+
 fn emit_hopped_hrun(
     primitives: &mut Vec<ConnectorPrimitive>,
     y_mid: f32,
@@ -437,28 +571,46 @@ fn emit_hopped_hrun(
     x1: f32,
     tile: f32,
     h_join_idxs: &[usize],
-    verts: &[(f32, f32, Vec<usize>)],
+    obstacles: &[VerticalObstacle],
 ) {
     if x1 <= x0 + 0.5 {
         return;
     }
     let y_band_top = y_mid - tile * 0.5;
-    let mut cuts: Vec<(f32, &Vec<usize>)> = verts
+    let mut cuts: Vec<&VerticalObstacle> = obstacles
         .iter()
-        .filter(|(vx, vy_top, _)| *vx > x0 + tile * 0.45 && *vx < x1 - tile * 0.45 && y_band_top >= *vy_top - 0.5)
-        .map(|(vx, _, vj)| (*vx, vj))
+        .filter(|obs| obs.tile_x + tile > x0 + 0.5 && obs.tile_x < x1 - 0.5)
         .collect();
-    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cuts.sort_by(|a, b| a.tile_x.total_cmp(&b.tile_x));
 
-    let mut cur = x0;
-    let half = tile * 0.5;
-    let mut seen_x: HashSet<i32> = HashSet::new();
-    for (vx, vj) in cuts {
-        let key = vx.round() as i32;
-        if !seen_x.insert(key) {
+    // Group coincident vertical shafts at the same tile_x so one Hop carries all of their IDs
+    let mut merged: Vec<(f32, Vec<usize>, Vec<usize>)> = Vec::with_capacity(cuts.len());
+    for obs in cuts {
+        if let Some(last) = merged.last_mut()
+            && (last.0 - obs.tile_x).abs() < 0.5
+        {
+            for &jid in &obs.v_join_idxs {
+                if !last.1.contains(&jid) {
+                    last.1.push(jid);
+                }
+            }
+            for &cid in &obs.v_local_cards {
+                if !last.2.contains(&cid) {
+                    last.2.push(cid);
+                }
+            }
             continue;
         }
-        let seg_end = (vx - half).max(cur);
+        merged.push((
+            obs.tile_x,
+            obs.v_join_idxs.clone(),
+            obs.v_local_cards.clone(),
+        ));
+    }
+
+    let mut cur = x0;
+    for (tile_x, v_joins, v_locals) in merged {
+        let seg_end = tile_x.max(cur);
         if seg_end > cur + 0.5 {
             primitives.push(ConnectorPrimitive::HRun {
                 y: y_mid,
@@ -468,13 +620,14 @@ fn emit_hopped_hrun(
             });
         }
         primitives.push(ConnectorPrimitive::Hop {
-            x: vx - half,
+            x: tile_x,
             y: y_band_top,
             size: tile,
             h_join_idxs: h_join_idxs.to_vec(),
-            v_join_idxs: vj.clone(),
+            v_join_idxs: v_joins,
+            v_local_cards: v_locals,
         });
-        cur = (vx + half).min(x1);
+        cur = cur.max(tile_x + tile);
     }
 
     if x1 > cur + 0.5 {

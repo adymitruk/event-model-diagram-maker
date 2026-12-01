@@ -320,3 +320,127 @@ fn cross_slice_join_ports_and_live_replay_fallback() {
     assert_eq!(layout.lower_band.inbound_ports.len(), 1);
     assert_eq!(layout.lower_band.inbound_ports[0].si, 1);
 }
+
+#[test]
+fn router_zero_phantom_hops_and_no_vshaft_hop_overlap() {
+    use emd_layout::ConnectorPrimitive;
+
+    // 5-slice crossing topology with multi-band inbound, outbound, through, and local verticals:
+    // Slc 1 (COM -> EVT1), Slc 2 (COM -> EVT2), Slc 3 (RMO1 fed by EVT1 + EVT2),
+    // Slc 4 (COM -> EVT4), Slc 5 (RMO2 fed by EVT1 + EVT4) -> guarantees Slc 3 has both
+    // inbound Elbows above lower through-bands and local verticals.
+    let evs = vec![
+        BoardEvent::UserAdded {
+            name: "User (Role)".to_string(),
+            lane: None,
+        },
+        BoardEvent::ServiceAdded {
+            name: "Service".to_string(),
+            lane: None,
+        },
+        BoardEvent::WorkflowAdded {
+            goal: "Crossing Check".to_string(),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".to_string()),
+            at: Some(1),
+            auto_placeholder: Some(true),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".to_string()),
+            at: Some(2),
+            auto_placeholder: Some(true),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("rmo".to_string()),
+            at: Some(3),
+            auto_placeholder: Some(true),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".to_string()),
+            at: Some(4),
+            auto_placeholder: Some(true),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("rmo".to_string()),
+            at: Some(5),
+            auto_placeholder: Some(true),
+        },
+        BoardEvent::JoinAdded {
+            from_id: "evt-event".to_string(),
+            to_id: "rmo-read-model".to_string(),
+        },
+        BoardEvent::JoinAdded {
+            from_id: "evt-event-2".to_string(),
+            to_id: "rmo-read-model".to_string(),
+        },
+        BoardEvent::JoinAdded {
+            from_id: "evt-event".to_string(),
+            to_id: "rmo-read-model-2".to_string(),
+        },
+        BoardEvent::JoinAdded {
+            from_id: "evt-event-3".to_string(),
+            to_id: "rmo-read-model-2".to_string(),
+        },
+    ];
+
+    let st = BoardState::project_events(&evs);
+    let replay = RmoReplayIndex::build(&st);
+    let layout = BoardLayout::compute(&st, &replay, &LayoutConfig::default());
+    let prims = &layout.lower_band.primitives;
+
+    let mut hop_count = 0usize;
+    let mut hop_rects: Vec<(f32, f32, f32, f32)> = Vec::new();
+    for p in prims {
+        if let ConnectorPrimitive::Hop { x, y, size, .. } = p {
+            hop_count += 1;
+            hop_rects.push((*x + *size * 0.5, *y, *y + *size, *size));
+        }
+    }
+    assert!(hop_count > 0, "expected real crossings to emit at least one Hop");
+
+    // 1. No VShaft may overlap the interior [hop.y, hop.y + size] of any Hop at the same X.
+    for &(hx, hy0, hy1, _) in &hop_rects {
+        for p in prims {
+            if let ConnectorPrimitive::VShaft { x, y0, y1, .. } = p
+                && (*x - hx).abs() < 0.5
+            {
+                assert!(
+                    *y1 <= hy0 + 0.5 || *y0 >= hy1 - 0.5,
+                    "VShaft ({y0}..{y1}) overlaps Hop ({hy0}..{hy1}) at x={x}"
+                );
+            }
+        }
+    }
+
+    // 2. Every Hop must have a vertical segment directly above AND directly below it (zero phantom hops).
+    for &(hx, hy0, hy1, tile) in &hop_rects {
+        let has_above = prims.iter().any(|p| match p {
+            ConnectorPrimitive::VShaft { x, y1, .. } => (*x - hx).abs() < 0.5 && (*y1 - hy0).abs() < 0.5,
+            ConnectorPrimitive::Hop { x, y, size, .. } => {
+                ((*x + *size * 0.5) - hx).abs() < 0.5 && (*y + *size - hy0).abs() < 0.5
+            }
+            ConnectorPrimitive::Elbow { kind: emd_layout::ElbowKind::BottomRight, x, y, size, .. } => {
+                ((*x + *size * 0.5) - hx).abs() < 0.5 && (*y + tile - hy0).abs() < 0.5
+            }
+            _ => false,
+        });
+        let has_below = prims.iter().any(|p| match p {
+            ConnectorPrimitive::VShaft { x, y0, .. } => (*x - hx).abs() < 0.5 && (*y0 - hy1).abs() < 0.5,
+            ConnectorPrimitive::Hop { x, y, size, .. } => {
+                ((*x + *size * 0.5) - hx).abs() < 0.5 && (*y - hy1).abs() < 0.5
+            }
+            ConnectorPrimitive::Elbow { kind: emd_layout::ElbowKind::TopLeft, x, y, size, .. } => {
+                ((*x + *size * 0.5) - hx).abs() < 0.5 && (*y - hy1).abs() < 0.5
+            }
+            _ => false,
+        });
+        assert!(has_above, "Phantom hop at x={hx}, y={hy0}: nothing above it");
+        assert!(has_below, "Phantom hop at x={hx}, y={hy0}: nothing below it");
+    }
+}

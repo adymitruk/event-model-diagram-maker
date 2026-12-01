@@ -85,7 +85,7 @@ pub fn rmo_data_fill() -> Hsla {
 }
 
 pub fn connector_ink(alpha: f32) -> Hsla {
-    hsla(0.0, 0.0, 0.22, alpha.clamp(0.05, 1.0))
+    hsla(0.0, 0.0, 0.11, alpha.clamp(0.05, 1.0))
 }
 
 pub fn connector_hot() -> Hsla {
