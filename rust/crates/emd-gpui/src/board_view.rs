@@ -2,7 +2,9 @@ use crate::connectors_view::{
     HighlightFilter, PortShaft, paint_band_canvas, paint_ports_gap_fixed, paint_ports_gap_flex,
     paint_vertical_riser,
 };
-use crate::rmo_scrubber::{ActiveReplay, render_rmo_scrubber};
+use crate::rmo_scrubber::{
+    ActiveReplay, paint_clock_icon, render_rmo_scrubber, render_rmo_snapshot_body,
+};
 use crate::theme::{
     board_bg, border_subtle, card_colors, map_bg, map_fg, text_muted, text_primary, wfl_blue,
 };
@@ -769,8 +771,31 @@ impl EmdBoardView {
             rmo_card_idx,
             step_idx,
             scroll_y,
+            dragging: false,
+            drag_moved: false,
+            drag_last_y: 0.0,
         });
         cx.notify();
+    }
+
+    fn start_replay_drag(&mut self, mouse_y: f32, cx: &mut Context<Self>) {
+        if let Some(ar) = &mut self.active_replay {
+            ar.dragging = true;
+            ar.drag_moved = false;
+            ar.drag_last_y = mouse_y;
+            cx.notify();
+        }
+    }
+
+    fn click_replay_step(&mut self, step_idx: usize, cx: &mut Context<Self>) {
+        let moved = self
+            .active_replay
+            .as_ref()
+            .is_some_and(|ar| ar.drag_moved);
+        if moved {
+            return;
+        }
+        self.seek_replay_step(step_idx, cx);
     }
 
     fn seek_replay_step(&mut self, step_idx: usize, cx: &mut Context<Self>) {
@@ -887,7 +912,7 @@ impl EmdBoardView {
                 || ((card.kind == "scr" || card.kind == "pro")
                     && (linked_count > 0 || !self.eligible_sources_for(&card.id).is_empty())));
 
-        let opacity = if picker_target_id.is_some() || is_picker_target {
+        let opacity = if is_replaying || picker_target_id.is_some() || is_picker_target {
             1.0
         } else if filter.active && !filter.active_cards.contains(card_idx) {
             self.focus_fade
@@ -918,6 +943,9 @@ impl EmdBoardView {
             .opacity(opacity)
             .overflow_hidden()
             .on_hover(cx.listener(move |this, hovered, _window, cx| {
+                if this.active_replay.is_some() {
+                    return;
+                }
                 if *hovered {
                     this.hover_card_idx = Some(card_idx);
                 } else if this.hover_card_idx == Some(card_idx) {
@@ -930,6 +958,11 @@ impl EmdBoardView {
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.focus_handle.focus(window, cx);
+                    if this.active_replay.is_some() {
+                        this.active_replay = None;
+                        cx.notify();
+                        return;
+                    }
                     if let Some(tgt_id) = &picker_tgt_click {
                         this.toggle_join(cid_for_click.clone(), tgt_id.clone(), cx);
                         return;
@@ -1063,38 +1096,37 @@ impl EmdBoardView {
                         .child(label),
                 )
             })
-            .when(has_replay, |d| {
-                d.child(
-                    div()
-                        .id(("rmo-replay-btn", card_idx))
-                        .px(px(6.0))
-                        .py(px(1.5))
-                        .rounded(px(4.0))
-                        .bg(if is_replaying {
-                            rgb(0x0055ff)
-                        } else {
-                            rgb(0xffffff)
-                        })
-                        .border_1()
-                        .border_color(hsla(0.0, 0.0, 0.0, 0.16))
-                        .text_size(px(11.0))
-                        .font_weight(gpui_kit::FontWeight::BOLD)
-                        .text_color(if is_replaying {
-                            rgb(0xffffff)
-                        } else {
-                            text_primary().into()
-                        })
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _window, cx| {
-                                cx.stop_propagation();
-                                this.open_rmo_replay(card_idx, cx);
-                            }),
-                        )
-                        .child("⟲ Replay"),
-                )
-            })
+            .when(
+                has_replay && (is_replaying || self.hover_card_idx == Some(card_idx)),
+                |d| {
+                    let icon_sz = (15.0 * s_scale).clamp(12.0, 22.0);
+                    d.child(
+                        div()
+                            .id(("rmo-replay-btn", card_idx))
+                            .p(px(2.5))
+                            .rounded(px(4.0))
+                            .bg(if is_replaying {
+                                hsla(0.0, 0.0, 0.0, 0.10)
+                            } else {
+                                hsla(0.0, 0.0, 0.0, 0.0)
+                            })
+                            .hover(|s| s.bg(hsla(0.0, 0.0, 0.0, 0.08)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.focus_handle.focus(window, cx);
+                                    this.open_rmo_replay(card_idx, cx);
+                                }),
+                            )
+                            .child(paint_clock_icon(icon_sz, rgb(0x1a1a1a).into())),
+                    )
+                },
+            )
             .when(self.editing && card.kind != "scr", |d| {
                 let cid = card.id.clone();
                 d.child(
@@ -1144,6 +1176,21 @@ impl EmdBoardView {
                         .child(render_wireframe(wire, s_scale)),
                 );
             }
+        } else if is_replaying
+            && let Some(snap) = self
+                .active_replay
+                .as_ref()
+                .and_then(|ar| self.replay_index.get(card_idx)?.steps.get(ar.step_idx))
+                .map(|st| &st.rmo_snapshot)
+        {
+            card_div = card_div.child(
+                div()
+                    .p(px(7.0 * s_scale))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0 * s_scale))
+                    .children(render_rmo_snapshot_body(snap, s_scale)),
+            );
         } else {
             let mut body = div()
                 .p(px(7.0 * s_scale))
@@ -2697,12 +2744,12 @@ impl Render for EmdBoardView {
                 self.viewport_h,
                 self.config.scale,
                 cx,
-                |this, step_idx, _w, cx| this.seek_replay_step(step_idx, cx),
-                |this, dy, _w, cx| this.scroll_replay_tape(dy, cx),
-                |this, _w, cx| {
-                    this.active_replay = None;
-                    cx.notify();
+                |this, mouse_y, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.start_replay_drag(mouse_y, cx);
                 },
+                |this, step_idx, _w, cx| this.click_replay_step(step_idx, cx),
+                |this, dy, _w, cx| this.scroll_replay_tape(dy, cx),
             ))
         });
 
@@ -2914,11 +2961,25 @@ impl Render for EmdBoardView {
                     };
                     this.scrub_from_mouse_x(f32::from(ev.position.x), bounds, cx);
                 }
+                if let Some(ar) = &mut this.active_replay
+                    && ar.dragging
+                {
+                    let cur_y = f32::from(ev.position.y);
+                    let dy = ar.drag_last_y - cur_y;
+                    if dy.abs() > 2.0 {
+                        ar.drag_moved = true;
+                    }
+                    ar.drag_last_y = cur_y;
+                    this.scroll_replay_tape(dy, cx);
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
                     this.history_dragging = None;
+                    if let Some(ar) = &mut this.active_replay {
+                        ar.dragging = false;
+                    }
                 }),
             )
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
