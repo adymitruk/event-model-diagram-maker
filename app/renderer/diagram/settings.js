@@ -322,6 +322,28 @@
       '<li><strong>RMO replayer</strong> — hover an MBA RMO for a replay control; click opens a floating EVT tape pinned beside that card (prefer left; flip + reverse the pin when there is no room). The strip scales with <strong>Scale items</strong>. Wheel or drag free-scrolls the tape with momentum under a fixed pin (no per-EVT snap, no hover highlight on tape cards); the RMO updates when the next step reaches the pin. Click a step or Arrow Up/Down to seek. Start + subscribed feeds only; same-title EMD GWTs chain to the final footprint. Replay again, click outside, or Escape closes.</li>' +
       '<li><strong>Settings (gear)</strong> — scale (cards + RMO history strip), fade, connector tile size, hover delay (0–5s), and which hover highlights are on (connectors, values, cards, off-screen ends — all on by default). <strong>AST</strong> downloads <code>EMD.md</code> for the current board (the EMD is the AST; the board is its HTML rendering).</li>' +
       '</ul>' +
+      '<h3>MCP actions</h3>' +
+      '<p style="margin:0 0 0.35rem;font-size:0.8rem;color:#555">Living inventory of tools an EMD MCP server will expose (not shipped yet).</p>' +
+      '<ul class="emd-help-mcp">' +
+      '<li><code>export_ast</code> — return / download <code>EMD.md</code> for the current board</li>' +
+      '<li><code>set_view_prefs</code> — scale, fade, tile size, hover delay, highlight toggles</li>' +
+      '<li><code>set_hover_lock</code> — lock or clear a hovered value, card, or MAP</li>' +
+      '<li><code>focus_locked_instance</code> — step ‹ › among locked instances</li>' +
+      '<li><code>open_rmo_replayer</code> / <code>seek_rmo_replayer</code> — open or seek an MBA RMO history tape</li>' +
+      '<li><code>scroll_connector_end</code> — bring a clipped connector end into view</li>' +
+      '</ul>' +
+      '<h3>MCP reports</h3>' +
+      '<ul class="emd-help-mcp">' +
+      '<li><code>get_ast</code> — full <code>EMD.md</code> AST for the drawing</li>' +
+      '<li><code>get_board_html</code> — current <code>main.emd</code> markup</li>' +
+      '<li><code>list_workflows</code> / <code>list_slices</code> — WFL goals and slice types</li>' +
+      '<li><code>list_users</code> / <code>list_services</code> — UBA and LBA lanes</li>' +
+      '<li><code>list_cards</code> — SCR / PRO / COM / RMO / EVT / ERR by slice</li>' +
+      '<li><code>list_joins</code> — <code>data-joins</code> pairs with titles and slice indices</li>' +
+      '<li><code>get_property_flow</code> — value travel graph (same-name / MAP paths)</li>' +
+      '<li><code>get_view_prefs</code> — current Settings values</li>' +
+      '<li><code>get_hover_lock</code> — what is locked, if anything</li>' +
+      '</ul>' +
       '</div>';
 
     const settingsBtn = corner.querySelector('#emd-settings-btn');

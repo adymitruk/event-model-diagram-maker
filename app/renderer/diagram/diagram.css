@@ -384,7 +384,31 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
   font-size: 0.95rem;
   font-weight: 700;
 }
-.emd-help-pop { width: 28rem; max-width: min(28rem, 85vw); }
+.emd-help-pop {
+  width: 28rem;
+  max-width: min(28rem, 85vw);
+  max-height: min(70vh, 36rem);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.emd-help-pop h2 {
+  position: sticky;
+  top: -0.9rem;
+  z-index: 1;
+  margin: -0.15rem -0.15rem 0.7rem;
+  padding: 0.15rem 0.15rem 0.45rem;
+  background: #fff;
+}
+.emd-help-pop h3 {
+  margin: 0.95rem 0 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #444;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+.emd-help-pop h3:first-of-type { margin-top: 0.35rem; }
 .emd-help-pop ul {
   margin: 0;
   padding-left: 1.1rem;
@@ -394,6 +418,15 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
   font-size: 0.85rem;
   line-height: 1.4;
   color: #333;
+}
+.emd-help-pop .emd-help-mcp {
+  gap: 0.35rem;
+  font-size: 0.8rem;
+}
+.emd-help-pop .emd-help-mcp code {
+  font-size: 0.78em;
+  font-weight: 600;
+  color: #222;
 }
 .emd-settings-field {
   display: flex;
