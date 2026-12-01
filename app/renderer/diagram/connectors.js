@@ -142,7 +142,9 @@
       const si = sliceOf(mba);
       const idx = sliceIndex[si];
       if (idx == null) return;
-      const scr = emd.querySelector(`.cell.uba[data-slc="${si}"] .scr`);
+      const scr = emd.querySelector(
+        `.cell.uba[data-slc="${si}"] .scr, .cell.uba[data-slc="${si}"] .pro, .cell.uba[data-slc="${si}"] .gear-dock.split`
+      );
       if (!scr) return;
       const mbaTopGap = mba.querySelector(':scope > .gap .arr.v');
       const ubaShaft = emd.querySelector(

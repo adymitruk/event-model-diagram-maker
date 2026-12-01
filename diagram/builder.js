@@ -648,12 +648,61 @@
     }
 
     const cards = Object.values(state.cardsById);
+    const incomingRmoToScr = new Set();
+    const incomingErrToScr = new Set();
+    state.joins.forEach((pair) => {
+      const idx = String(pair).indexOf(":");
+      if (idx <= 0) return;
+      const fromId = pair.slice(0, idx).trim();
+      const toId = pair.slice(idx + 1).trim();
+      const src = state.cardsById[fromId];
+      if (!src || !toId) return;
+      if (src.kind === "rmo") incomingRmoToScr.add(toId);
+      else if (src.kind === "err") incomingErrToScr.add(toId);
+    });
+
+    const GAP_SHAFT = '<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>';
+    const GAP_UP = '<div class="gap"><div class="arr v"><div class="tile arrow-up"></div><div class="shaft"></div></div></div>';
+    const GAP_DOWN = '<div class="gap"><div class="arr v"><div class="shaft"></div><div class="tile arrow-down"></div></div></div>';
+
     const sliceKind = {};
+    const topActiveUbaIdx = {};
+    const bottomActiveLbaIdx = {};
+
+    function ubaGapModeForCell(s, cellCards) {
+      if (sliceKind[s] === "com") return "shaft";
+      if (sliceKind[s] === "rmo") return "up";
+      if (cellCards.some((c) => incomingRmoToScr.has(c.id))) return "up";
+      if (cellCards.some((c) => incomingErrToScr.has(c.id))) return "shaft";
+      return "none";
+    }
+
     for (let s = 1; s <= slices; s += 1) {
       const mbaCards = cards.filter((c) => c.slc === s && c.band === "mba");
       if (mbaCards.some((c) => c.kind === "com")) sliceKind[s] = "com";
       else if (mbaCards.some((c) => c.kind === "rmo")) sliceKind[s] = "rmo";
       else sliceKind[s] = state.sliceTypes[s] || "nav";
+
+      let topUba = -1;
+      for (let uIdx = 0; uIdx < state.usrs.length; uIdx += 1) {
+        const usr = state.usrs[uIdx];
+        const cellCards = cards.filter((c) => c.slc === s && c.band === "uba" && c.lane === usr.lane);
+        if (cellCards.length && ubaGapModeForCell(s, cellCards) !== "none") {
+          topUba = uIdx;
+          break;
+        }
+      }
+      topActiveUbaIdx[s] = topUba;
+
+      let bottomLba = -1;
+      for (let svcIdx = state.svcs.length - 1; svcIdx >= 0; svcIdx -= 1) {
+        const svc = state.svcs[svcIdx];
+        if (cards.some((c) => c.slc === s && c.band === "lba" && c.lane === svc.lane)) {
+          bottomLba = svcIdx;
+          break;
+        }
+      }
+      bottomActiveLbaIdx[s] = bottomLba;
     }
 
     const chunks = [];
@@ -702,22 +751,18 @@
     }
 
     // UBA rows
-    state.usrs.forEach((usr) => {
+    state.usrs.forEach((usr, uIdx) => {
       chunks.push('<div class="cell lane open">' + escHtml(usr.name) + "</div>");
       for (let s = 1; s <= slices; s += 1) {
         const cellCards = cards.filter((c) => c.slc === s && c.band === "uba" && c.lane === usr.lane);
         if (!cellCards.length) {
-          chunks.push('<div class="cell uba" data-slc="' + s + '" data-lane="' + escHtml(usr.lane) + '"></div>');
+          const passThrough = topActiveUbaIdx[s] >= 0 && uIdx > topActiveUbaIdx[s] ? GAP_SHAFT : "";
+          chunks.push('<div class="cell uba" data-slc="' + s + '" data-lane="' + escHtml(usr.lane) + '">' + passThrough + "</div>");
           continue;
         }
         const inner = cellCards.map(renderCardArticle).join("");
-        const mbaExists = cards.some((c) => c.slc === s && c.band === "mba");
-        const gap =
-          sliceKind[s] === "com" && mbaExists
-            ? '<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>'
-            : sliceKind[s] === "rmo" && mbaExists
-              ? '<div class="gap"><div class="arr v"><div class="tile arrow-up"></div><div class="shaft"></div></div></div>'
-              : "";
+        const mode = ubaGapModeForCell(s, cellCards);
+        const gap = mode === "up" ? GAP_UP : mode === "shaft" ? GAP_SHAFT : "";
         chunks.push('<div class="cell uba" data-slc="' + s + '" data-lane="' + escHtml(usr.lane) + '">' + inner + gap + "</div>");
       }
     });
@@ -737,26 +782,29 @@
         chunks.push('<div class="cell mba" data-slc="' + s + '"></div>');
         continue;
       }
+      const mapsHtml = slcMaps
+        .map((m) => '<p class="map">' + escHtml(m.text.replace(/^MAP\s+/i, "")) + "</p>")
+        .join("");
       const inner = cellCards
-        .map((c) => {
+        .map((c, idx) => {
+          const cardMapHtml = idx === cellCards.length - 1 ? mapsHtml : "";
           if (c.kind === "com") {
             return (
-              '<div class="gap"><div class="arr v"><div class="shaft"></div><div class="tile arrow-down"></div></div></div>' +
+              GAP_DOWN +
               renderCardArticle(c) +
-              '<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>'
+              cardMapHtml +
+              GAP_SHAFT
             );
           }
           return (
-            '<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>' +
+            GAP_SHAFT +
             renderCardArticle(c) +
+            cardMapHtml +
             '<div class="gap"></div>'
           );
         })
         .join("");
-      const mapsHtml = slcMaps
-        .map((m) => '<p class="map">' + escHtml(m.text.replace(/^MAP\s+/i, "")) + "</p>")
-        .join("");
-      chunks.push('<div class="cell mba" data-slc="' + s + '">' + inner + mapsHtml + "</div>");
+      chunks.push('<div class="cell mba" data-slc="' + s + '">' + inner + "</div>");
     }
 
     // Lower connector band
@@ -766,9 +814,9 @@
     }
 
     // LBA rows
-    state.svcs.forEach((svc, idx) => {
-      const isHead = idx === 0;
-      const isFoot = idx === state.svcs.length - 1;
+    state.svcs.forEach((svc, svcIdx) => {
+      const isHead = svcIdx === 0;
+      const isFoot = svcIdx === state.svcs.length - 1;
       if (isHead) {
         chunks.push(
           '<div class="cell lane open lba-head"><div class="lba-head-gap" aria-hidden="true"></div><div class="lba-head-label">' +
@@ -782,13 +830,14 @@
         const cellCards = cards.filter((c) => c.slc === s && c.band === "lba" && c.lane === svc.lane);
         const footCls = isFoot ? " foot" : "";
         if (!cellCards.length) {
-          chunks.push('<div class="cell lba' + footCls + '" data-slc="' + s + '" data-lane="' + escHtml(svc.lane) + '"></div>');
+          const passThrough = bottomActiveLbaIdx[s] >= 0 && svcIdx < bottomActiveLbaIdx[s] ? GAP_SHAFT : "";
+          chunks.push('<div class="cell lba' + footCls + '" data-slc="' + s + '" data-lane="' + escHtml(svc.lane) + '">' + passThrough + "</div>");
           continue;
         }
         const inner = cellCards
           .map(
             (c) =>
-              '<div class="gap"><div class="arr v"><div class="shaft"></div><div class="tile arrow-down"></div></div></div>' +
+              GAP_DOWN +
               renderCardArticle(c)
           )
           .join("");
@@ -956,6 +1005,171 @@
     }
   }
 
+  function escCss(s) {
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(s);
+    return String(s).replace(/([^a-zA-Z0-9_-])/g, "\\$1");
+  }
+
+  function makeGapEl(mode) {
+    const gap = document.createElement("div");
+    gap.className = "gap";
+    if (mode === "shaft") {
+      gap.innerHTML = '<div class="arr v"><div class="shaft"></div></div>';
+    } else if (mode === "up") {
+      gap.innerHTML = '<div class="arr v"><div class="tile arrow-up"></div><div class="shaft"></div></div>';
+    } else if (mode === "down") {
+      gap.innerHTML = '<div class="arr v"><div class="shaft"></div><div class="tile arrow-down"></div></div>';
+    }
+    return gap;
+  }
+
+  function gapModeOf(gapEl) {
+    if (!gapEl) return "none";
+    const arr = gapEl.querySelector(":scope > .arr.v");
+    if (!arr) return "empty";
+    const hasUp = !!arr.querySelector(":scope > .tile.arrow-up");
+    const hasDown = !!arr.querySelector(":scope > .tile.arrow-down");
+    const hasShaft = !!arr.querySelector(":scope > .shaft");
+    if (hasUp && hasShaft) return "up";
+    if (hasDown && hasShaft) return "down";
+    if (hasShaft) return "shaft";
+    return "empty";
+  }
+
+  function setTrailingGap(cell, mode) {
+    const directGaps = [...cell.children].filter((ch) => ch.classList && ch.classList.contains("gap"));
+    if (mode === "none") {
+      directGaps.forEach((g) => g.remove());
+      return;
+    }
+    const lastChild = cell.lastElementChild;
+    if (directGaps.length === 1 && lastChild === directGaps[0] && gapModeOf(directGaps[0]) === mode) {
+      return;
+    }
+    directGaps.forEach((g) => g.remove());
+    cell.appendChild(makeGapEl(mode));
+  }
+
+  function reconcileCorridors(root) {
+    if (!root || typeof root.querySelector !== "function") return false;
+    const board = root.querySelector(".board");
+    if (!board) return false;
+
+    const joinsAttr = root.getAttribute("data-joins") || "";
+    const incomingRmoToScr = new Set();
+    const incomingErrToScr = new Set();
+    joinsAttr.split(",").forEach((pair) => {
+      const idx = pair.indexOf(":");
+      if (idx <= 0) return;
+      const fromId = pair.slice(0, idx).trim();
+      const toId = pair.slice(idx + 1).trim();
+      if (!fromId || !toId) return;
+      const src =
+        board.querySelector("#" + escCss(fromId)) ||
+        (typeof document !== "undefined" ? document.getElementById(fromId) : null);
+      if (!src) return;
+      if (src.classList.contains("rmo")) incomingRmoToScr.add(toId);
+      else if (src.classList.contains("err")) incomingErrToScr.add(toId);
+    });
+
+    const ubaBySlc = new Map();
+    const mbaBySlc = new Map();
+    const lbaBySlc = new Map();
+    const sliceNums = new Set();
+
+    [...board.children].forEach((cell) => {
+      if (!cell || !cell.classList || !cell.dataset || !cell.dataset.slc) return;
+      const slc = parseInt(cell.dataset.slc, 10);
+      if (!Number.isFinite(slc) || slc < 1) return;
+      sliceNums.add(slc);
+      if (cell.classList.contains("uba")) {
+        if (!ubaBySlc.has(slc)) ubaBySlc.set(slc, []);
+        ubaBySlc.get(slc).push(cell);
+      } else if (cell.classList.contains("mba")) {
+        mbaBySlc.set(slc, cell);
+      } else if (cell.classList.contains("lba")) {
+        if (!lbaBySlc.has(slc)) lbaBySlc.set(slc, []);
+        lbaBySlc.get(slc).push(cell);
+      }
+    });
+
+    sliceNums.forEach((slc) => {
+      const mba = mbaBySlc.get(slc) || null;
+      if (mba && mba.querySelector(":scope > .emd-edit-type")) return;
+
+      const mbaArt = mba ? mba.querySelector(":scope > article.com, :scope > article.rmo") : null;
+      if (mba && mbaArt) {
+        const directGaps = [...mba.children].filter((ch) => ch.classList && ch.classList.contains("gap"));
+        const lowerGap = directGaps.length >= 2 ? directGaps[directGaps.length - 1] : null;
+        if (lowerGap) {
+          const mapNodes = [...mba.children].filter(
+            (ch) =>
+              (ch.tagName === "P" && ch.classList.contains("map")) ||
+              (ch.classList.contains("emd-edit-part") && ch.querySelector(":scope > p.map"))
+          );
+          mapNodes.forEach((mn) => {
+            if (lowerGap.compareDocumentPosition(mn) & 4) {
+              // mn follows lowerGap -> move before lowerGap
+              lowerGap.before(mn);
+            }
+          });
+        }
+      }
+
+      const mbaHasCom = !!(mba && mba.querySelector(":scope > article.com"));
+      const mbaHasRmo = !!(mba && mba.querySelector(":scope > article.rmo"));
+
+      const ubaCells = ubaBySlc.get(slc) || [];
+      let topActiveUba = -1;
+      ubaCells.forEach((cell, idx) => {
+        const hasGearDock = !!cell.querySelector(":scope > .gear-dock");
+        if (hasGearDock) {
+          if (topActiveUba < 0) topActiveUba = idx;
+          return;
+        }
+        const arts = [...cell.children].filter(
+          (ch) => ch.tagName === "ARTICLE" && (ch.classList.contains("scr") || ch.classList.contains("pro"))
+        );
+        if (!arts.length) return;
+        let mode = "none";
+        if (mbaHasCom) mode = "shaft";
+        else if (mbaHasRmo) mode = "up";
+        else if (arts.some((a) => a.id && incomingRmoToScr.has(a.id))) mode = "up";
+        else if (arts.some((a) => a.id && incomingErrToScr.has(a.id))) mode = "shaft";
+        setTrailingGap(cell, mode);
+        if (mode !== "none" && topActiveUba < 0) topActiveUba = idx;
+      });
+
+      ubaCells.forEach((cell, idx) => {
+        if (cell.querySelector(":scope > article, :scope > .gear-dock")) return;
+        if (topActiveUba >= 0 && idx > topActiveUba) {
+          setTrailingGap(cell, "shaft");
+        } else if (cell.childNodes.length) {
+          cell.replaceChildren();
+        }
+      });
+
+      const lbaCells = lbaBySlc.get(slc) || [];
+      let bottomActiveLba = -1;
+      for (let i = lbaCells.length - 1; i >= 0; i -= 1) {
+        if (lbaCells[i].querySelector(":scope > article.evt, :scope > article.err")) {
+          bottomActiveLba = i;
+          break;
+        }
+      }
+      lbaCells.forEach((cell, idx) => {
+        if (cell.querySelector(":scope > article")) return;
+        if (bottomActiveLba >= 0 && idx < bottomActiveLba) {
+          setTrailingGap(cell, "shaft");
+        } else if (cell.childNodes.length) {
+          cell.replaceChildren();
+        }
+      });
+    });
+
+    return true;
+  }
+
   const api = {
     createEmptyState,
     applyEvent,
@@ -963,6 +1177,7 @@
     renderStateToBoardHtml,
     renderEventsToRoot,
     renderWireNode,
+    reconcileCorridors,
     describeEvent,
     kebab,
     laneKeyOf,

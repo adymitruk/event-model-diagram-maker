@@ -19,9 +19,12 @@
       <button type="button" id="menu-close" class="side-menu-close" aria-label="Close menu">×</button>
     </header>
     <nav class="side-menu-nav">
+      <button type="button" id="btn-new" class="menu-item">New blank board</button>
       <button type="button" id="btn-load" class="menu-item">Load…</button>
+      <button type="button" id="btn-import-md" class="menu-item">Import EMD.md…</button>
       <button type="button" id="btn-save" class="menu-item">Save</button>
       <button type="button" id="btn-save-as" class="menu-item">Save as…</button>
+      <button type="button" id="btn-export-ast" class="menu-item">Export EMD.md (AST)…</button>
     </nav>
     <p id="file-label" class="file-label">No file</p>
   </aside>
@@ -30,7 +33,11 @@
   <div id="board-host" class="board-host"></div>
 
   <script src="shell.js"></script>
+  <script src="diagram/builder.js"></script>
+  <script src="diagram/compile.js"></script>
+  <script src="diagram/ast.js"></script>
   <script src="diagram/connectors.js"></script>
   <script src="diagram/settings.js"></script>
+  <script src="diagram/modules.js"></script>
 </body>
 </html>

@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>EMD Standalone Editor</title>
+  <link rel="stylesheet" href="./diagram/diagram.css">
+  <style>
+    .emd-editor-fab {
+      position: fixed;
+      bottom: 0.75rem;
+      left: 0.75rem;
+      z-index: 44;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      height: 2.25rem;
+      padding: 0 0.75rem;
+      border: 1px solid #c8c8c8;
+      border-radius: 6px;
+      background: #fff;
+      color: #1c1c1c;
+      font: 600 13px/1 system-ui, sans-serif;
+      box-shadow: 0 2px 8px rgba(28, 28, 28, 0.1);
+      cursor: pointer;
+    }
+    .emd-editor-fab:hover {
+      background: #f3f3f3;
+    }
+    .emd-editor-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 46;
+      background: rgba(0, 0, 0, 0.18);
+    }
+    .emd-editor-drawer {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 48;
+      width: min(17.5rem, 88vw);
+      height: 100%;
+      background: #fafafa;
+      border-right: 1px solid #c8c8c8;
+      box-shadow: 4px 0 18px rgba(0, 0, 0, 0.14);
+      transform: translateX(-105%);
+      transition: transform 160ms ease;
+      display: flex;
+      flex-direction: column;
+      padding: 0.9rem;
+      box-sizing: border-box;
+      font-family: system-ui, sans-serif;
+    }
+    .emd-editor-drawer.open {
+      transform: translateX(0);
+    }
+    .emd-editor-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 0.85rem;
+    }
+    .emd-editor-head h1 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 700;
+      color: #1c1c1c;
+    }
+    .emd-editor-close {
+      border: 0;
+      background: transparent;
+      font-size: 1.4rem;
+      line-height: 1;
+      color: #555;
+      cursor: pointer;
+      padding: 0.1rem 0.35rem;
+    }
+    .emd-editor-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+    .emd-editor-btn {
+      appearance: none;
+      border: 1px solid #c8c8c8;
+      border-radius: 6px;
+      background: #fff;
+      color: #1c1c1c;
+      padding: 0.55rem 0.75rem;
+      text-align: left;
+      font: 600 13px/1.25 system-ui, sans-serif;
+      cursor: pointer;
+    }
+    .emd-editor-btn:hover {
+      background: #f0f4ff;
+      border-color: #8ab;
+    }
+    .emd-editor-sep {
+      height: 1px;
+      background: #e2e2e2;
+      margin: 0.3rem 0;
+    }
+    .emd-editor-status {
+      margin-top: auto;
+      padding-top: 0.75rem;
+      border-top: 1px solid #e2e2e2;
+      font-size: 12px;
+      line-height: 1.45;
+      color: #555;
+    }
+  </style>
+</head>
+<body>
+<main class="emd" style="--slices: 0" data-joins="">
+  <div class="sheet">
+  <div class="board">
+    <div class="cell lane emd-corner"></div>
+  </div>
+  </div>
+</main>
+
+<button type="button" id="emd-editor-fab" class="emd-editor-fab" aria-expanded="false" aria-controls="emd-editor-drawer" title="Editor Menu">
+  <span aria-hidden="true">☰</span>
+  <span>Editor</span>
+</button>
+<div id="emd-editor-backdrop" class="emd-editor-backdrop" hidden></div>
+<aside id="emd-editor-drawer" class="emd-editor-drawer" aria-hidden="true">
+  <header class="emd-editor-head">
+    <h1>EMD Editor</h1>
+    <button type="button" id="emd-editor-close" class="emd-editor-close" aria-label="Close editor menu">×</button>
+  </header>
+  <nav class="emd-editor-nav">
+    <button type="button" class="emd-editor-btn" data-editor-act="new-blank">New blank board</button>
+    <button type="button" class="emd-editor-btn" data-editor-act="open-file">Open .emd / .emd.html / .json…</button>
+    <button type="button" class="emd-editor-btn" data-editor-act="import-md">Import EMD.md…</button>
+    <div class="emd-editor-sep"></div>
+    <button type="button" class="emd-editor-btn" data-editor-act="save-html">Save .emd.html (event-sourced)</button>
+    <button type="button" class="emd-editor-btn" data-editor-act="save-emd">Save .emd fragment</button>
+    <button type="button" class="emd-editor-btn" data-editor-act="save-events">Save events .json</button>
+    <button type="button" class="emd-editor-btn" data-editor-act="export-ast">Export EMD.md (AST)</button>
+    <div class="emd-editor-sep"></div>
+    <button type="button" class="emd-editor-btn" data-editor-act="toggle-edit" id="emd-editor-toggle-btn">Toggle Edit Mode</button>
+  </nav>
+  <p id="emd-editor-status" class="emd-editor-status">Ready · Event-sourced editor</p>
+  <input type="file" id="emd-editor-open-input" accept=".emd,.html,.json,text/html,application/json" hidden>
+  <input type="file" id="emd-editor-md-input" accept=".md,text/markdown" hidden>
+</aside>
+
+<script>
+  window.emdModulesRoot = new URL("./modules/", location.href).href;
+</script>
+<script src="./diagram/builder.js"></script>
+<script src="./diagram/compile.js"></script>
+<script src="./diagram/ast.js"></script>
+<script src="./diagram/connectors.js"></script>
+<script src="./diagram/settings.js"></script>
+<script src="./diagram/modules.js"></script>
+<script>
+  (function () {
+    const fab = document.getElementById("emd-editor-fab");
+    const drawer = document.getElementById("emd-editor-drawer");
+    const backdrop = document.getElementById("emd-editor-backdrop");
+    const closeBtn = document.getElementById("emd-editor-close");
+    const openInput = document.getElementById("emd-editor-open-input");
+    const mdInput = document.getElementById("emd-editor-md-input");
+    const statusEl = document.getElementById("emd-editor-status");
+    const toggleBtn = document.getElementById("emd-editor-toggle-btn");
+
+    function updateStatus() {
+      const root = document.querySelector("main.emd");
+      const slices = root ? parseInt(root.style.getPropertyValue("--slices") || "0", 10) || 0 : 0;
+      const edit = window.emdEdit;
+      const editing = !!(edit && edit.session && edit.session.editing);
+      const head = edit && edit.currentHead ? edit.currentHead() : null;
+      const evCount = head && Array.isArray(head.events) ? edit.session.cursor + "/" + head.events.length + " events" : "snapshot mode";
+      toggleBtn.textContent = editing ? "Leave Edit Mode" : "Enter Edit Mode";
+      statusEl.textContent =
+        (document.title || "EMD") +
+        " · " +
+        slices +
+        (slices === 1 ? " slice" : " slices") +
+        " · " +
+        evCount;
+    }
+
+    function setDrawerOpen(open) {
+      drawer.classList.toggle("open", open);
+      drawer.setAttribute("aria-hidden", open ? "false" : "true");
+      fab.setAttribute("aria-expanded", open ? "true" : "false");
+      backdrop.hidden = !open;
+      if (open) updateStatus();
+    }
+
+    fab.addEventListener("click", () => setDrawerOpen(!drawer.classList.contains("open")));
+    closeBtn.addEventListener("click", () => setDrawerOpen(false));
+    backdrop.addEventListener("click", () => setDrawerOpen(false));
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && drawer.classList.contains("open")) setDrawerOpen(false);
+    });
+
+    function ensureEditSession() {
+      const edit = window.emdEdit;
+      if (!edit) return null;
+      if (!edit.session && typeof edit.install === "function") {
+        const root = document.querySelector("main.emd");
+        if (root) edit.install({ root });
+      }
+      return edit.session ? edit : null;
+    }
+
+    function loadHtmlOrJsonFile(file) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = String(reader.result || "");
+        const edit = ensureEditSession();
+        if (file.name.endsWith(".json") || /^\s*[\{\[]/.test(text)) {
+          try {
+            const parsed = JSON.parse(text);
+            if (edit && edit.validHistory && edit.validHistory(parsed)) {
+              edit.applyHistoryFile(parsed);
+              setDrawerOpen(false);
+              updateStatus();
+              return;
+            }
+            const events = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.events) ? parsed.events : null;
+            if (events && window.emdBuilder) {
+              if (edit && edit.session) {
+                const branch = {
+                  id: "h" + Date.now().toString(36),
+                  name: file.name.replace(/\.json$/i, ""),
+                  baseHtml: edit.EMPTY_BOARD_HTML,
+                  events,
+                };
+                edit.session.history.heads.push(branch);
+                edit.session.history.headId = branch.id;
+                edit.showStep(events.length);
+              } else {
+                const root = document.querySelector("main.emd");
+                if (root) window.emdBuilder.renderEventsToRoot(root, events);
+              }
+              setDrawerOpen(false);
+              updateStatus();
+              return;
+            }
+          } catch (_) {}
+          window.alert("Invalid JSON history or event stream.");
+          return;
+        }
+
+        const doc = new DOMParser().parseFromString(text, "text/html");
+        const embedded = doc.getElementById("emd-events");
+        if (embedded && embedded.textContent.trim()) {
+          try {
+            const parsed = JSON.parse(embedded.textContent);
+            const events = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.events) ? parsed.events : null;
+            if (events && window.emdBuilder) {
+              if (edit && edit.session) {
+                const branch = {
+                  id: "h" + Date.now().toString(36),
+                  name: (doc.title || file.name).trim(),
+                  baseHtml: edit.EMPTY_BOARD_HTML,
+                  events,
+                };
+                edit.session.history.heads.push(branch);
+                edit.session.history.headId = branch.id;
+                edit.showStep(events.length);
+              } else {
+                const root = document.querySelector("main.emd");
+                if (root) window.emdBuilder.renderEventsToRoot(root, events);
+              }
+              setDrawerOpen(false);
+              updateStatus();
+              return;
+            }
+          } catch (_) {}
+        }
+
+        const loadedMain = doc.querySelector("main.emd");
+        if (!loadedMain) {
+          window.alert("This file has no <main class=\"emd\"> board.");
+          return;
+        }
+        if (edit && edit.session) {
+          if (edit.session.draft) edit.endDraft(false);
+          const clone = loadedMain.cloneNode(true);
+          if (!clone.hasAttribute("data-joins")) clone.setAttribute("data-joins", "");
+          const branch = {
+            id: "h" + Date.now().toString(36),
+            name: (doc.title || file.name).trim(),
+            baseHtml: clone.outerHTML,
+            events: [],
+          };
+          edit.session.history.heads.push(branch);
+          edit.session.history.headId = branch.id;
+          edit.showStep(0);
+          edit.reconcileCorridors(edit.session.root);
+        } else {
+          const live = document.querySelector("main.emd");
+          if (live) {
+            const imported = document.importNode(loadedMain, true);
+            live.replaceWith(imported);
+            if (window.emdSettings) window.emdSettings.mount();
+            if (window.emdConnectors) window.emdConnectors.bind(imported);
+            if (window.emdModules) window.emdModules.rebind();
+          }
+        }
+        setDrawerOpen(false);
+        updateStatus();
+      };
+      reader.readAsText(file);
+    }
+
+    drawer.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-editor-act]");
+      if (!btn) return;
+      const act = btn.dataset.editorAct;
+      const edit = ensureEditSession();
+      if (act === "new-blank") {
+        if (edit && edit.session) {
+          if (edit.session.draft) edit.endDraft(false);
+          const branch = {
+            id: "h" + Date.now().toString(36),
+            name: "Blank " + edit.stamp(),
+            baseHtml: edit.EMPTY_BOARD_HTML,
+            events: [],
+          };
+          edit.session.history.heads.push(branch);
+          edit.session.history.headId = branch.id;
+          edit.showStep(0);
+          edit.setEditing(true);
+        }
+        setDrawerOpen(false);
+        updateStatus();
+      } else if (act === "open-file") {
+        openInput.click();
+      } else if (act === "import-md") {
+        mdInput.click();
+      } else if (act === "save-html") {
+        if (edit) edit.exportBoardHtml();
+        setDrawerOpen(false);
+      } else if (act === "save-emd") {
+        if (edit) edit.exportEmdFragment();
+        setDrawerOpen(false);
+      } else if (act === "save-events") {
+        if (edit) edit.saveHistoryFile();
+        setDrawerOpen(false);
+      } else if (act === "export-ast") {
+        if (window.emdAst && typeof window.emdAst.download === "function") {
+          window.emdAst.download();
+        }
+        setDrawerOpen(false);
+      } else if (act === "toggle-edit") {
+        if (edit && edit.session) edit.setEditing(!edit.session.editing);
+        setDrawerOpen(false);
+        updateStatus();
+      }
+    });
+
+    openInput.addEventListener("change", () => {
+      const file = openInput.files && openInput.files[0];
+      openInput.value = "";
+      if (file) loadHtmlOrJsonFile(file);
+    });
+
+    mdInput.addEventListener("change", () => {
+      const file = mdInput.files && mdInput.files[0];
+      mdInput.value = "";
+      if (!file) return;
+      const edit = ensureEditSession();
+      if (edit && typeof edit.importEmdMarkdown === "function") {
+        edit.importEmdMarkdown(file);
+        setDrawerOpen(false);
+        setTimeout(updateStatus, 100);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (window.emdCompile && window.emdBuilder) {
+          const events = window.emdCompile.emdToEvents(String(reader.result || ""));
+          const root = document.querySelector("main.emd");
+          if (root) window.emdBuilder.renderEventsToRoot(root, events);
+          setDrawerOpen(false);
+          updateStatus();
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    // Auto-enter edit mode only when landing on a clean 0-slice board so users
+    // can immediately click + to start a workflow.
+    let tries = 0;
+    const bootTimer = setInterval(() => {
+      tries += 1;
+      const edit = window.emdEdit;
+      if (edit && edit.session) {
+        clearInterval(bootTimer);
+        const root = document.querySelector("main.emd");
+        const slices = root ? parseInt(root.style.getPropertyValue("--slices") || "0", 10) || 0 : 0;
+        if (slices === 0 && !edit.session.editing) {
+          edit.setEditing(true);
+        }
+        updateStatus();
+      } else if (tries > 60) {
+        clearInterval(bootTimer);
+      }
+    }, 50);
+  })();
+</script>
+</body>
+</html>
