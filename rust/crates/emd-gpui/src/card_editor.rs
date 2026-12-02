@@ -568,6 +568,7 @@ fn cycle_wire_data_class(node: &mut WireNode) {
     *slot = match slot.as_str() {
         "" => "com-data".to_string(),
         "com-data" => "rmo-data".to_string(),
+        "rmo-data" => "err-data".to_string(),
         _ => String::new(),
     };
 }
@@ -763,6 +764,8 @@ pub fn render_card_editor_popover<V: Render + 'static>(
                     "COM"
                 } else if dc.contains("rmo-data") {
                     "RMO"
+                } else if dc.contains("err-data") {
+                    "ERR"
                 } else {
                     "plain"
                 };

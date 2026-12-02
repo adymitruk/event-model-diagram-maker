@@ -1308,6 +1308,12 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
 .wire span.rmo-data {
   background: #d8f3df;
 }
+.wire input.err-data:not([type="radio"]):not([type="checkbox"]),
+.wire select.err-data,
+.wire td.err-data,
+.wire span.err-data {
+  background: #fcd9d9;
+}
 
 /* Arrow corridors: 30x30 SVG tiles. Long shafts tile via background-repeat. No JS. */
 .gap {

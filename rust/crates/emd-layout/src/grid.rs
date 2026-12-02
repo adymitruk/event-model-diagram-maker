@@ -586,6 +586,7 @@ impl BoardLayout {
                     from_card_idx: Some(com_idx),
                     to_card_idx: None,
                     dir_up: false,
+                    join_idx: None,
                 });
             }
             if let Some(mba_idx) = state
@@ -603,7 +604,34 @@ impl BoardLayout {
                     from_card_idx: Some(if is_rmo { mba_idx } else { uba_idx }),
                     to_card_idx: Some(if is_rmo { uba_idx } else { mba_idx }),
                     dir_up: is_rmo,
+                    join_idx: None,
                 });
+            }
+        }
+        // Bridge lower-band joins targeting UBA cards (e.g. ERR -> SCR with empty MBA) through upper_band.
+        for (j_idx, j) in state.joins.iter().enumerate() {
+            let Some(&fi) = state.card_by_id.get(&j.from_id) else {
+                continue;
+            };
+            let Some(&ti) = state.card_by_id.get(&j.to_id) else {
+                continue;
+            };
+            let fc = &state.cards[fi];
+            let tc = &state.cards[ti];
+            if fc.slc == 0 || tc.slc == 0 || fc.slc >= tc.slc || tc.slc > slices {
+                continue;
+            }
+            if fc.kind != "rmo" && tc.band == "uba" {
+                let si = tc.slc - 1;
+                if !local_upper.iter().any(|lv| lv.si == si) {
+                    local_upper.push(LocalVertical {
+                        si,
+                        from_card_idx: None,
+                        to_card_idx: Some(ti),
+                        dir_up: true,
+                        join_idx: Some(j_idx),
+                    });
+                }
             }
         }
 
@@ -679,19 +707,23 @@ impl BoardLayout {
 
             let mut step_offsets = Vec::with_capacity(family.steps.len());
             let mut row_heights = Vec::with_capacity(family.steps.len());
-            let mut acc_y = 0.0f32;
+            let pad = 5.0 * s_scale;
+            let row_pad = 4.0 * s_scale;
+            let gap = 6.0 * s_scale;
+            let mut acc_y = pad;
             for st in &family.steps {
-                step_offsets.push(acc_y);
+                step_offsets.push(acc_y - pad);
                 let row_h = if st.is_blank {
-                    38.0 * s_scale
+                    34.0 * s_scale
                 } else if let Some(ev) = &st.evt_card {
                     let (_, eh) = estimate_gwt_card_size(ev, s_scale);
-                    (eh + 10.0 * s_scale).max(46.0 * s_scale)
+                    eh.max(36.0 * s_scale)
                 } else {
-                    46.0 * s_scale
+                    36.0 * s_scale
                 };
-                row_heights.push(row_h);
-                acc_y += row_h;
+                let full_row_h = row_h + row_pad;
+                row_heights.push(full_row_h);
+                acc_y += full_row_h + gap;
             }
             rmo_tapes.insert(
                 rmo_idx,

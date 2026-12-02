@@ -31,8 +31,8 @@ use gpui_kit::{
     ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
     Window, canvas, deferred, div, hsla, px, rgb,
 };
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -164,6 +164,7 @@ pub struct EmdBoardView {
     hover_card_raw: Option<usize>,
     hover_gen: u64,
     hover_pointer: (f32, f32),
+    last_revealed_end: HashMap<Vec<usize>, usize>,
     panning: bool,
     pan_last: (f32, f32),
     last_layout_us: u128,
@@ -259,6 +260,7 @@ impl EmdBoardView {
             hover_card_raw: None,
             hover_gen: 0,
             hover_pointer: (0.0, 0.0),
+            last_revealed_end: HashMap::new(),
             panning: false,
             pan_last: (0.0, 0.0),
             last_layout_us,
@@ -859,6 +861,9 @@ impl EmdBoardView {
             dragging: false,
             drag_moved: false,
             drag_last_y: 0.0,
+            tape_origin_y: Rc::new(Cell::new(0.0)),
+            measured_rows: Rc::new(RefCell::new(vec![(0.0, 0.0); fam.steps.len()])),
+            snap_pending: true,
         });
         cx.notify();
     }
@@ -895,7 +900,8 @@ impl EmdBoardView {
         };
         let next = step_idx.min(fam.steps.len().saturating_sub(1));
         ar.step_idx = next;
-        ar.scroll_y = tape.step_offsets.get(next).copied().unwrap_or(0.0);
+        ar.snap_pending = !ar.has_measured_rows();
+        ar.scroll_y = ar.step_top(next, tape);
         cx.notify();
     }
 
@@ -906,9 +912,10 @@ impl EmdBoardView {
         let Some(tape) = self.layout.rmo_tapes.get(&ar.rmo_card_idx) else {
             return;
         };
-        let max_y = tape.max_y();
+        let max_y = ar.max_scroll(tape);
+        ar.snap_pending = false;
         ar.scroll_y = (ar.scroll_y + delta_y).clamp(0.0, max_y);
-        ar.step_idx = tape.step_at_y(ar.scroll_y);
+        ar.step_idx = ar.step_at_y(ar.scroll_y, tape);
         cx.notify();
     }
 
@@ -1073,50 +1080,70 @@ impl EmdBoardView {
 
     fn reveal_join_endpoints(&mut self, join_idxs: &[usize], cx: &mut Context<Self>) {
         let gutter = self.layout.config.lane_gutter;
+        let wfl_h = self.layout.config.wfl_h;
         let mut target_cards = Vec::new();
         for &jid in join_idxs {
             if let Some(j) = self.state.joins.get(jid) {
-                if let Some(&fi) = self.state.card_by_id.get(&j.from_id) {
+                if let Some(&fi) = self.state.card_by_id.get(&j.from_id)
+                    && !target_cards.contains(&fi)
+                {
                     target_cards.push(fi);
                 }
-                if let Some(&ti) = self.state.card_by_id.get(&j.to_id) {
+                if let Some(&ti) = self.state.card_by_id.get(&j.to_id)
+                    && !target_cards.contains(&ti)
+                {
                     target_cards.push(ti);
                 }
             }
         }
-        // Pan to the first clipped endpoint; prefer endpoints outside horizontally first.
-        let picked = target_cards
-            .iter()
-            .copied()
-            .find(|&ci| {
-                self.layout.card_rects.get(ci).is_some_and(|r| {
-                    let sx0 = r.x - self.scroll_x;
-                    let sx1 = r.right() - self.scroll_x;
-                    sx0 < gutter || sx1 > self.viewport_w
-                })
-            })
-            .or_else(|| {
-                target_cards.iter().copied().find(|&ci| {
-                    self.layout.card_rects.get(ci).is_some_and(|r| {
-                        let sy0 = r.y - self.scroll_y;
-                        let sy1 = r.bottom() - self.scroll_y;
-                        sy0 < self.layout.config.wfl_h || sy1 > self.viewport_h
-                    })
-                })
-            });
-        if let Some(ci) = picked {
-            self.center_on_card(ci);
-            cx.notify();
+        let overflow_dist = |ci: usize| -> f32 {
+            let Some(r) = self.layout.card_rects.get(ci).copied() else {
+                return 0.0;
+            };
+            let sx0 = r.x - self.scroll_x;
+            let sx1 = r.right() - self.scroll_x;
+            let sy0 = r.y - self.scroll_y;
+            let sy1 = r.bottom() - self.scroll_y;
+            let dx = (gutter - sx0).max(0.0).max((sx1 - self.viewport_w).max(0.0));
+            let dy = (wfl_h - sy0).max(0.0).max((sy1 - self.viewport_h).max(0.0));
+            dx + dy
+        };
+        let clipped: Vec<usize> = target_cards
+            .into_iter()
+            .filter(|&ci| overflow_dist(ci) > 1.0)
+            .collect();
+        if clipped.is_empty() {
+            return;
         }
+        let mut key = join_idxs.to_vec();
+        key.sort_unstable();
+        key.dedup();
+        let last = self.last_revealed_end.get(&key).copied();
+        let picked = if clipped.len() == 1 {
+            clipped[0]
+        } else {
+            let mut others: Vec<usize> = clipped
+                .iter()
+                .copied()
+                .filter(|&ci| Some(ci) != last)
+                .collect();
+            if others.is_empty() {
+                clipped[0]
+            } else {
+                others.sort_by(|&a, &b| overflow_dist(b).total_cmp(&overflow_dist(a)));
+                others[0]
+            }
+        };
+        self.last_revealed_end.insert(key, picked);
+        self.center_on_card(picked);
+        cx.notify();
     }
 
     fn handle_band_hover(
         &mut self,
         band: &ConnectorBand,
-        vis_x0: f32,
         pos_x: f32,
         pos_y: f32,
-        band_y_top: f32,
         cx: &mut Context<Self>,
     ) {
         self.hover_pointer = (pos_x, pos_y);
@@ -1124,17 +1151,20 @@ impl EmdBoardView {
             return;
         }
         let board_x = pos_x + self.scroll_x;
-        let band_y = pos_y + self.scroll_y - band_y_top;
-        let _ = vis_x0;
+        let board_y = pos_y + self.scroll_y;
         let tol = (self.config.tile * 0.6).max(6.0);
-        if let Some(hit) = band.hit_test(board_x, band_y, tol) {
-            self.schedule_hover(
-                Some(FocusTarget::Connector {
-                    join_idxs: hit.join_idxs,
-                    is_horizontal: hit.is_horizontal,
-                }),
-                cx,
-            );
+        if let Some(hit) = band.hit_test(board_x, board_y, tol) {
+            let next = FocusTarget::Connector {
+                join_idxs: hit.join_idxs,
+                is_horizontal: hit.is_horizontal,
+            };
+            if self.hover_target.as_ref() == Some(&next) {
+                if self.clipped_ends_cue && self.lock_target.is_none() {
+                    cx.notify();
+                }
+            } else {
+                self.schedule_hover(Some(next), cx);
+            }
         } else if matches!(self.hover_target, Some(FocusTarget::Connector { .. })) {
             self.schedule_hover(None, cx);
         }
@@ -1145,16 +1175,15 @@ impl EmdBoardView {
         band: &ConnectorBand,
         pos_x: f32,
         pos_y: f32,
-        band_y_top: f32,
         cx: &mut Context<Self>,
     ) {
         if self.editing {
             return;
         }
         let board_x = pos_x + self.scroll_x;
-        let band_y = pos_y + self.scroll_y - band_y_top;
+        let board_y = pos_y + self.scroll_y;
         let tol = (self.config.tile * 0.6).max(6.0);
-        if let Some(hit) = band.hit_test(board_x, band_y, tol) {
+        if let Some(hit) = band.hit_test(board_x, board_y, tol) {
             self.reveal_join_endpoints(&hit.join_idxs, cx);
         }
     }
@@ -1803,37 +1832,35 @@ impl EmdBoardView {
                         .child(label),
                 )
             })
-            .when(
-                has_replay && (is_replaying || self.hover_card_raw == Some(card_idx)),
-                |d| {
-                    let icon_sz = (15.0 * s_scale).clamp(12.0, 22.0);
-                    d.child(
-                        div()
-                            .id(("rmo-replay-btn", card_idx))
-                            .p(px(2.5))
-                            .rounded(px(4.0))
-                            .bg(if is_replaying {
-                                hsla(0.0, 0.0, 0.0, 0.10)
-                            } else {
-                                hsla(0.0, 0.0, 0.0, 0.0)
-                            })
-                            .hover(|s| s.bg(hsla(0.0, 0.0, 0.0, 0.08)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.focus_handle.focus(window, cx);
-                                    this.open_rmo_replay(card_idx, cx);
-                                }),
-                            )
-                            .child(paint_clock_icon(icon_sz, rgb(0x1a1a1a).into())),
-                    )
-                },
-            )
+            .when(has_replay, |d| {
+                let show_clock = is_replaying || self.hover_card_raw == Some(card_idx);
+                let icon_sz = (15.0 * s_scale).clamp(12.0, 22.0);
+                d.child(
+                    div()
+                        .id(("rmo-replay-btn", card_idx))
+                        .p(px(2.5))
+                        .rounded(px(4.0))
+                        .bg(if is_replaying {
+                            hsla(0.0, 0.0, 0.0, 0.10)
+                        } else {
+                            hsla(0.0, 0.0, 0.0, 0.0)
+                        })
+                        .opacity(if show_clock { 1.0 } else { 0.0 })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(show_clock, |b| b.cursor_pointer())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_handle.focus(window, cx);
+                                this.open_rmo_replay(card_idx, cx);
+                            }),
+                        )
+                        .child(paint_clock_icon(icon_sz, rgb(0x1a1a1a).into())),
+                )
+            })
             .when(self.editing, |d| {
                 let is_open = self
                     .card_editor
@@ -1924,12 +1951,28 @@ impl EmdBoardView {
             );
         } else if card.kind == "scr" {
             if let Some(wire) = &card.wire {
+                let mut err_props: HashSet<(String, String)> = HashSet::new();
+                for j in &self.state.joins {
+                    if j.to_id == card.id
+                        && let Some(src) = self.state.card(&j.from_id)
+                        && src.kind == "err"
+                    {
+                        for p in &src.props {
+                            let k = p.name.trim();
+                            let v = p.value.trim();
+                            if !k.is_empty() && !v.is_empty() {
+                                err_props.insert((k.to_string(), v.to_string()));
+                            }
+                        }
+                    }
+                }
                 let wf = render_wireframe_interactive(
                     card_idx,
                     wire,
                     s_scale,
                     view_interactive,
                     hot_sites,
+                    (!err_props.is_empty()).then_some(&err_props),
                     cx,
                     |this, hovered, ci, prop, val, _window, cx| {
                         if !this.hover_values {
@@ -2173,10 +2216,28 @@ impl EmdBoardView {
                     .iter()
                     .filter(|p| p.si == si)
                     .collect();
+                let l_uba_inbound: Vec<_> = self
+                    .layout
+                    .lower_band
+                    .inbound_ports
+                    .iter()
+                    .filter(|p| {
+                        p.si == si
+                            && p.card_idx
+                                .and_then(|ci| self.state.cards.get(ci))
+                                .is_some_and(|c| c.band == "uba")
+                    })
+                    .collect();
 
                 if cards_here.is_empty() {
                     let mut shafts = Vec::new();
-                    if gap_mode == UbaGapMode::Shaft {
+                    let has_l_pass = l_uba_inbound.iter().any(|p| {
+                        p.card_idx
+                            .and_then(|ci| self.state.cards.get(ci))
+                            .and_then(|tc| self.state.usrs.iter().position(|u| u.lane == tc.lane))
+                            .is_some_and(|tu| tu < u_idx)
+                    });
+                    if gap_mode == UbaGapMode::Shaft && !has_l_pass {
                         shafts.push(PortShaft {
                             rel_x: None,
                             arrow_up: false,
@@ -2185,7 +2246,7 @@ impl EmdBoardView {
                             hot: false,
                         });
                     }
-                    for port in &u_inbound {
+                    for port in u_inbound.iter().chain(l_uba_inbound.iter()) {
                         let target_above = port
                             .card_idx
                             .and_then(|ci| self.state.cards.get(ci))
@@ -2211,10 +2272,11 @@ impl EmdBoardView {
                         cell = cell.child(self.render_card(c_idx, filter, hot_sites, cx));
                     }
                     let mut bottom_shafts = Vec::new();
-                    let has_center_inbound = u_inbound.iter().any(|p| {
-                        p.card_idx.is_some_and(|ci| cards_here.contains(&ci))
-                            && (p.x - col_x_start - w * 0.5).abs() < 1.5
-                    });
+                    let has_center_inbound =
+                        u_inbound.iter().chain(l_uba_inbound.iter()).any(|p| {
+                            p.card_idx.is_some_and(|ci| cards_here.contains(&ci))
+                                && (p.x - col_x_start - w * 0.5).abs() < 1.5
+                        });
                     if gap_mode != UbaGapMode::None && !has_center_inbound {
                         bottom_shafts.push(PortShaft {
                             rel_x: None,
@@ -2224,7 +2286,7 @@ impl EmdBoardView {
                             hot: false,
                         });
                     }
-                    for port in &u_inbound {
+                    for port in u_inbound.iter().chain(l_uba_inbound.iter()) {
                         if port.card_idx.is_some_and(|ci| cards_here.contains(&ci)) {
                             let (pa, phot) = port_style(port.join_idx);
                             bottom_shafts.push(PortShaft {
@@ -2262,6 +2324,29 @@ impl EmdBoardView {
                 let slice_type = self.state.slice_types.get(&s).map(String::as_str);
 
                 if cards_here.is_empty() {
+                    let bridge_y0 = self.layout.upper_conn_y + self.layout.upper_band.band_height - oy;
+                    let bridge_y1 = self.layout.lower_conn_y - oy;
+                    for port in self
+                        .layout
+                        .lower_band
+                        .inbound_ports
+                        .iter()
+                        .filter(|p| {
+                            p.si == si
+                                && p.card_idx
+                                    .and_then(|ci| self.state.cards.get(ci))
+                                    .is_some_and(|tc| tc.band == "uba")
+                        })
+                    {
+                        let (pa, _) = port_style(port.join_idx);
+                        out.push(paint_vertical_riser(
+                            port.x - ox,
+                            bridge_y0,
+                            bridge_y1,
+                            tile,
+                            pa,
+                        ));
+                    }
                     if self.editing && matches!(slice_type, None | Some("blank")) {
                         out.push(
                             div()
@@ -2481,7 +2566,12 @@ impl EmdBoardView {
                     .lower_band
                     .inbound_ports
                     .iter()
-                    .filter(|p| p.si == si)
+                    .filter(|p| {
+                        p.si == si
+                            && p.card_idx
+                                .and_then(|ci| self.state.cards.get(ci))
+                                .is_none_or(|tc| tc.band == "mba")
+                    })
                 {
                     let (pa, phot) = port_style(port.join_idx);
                     bot_shafts.push(PortShaft {
@@ -3755,6 +3845,23 @@ impl Render for EmdBoardView {
         self.viewport_h = f32::from(vp.height).max(240.0);
         self.clamp_scroll();
 
+        if self.active_replay.as_ref().is_some_and(|ar| ar.snap_pending) {
+            cx.on_next_frame(window, |this, _window, cx| {
+                if let Some(ar) = &mut this.active_replay
+                    && ar.snap_pending
+                    && ar.has_measured_rows()
+                    && let Some(tape) = this.layout.rmo_tapes.get(&ar.rmo_card_idx)
+                {
+                    ar.snap_pending = false;
+                    let snapped = ar.step_top(ar.step_idx, tape);
+                    if (ar.scroll_y - snapped).abs() > 0.5 {
+                        ar.scroll_y = snapped;
+                    }
+                    cx.notify();
+                }
+            });
+        }
+
         let vis = self.layout.visible_slices(self.scroll_x, self.viewport_w);
         let (filter, hot_sites, hot_maps) = self.current_highlight();
         let ox = self.scroll_x;
@@ -3783,6 +3890,8 @@ impl Render for EmdBoardView {
 
         // Interactive Dual-band connector GPU canvases (strictly clipped to [vis_x0, vis_x1])
         let band_w = (vis_x1 - vis_x0).max(1.0);
+        let conn_hover_active =
+            !self.editing && matches!(self.hover_target, Some(FocusTarget::Connector { .. }));
         if self.layout.slices > 0 {
             let tile = self.config.tile;
             let upper_y_top = self.layout.upper_conn_y;
@@ -3794,6 +3903,7 @@ impl Render for EmdBoardView {
                 .top(px(upper_y_top - oy))
                 .w(px(band_w))
                 .h(px(upper_h))
+                .when(conn_hover_active, |d| d.cursor_pointer())
                 .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                     if !*hovered && matches!(this.hover_target, Some(FocusTarget::Connector { .. })) {
                         this.schedule_hover(None, cx);
@@ -3803,10 +3913,8 @@ impl Render for EmdBoardView {
                     let band = this.layout.upper_band.clone();
                     this.handle_band_hover(
                         &band,
-                        vis_x0,
                         f32::from(ev.position.x),
                         f32::from(ev.position.y),
-                        upper_y_top,
                         cx,
                     );
                 }))
@@ -3815,14 +3923,16 @@ impl Render for EmdBoardView {
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         let pos_x = f32::from(ev.position.x);
                         let pos_y = f32::from(ev.position.y);
-                        let band_x = pos_x + this.scroll_x;
-                        let band_y = pos_y + this.scroll_y - upper_y_top;
+                        let board_x = pos_x + this.scroll_x;
+                        let board_y = pos_y + this.scroll_y;
                         let tol = (this.config.tile * 0.6).max(6.0);
-                        if !this.editing && this.layout.upper_band.hit_test(band_x, band_y, tol).is_some() {
+                        if !this.editing
+                            && this.layout.upper_band.hit_test(board_x, board_y, tol).is_some()
+                        {
                             cx.stop_propagation();
                             this.focus_handle.focus(window, cx);
                             let band = this.layout.upper_band.clone();
-                            this.handle_band_click(&band, pos_x, pos_y, upper_y_top, cx);
+                            this.handle_band_click(&band, pos_x, pos_y, cx);
                         }
                     }),
                 )
@@ -3846,6 +3956,7 @@ impl Render for EmdBoardView {
                 .top(px(lower_y_top - oy))
                 .w(px(band_w))
                 .h(px(lower_h))
+                .when(conn_hover_active, |d| d.cursor_pointer())
                 .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                     if !*hovered && matches!(this.hover_target, Some(FocusTarget::Connector { .. })) {
                         this.schedule_hover(None, cx);
@@ -3855,10 +3966,8 @@ impl Render for EmdBoardView {
                     let band = this.layout.lower_band.clone();
                     this.handle_band_hover(
                         &band,
-                        vis_x0,
                         f32::from(ev.position.x),
                         f32::from(ev.position.y),
-                        lower_y_top,
                         cx,
                     );
                 }))
@@ -3867,14 +3976,16 @@ impl Render for EmdBoardView {
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         let pos_x = f32::from(ev.position.x);
                         let pos_y = f32::from(ev.position.y);
-                        let band_x = pos_x + this.scroll_x;
-                        let band_y = pos_y + this.scroll_y - lower_y_top;
+                        let board_x = pos_x + this.scroll_x;
+                        let board_y = pos_y + this.scroll_y;
                         let tol = (this.config.tile * 0.6).max(6.0);
-                        if !this.editing && this.layout.lower_band.hit_test(band_x, band_y, tol).is_some() {
+                        if !this.editing
+                            && this.layout.lower_band.hit_test(board_x, board_y, tol).is_some()
+                        {
                             cx.stop_propagation();
                             this.focus_handle.focus(window, cx);
                             let band = this.layout.lower_band.clone();
-                            this.handle_band_click(&band, pos_x, pos_y, lower_y_top, cx);
+                            this.handle_band_click(&band, pos_x, pos_y, cx);
                         }
                     }),
                 )
@@ -3910,6 +4021,8 @@ impl Render for EmdBoardView {
                 oy,
                 self.viewport_w,
                 self.viewport_h,
+                self.layout.config.lane_gutter,
+                self.layout.config.wfl_h,
             );
             render_clipped_end_cues(&cues, self.hover_pointer, self.viewport_w, self.viewport_h)
         } else {

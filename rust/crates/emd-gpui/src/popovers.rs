@@ -23,6 +23,8 @@ pub fn collect_clipped_cues(
     scroll_y: f32,
     viewport_w: f32,
     viewport_h: f32,
+    gutter: f32,
+    wfl_h: f32,
 ) -> Vec<ClippedCueItem> {
     let mut seen_cards = Vec::new();
     for &jid in join_idxs {
@@ -53,11 +55,12 @@ pub fn collect_clipped_cues(
         let sy0 = rect.y - scroll_y;
         let sy1 = rect.bottom() - scroll_y;
 
-        let fully_visible = sx0 >= 0.0 && sx1 <= viewport_w && sy0 >= 0.0 && sy1 <= viewport_h;
+        let fully_visible =
+            sx0 >= gutter - 1.0 && sx1 <= viewport_w + 1.0 && sy0 >= wfl_h - 1.0 && sy1 <= viewport_h + 1.0;
         if fully_visible {
             continue;
         }
-        let on_left = if sx1 < 1.0 {
+        let on_left = if sx1 < gutter + 1.0 {
             true
         } else if sx0 > viewport_w - 1.0 {
             false

@@ -30,6 +30,7 @@ pub struct LocalVertical {
     pub from_card_idx: Option<usize>,
     pub to_card_idx: Option<usize>,
     pub dir_up: bool,
+    pub join_idx: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -127,8 +128,8 @@ impl ConnectorBand {
             .filter(move |p| p.x_max() >= vis_x0 - 32.0 && p.x_min() <= vis_x1 + 32.0)
     }
 
-    /// Hit-tests connector primitives in band-local `(board_x, band_local_y)` coordinates.
-    pub fn hit_test(&self, board_x: f32, band_y: f32, tol: f32) -> Option<ConnectorHit> {
+    /// Hit-tests connector primitives in board-absolute `(board_x, board_y)` coordinates.
+    pub fn hit_test(&self, board_x: f32, board_y: f32, tol: f32) -> Option<ConnectorHit> {
         for prim in self.visible_primitives(board_x - tol, board_x + tol) {
             if let ConnectorPrimitive::HRun {
                 y,
@@ -137,7 +138,7 @@ impl ConnectorBand {
                 join_idxs,
             } = prim
                 && !join_idxs.is_empty()
-                && (band_y - *y).abs() <= tol
+                && (board_y - *y).abs() <= tol
                 && board_x >= *x0 - tol
                 && board_x <= *x1 + tol
             {
@@ -158,10 +159,10 @@ impl ConnectorBand {
             } = prim
                 && board_x >= *x - tol * 0.5
                 && board_x <= *x + *size + tol * 0.5
-                && band_y >= *y - tol * 0.5
-                && band_y <= *y + *size + tol * 0.5
+                && board_y >= *y - tol * 0.5
+                && board_y <= *y + *size + tol * 0.5
             {
-                let dy_h = (band_y - (*y + *size * 0.5)).abs();
+                let dy_h = (board_y - (*y + *size * 0.5)).abs();
                 let dx_v = (board_x - (*x + *size * 0.5)).abs();
                 if dy_h <= dx_v && !h_join_idxs.is_empty() {
                     return Some(ConnectorHit {
@@ -192,12 +193,32 @@ impl ConnectorBand {
                 && !join_idxs.is_empty()
                 && board_x >= *x - tol * 0.5
                 && board_x <= *x + *size + tol * 0.5
-                && band_y >= *y - tol * 0.5
-                && band_y <= *y + *size + tol * 0.5
+                && board_y >= *y - tol * 0.5
+                && board_y <= *y + *size + tol * 0.5
             {
                 return Some(ConnectorHit {
                     join_idxs: join_idxs.clone(),
                     is_horizontal: true,
+                });
+            }
+        }
+        for prim in self.visible_primitives(board_x - tol, board_x + tol) {
+            if let ConnectorPrimitive::ArrowHead {
+                x,
+                y,
+                size,
+                join_idxs,
+                ..
+            } = prim
+                && !join_idxs.is_empty()
+                && board_x >= *x - tol * 0.5
+                && board_x <= *x + *size + tol * 0.5
+                && board_y >= *y - tol * 0.5
+                && board_y <= *y + *size + tol * 0.5
+            {
+                return Some(ConnectorHit {
+                    join_idxs: join_idxs.clone(),
+                    is_horizontal: false,
                 });
             }
         }
@@ -211,8 +232,8 @@ impl ConnectorBand {
             } = prim
                 && !join_idxs.is_empty()
                 && (board_x - *x).abs() <= tol
-                && band_y >= *y0 - tol
-                && band_y <= *y1 + tol
+                && board_y >= *y0 - tol
+                && board_y <= *y1 + tol
             {
                 return Some(ConnectorHit {
                     join_idxs: join_idxs.clone(),
@@ -375,6 +396,10 @@ pub fn route_band(
                     .collect()
             })
             .unwrap_or_default();
+        let vert_joins: Vec<usize> = local_by_si
+            .get(&si)
+            .map(|list| list.iter().filter_map(|lv| lv.join_idx).collect())
+            .unwrap_or_default();
 
         let in_count = in_to[si].len();
         let out_count = out_from[si].len();
@@ -413,7 +438,7 @@ pub fn route_band(
                 if has_vert {
                     obs.push(VerticalObstacle {
                         tile_x: cx_tile,
-                        v_join_idxs: Vec::new(),
+                        v_join_idxs: vert_joins.clone(),
                         v_local_cards: vert_cards.clone(),
                     });
                 }
@@ -491,7 +516,7 @@ pub fn route_band(
                 y_top + band_height,
                 &hop_ys_at(cx_tile),
                 tile,
-                Vec::new(),
+                vert_joins.clone(),
                 vert_cards.clone(),
             );
         }
@@ -747,22 +772,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hit_test_matches_hrun_and_vshaft_and_ignores_empty_space() {
+    fn hit_test_matches_hrun_and_vshaft_in_board_coords_and_ignores_empty_space() {
         let band = ConnectorBand {
             band_count: 1,
-            band_height: 36.0,
-            y_top: 100.0,
+            band_height: 48.0,
+            y_top: 400.0,
             primitives: vec![
                 ConnectorPrimitive::HRun {
-                    y: 12.0,
+                    y: 424.0,
                     x0: 40.0,
                     x1: 180.0,
                     join_idxs: vec![3],
                 },
                 ConnectorPrimitive::VShaft {
                     x: 40.0,
-                    y0: 12.0,
-                    y1: 36.0,
+                    y0: 424.0,
+                    y1: 448.0,
                     join_idxs: vec![7],
                     local_cards: Vec::new(),
                 },
@@ -771,19 +796,19 @@ mod tests {
         };
 
         assert_eq!(
-            band.hit_test(100.0, 12.0, 6.0),
+            band.hit_test(100.0, 424.0, 6.0),
             Some(ConnectorHit {
                 join_idxs: vec![3],
                 is_horizontal: true,
             })
         );
         assert_eq!(
-            band.hit_test(40.0, 28.0, 6.0),
+            band.hit_test(40.0, 440.0, 6.0),
             Some(ConnectorHit {
                 join_idxs: vec![7],
                 is_horizontal: false,
             })
         );
-        assert_eq!(band.hit_test(10.0, 10.0, 4.0), None);
+        assert_eq!(band.hit_test(10.0, 410.0, 4.0), None);
     }
 }

@@ -542,3 +542,97 @@ fn many_inbound_arrows_never_overflow_rmo_card_at_any_tile_size() {
         }
     }
 }
+
+#[test]
+fn err_to_scr_bridges_lower_and_upper_bands() {
+    use emd_layout::ConnectorPrimitive;
+
+    let evs = vec![
+        BoardEvent::UserAdded {
+            name: "Jordan".into(),
+            lane: None,
+        },
+        BoardEvent::ServiceAdded {
+            name: "Svc".into(),
+            lane: None,
+        },
+        BoardEvent::WorkflowAdded {
+            goal: "W1".into(),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".into()),
+            at: Some(1),
+            auto_placeholder: Some(false),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("nav".into()),
+            at: Some(2),
+            auto_placeholder: Some(false),
+        },
+        BoardEvent::CardAdded {
+            id: Some("err-1".into()),
+            slc: Some(1),
+            band: Some("lba".into()),
+            lane: Some("svc".into()),
+            kind: Some("err".into()),
+            title: "Name Required".into(),
+            props: vec![Prop {
+                name: "message".into(),
+                value: "Name is required".into(),
+            }],
+            collections: Vec::new(),
+            wire: None,
+            emd_gwt_id: None,
+        },
+        BoardEvent::CardAdded {
+            id: Some("scr-2".into()),
+            slc: Some(2),
+            band: Some("uba".into()),
+            lane: Some("jordan".into()),
+            kind: Some("scr".into()),
+            title: "Signup Form".into(),
+            props: Vec::new(),
+            collections: Vec::new(),
+            wire: Some(WireNode::Col {
+                children: vec![WireNode::Label {
+                    caption: String::new(),
+                    text: "Name is required".into(),
+                    data_prop: "message".into(),
+                    data_class: String::new(),
+                }],
+            }),
+            emd_gwt_id: None,
+        },
+        BoardEvent::JoinAdded {
+            from_id: "err-1".into(),
+            to_id: "scr-2".into(),
+        },
+    ];
+
+    let st = BoardState::project_events(&evs);
+    let scr_idx = *st.card_by_id.get("scr-2").unwrap();
+    let replay = RmoReplayIndex::build(&st);
+    let layout = BoardLayout::compute(&st, &replay, &LayoutConfig::default());
+
+    assert!(
+        layout
+            .lower_band
+            .inbound_ports
+            .iter()
+            .any(|p| p.si == 1 && p.card_idx == Some(scr_idx)),
+        "expected lower_band inbound port targeting UBA scr-2"
+    );
+    let has_upper_bridge = layout.upper_band.primitives.iter().any(|p| {
+        matches!(
+            p,
+            ConnectorPrimitive::VShaft { join_idxs, local_cards, .. }
+                if join_idxs.contains(&0) && local_cards.contains(&scr_idx)
+        )
+    });
+    assert!(
+        has_upper_bridge,
+        "expected upper_band VShaft bridging ERR -> SCR on SLC2 tagged with join_idx 0"
+    );
+}

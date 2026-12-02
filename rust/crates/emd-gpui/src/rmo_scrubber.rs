@@ -1,5 +1,5 @@
 use crate::theme::{
-    border_subtle, evt_bg, evt_hdr, prop_hot_bg, prop_hot_border, text_muted, text_primary,
+    border_subtle, evt_bg, evt_hdr, prop_hot_bg, text_muted, text_primary,
 };
 use emd_core::{Collection, GwtCard, Prop, RmoFamilyReplay};
 use emd_layout::{Rect, RmoTapeLayout, collection_col_widths};
@@ -9,7 +9,9 @@ use gpui_kit::{
     MouseDownEvent, ParentElement, PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent,
     StatefulInteractiveElement, Styled, Window, canvas, deferred, div, hsla, px, rgb,
 };
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 
 #[derive(Debug, Clone)]
 pub struct ActiveReplay {
@@ -19,6 +21,60 @@ pub struct ActiveReplay {
     pub dragging: bool,
     pub drag_moved: bool,
     pub drag_last_y: f32,
+    pub tape_origin_y: Rc<Cell<f32>>,
+    pub measured_rows: Rc<RefCell<Vec<(f32, f32)>>>,
+    pub snap_pending: bool,
+}
+
+impl ActiveReplay {
+    pub fn has_measured_rows(&self) -> bool {
+        let rows = self.measured_rows.borrow();
+        !rows.is_empty() && rows.iter().any(|&(_, h)| h > 1.0)
+    }
+
+    pub fn step_top(&self, step_idx: usize, tape: &RmoTapeLayout) -> f32 {
+        let rows = self.measured_rows.borrow();
+        if let Some(&(rel_y, h)) = rows.get(step_idx)
+            && h > 1.0
+        {
+            return (rel_y - rows.first().map(|r| r.0).unwrap_or(0.0)).max(0.0);
+        }
+        tape.step_offsets.get(step_idx).copied().unwrap_or(0.0)
+    }
+
+    pub fn max_scroll(&self, tape: &RmoTapeLayout) -> f32 {
+        let rows = self.measured_rows.borrow();
+        if let Some(&(first_y, fh)) = rows.first()
+            && let Some(&(last_y, lh)) = rows.last()
+            && fh > 1.0
+            && lh > 1.0
+        {
+            return (last_y - first_y).max(0.0);
+        }
+        tape.max_y()
+    }
+
+    pub fn step_at_y(&self, scroll_y: f32, tape: &RmoTapeLayout) -> usize {
+        let rows = self.measured_rows.borrow();
+        if let Some(&(first_y, fh)) = rows.first()
+            && fh > 1.0
+        {
+            let target_y = first_y + scroll_y + 12.0;
+            let mut best = 0usize;
+            for (i, &(ry, rh)) in rows.iter().enumerate() {
+                if rh <= 1.0 {
+                    continue;
+                }
+                if ry <= target_y {
+                    best = i;
+                } else {
+                    break;
+                }
+            }
+            return best;
+        }
+        tape.step_at_y(scroll_y)
+    }
 }
 
 /// Draws the web clock SVG icon (`circle r=9 + hands 12 7v5l3 2`) as crisp GPU vector paths.
@@ -164,9 +220,7 @@ where
                     .py(px(1.0 * scale))
                     .rounded(px(3.0))
                     .text_size(px(txt_sz))
-                    .when(is_hot, |d| {
-                        d.bg(prop_hot_bg()).border_1().border_color(prop_hot_border())
-                    })
+                    .when(is_hot, |d| d.bg(prop_hot_bg()))
                     .when(trace_active && !is_hot, |d| d.opacity(0.35))
                     .child(div().text_color(text_muted()).child(p.name.clone()))
                     .child(
@@ -340,9 +394,7 @@ where
                     .px(px(4.5 * scale))
                     .py(px(2.0 * scale))
                     .when(ci + 1 < n_cols, |d| d.border_r_1().border_color(rule))
-                    .when(is_hot, |d| {
-                        d.bg(prop_hot_bg()).border_1().border_color(prop_hot_border())
-                    })
+                    .when(is_hot, |d| d.bg(prop_hot_bg()))
                     .when(trace_active && !is_hot, |d| d.opacity(0.35))
                     .text_size(px(sm))
                     .font_weight(gpui_kit::FontWeight::BOLD)
@@ -425,6 +477,8 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
     let tape_x = if flipped { arrow_space } else { 0.0 };
     let arrow_x = if flipped { 0.0 } else { tape_w + arrow_gap };
 
+    let tape_origin_y = replay.tape_origin_y.clone();
+    let measured_rows_for_col = replay.measured_rows.clone();
     let step_rows = family.steps.iter().enumerate().map(|(idx, step)| {
         let is_selected = idx == replay.step_idx;
         let opacity = if step.is_blank {
@@ -494,8 +548,29 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
             div().child(format!("Step {idx}")).into_any_element()
         };
 
+        let origin_ref = tape_origin_y.clone();
+        let rows_ref = measured_rows_for_col.clone();
+        let row_measure = canvas(
+            move |bounds, _window, _cx| {
+                let mut rows = rows_ref.borrow_mut();
+                if idx < rows.len() {
+                    rows[idx] = (
+                        f32::from(bounds.origin.y) - origin_ref.get(),
+                        f32::from(bounds.size.height),
+                    );
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .left_0()
+        .top_0()
+        .w(px(0.0))
+        .h_full();
+
         div()
             .id(("rmo-step", idx))
+            .relative()
             .w_full()
             .rounded(px(4.0))
             .p(px(2.0 * s))
@@ -507,8 +582,22 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
                     on_seek_step(this, idx, window, cx);
                 }),
             )
+            .child(row_measure)
             .child(inner)
     });
+
+    let origin_col_ref = replay.tape_origin_y.clone();
+    let origin_col_measure = canvas(
+        move |bounds, _window, _cx| {
+            origin_col_ref.set(f32::from(bounds.origin.y));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .w(px(0.0))
+    .h(px(0.0));
 
     let tape_col = div()
         .id("emd-rmo-replay-col")
@@ -540,13 +629,14 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
             };
             on_scroll_tape(this, dy, window, cx);
         }))
+        .child(origin_col_measure)
         .children(step_rows);
 
     let pin_color: Hsla = rgb(0x6a9e7c).into();
     let pin_arrow = div()
         .absolute()
         .left(px(arrow_x))
-        .top(px(5.0 * s))
+        .top(px(9.0 * s))
         .w(px(arrow_w))
         .h(px(arrow_h))
         .child(

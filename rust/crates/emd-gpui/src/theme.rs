@@ -92,6 +92,10 @@ pub fn rmo_data_fill() -> Hsla {
     rgb(0xd2f1d9).into()
 }
 
+pub fn err_data_fill() -> Hsla {
+    rgb(0xfcd9d9).into()
+}
+
 pub fn connector_ink(alpha: f32) -> Hsla {
     hsla(0.0, 0.0, 0.11, alpha.clamp(0.05, 1.0))
 }

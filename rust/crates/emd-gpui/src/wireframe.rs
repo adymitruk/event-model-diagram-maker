@@ -1,5 +1,5 @@
 use crate::theme::{
-    com_data_fill, prop_hot_bg, prop_hot_border, rmo_data_fill, scr_bg, wire_ink,
+    com_data_fill, err_data_fill, prop_hot_bg, rmo_data_fill, scr_bg, wire_ink,
 };
 use emd_core::{TableCell, WireNode};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -14,6 +14,8 @@ fn data_fill(data_class: &str) -> Option<Hsla> {
         Some(com_data_fill())
     } else if data_class.contains("rmo-data") {
         Some(rmo_data_fill())
+    } else if data_class.contains("err-data") {
+        Some(err_data_fill())
     } else {
         None
     }
@@ -216,6 +218,7 @@ struct WireRenderCtx<'a, 'b, V, H, C> {
     interactive: bool,
     has_explicit_props: bool,
     hot_sites: Option<&'a HashSet<(usize, String, String)>>,
+    err_props: Option<&'a HashSet<(String, String)>>,
     next_id: usize,
     cx: &'a mut Context<'b, V>,
     on_hover_prop: H,
@@ -233,6 +236,23 @@ where
         ("wire-prop", self.card_idx * 10_000 + id)
     }
 
+    fn resolve_fill(&self, data_class: &str, prop: &str, val: &str) -> Option<Hsla> {
+        if let Some(bg) = data_fill(data_class) {
+            return Some(bg);
+        }
+        let p = prop.trim();
+        let v = val.trim();
+        if !p.is_empty()
+            && !v.is_empty()
+            && self
+                .err_props
+                .is_some_and(|set| set.contains(&(p.to_string(), v.to_string())))
+        {
+            return Some(err_data_fill());
+        }
+        None
+    }
+
     fn apply_prop(
         &mut self,
         el: Stateful<Div>,
@@ -248,9 +268,7 @@ where
         let dimmed = self.hot_sites.is_some() && !is_hot;
 
         let mut styled = el
-            .when(is_hot, |d| {
-                d.bg(prop_hot_bg()).border_1().border_color(prop_hot_border())
-            })
+            .when(is_hot, |d| d.bg(prop_hot_bg()))
             .when(dimmed, |d| d.opacity(0.35));
 
         if self.interactive {
@@ -537,6 +555,7 @@ pub fn render_wireframe_interactive<V: Render + 'static>(
     scale: f32,
     interactive: bool,
     hot_sites: Option<&HashSet<(usize, String, String)>>,
+    err_props: Option<&HashSet<(String, String)>>,
     cx: &mut Context<V>,
     on_hover_prop: impl Fn(&mut V, bool, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
     on_click_prop: impl Fn(&mut V, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
@@ -547,6 +566,7 @@ pub fn render_wireframe_interactive<V: Render + 'static>(
         interactive,
         has_explicit_props: has_explicit,
         hot_sites,
+        err_props,
         next_id: 0,
         cx,
         on_hover_prop,
@@ -647,7 +667,7 @@ where
                 .rounded(px(3.0))
                 .text_size(px(sm_font))
                 .child(text.clone());
-            if let Some(bg) = data_fill(data_class) {
+            if let Some(bg) = ctx.resolve_fill(data_class, data_prop, text) {
                 val = val.bg(bg);
             }
             let val_el = ctx.apply_prop(val, data_prop.trim().to_string(), text.trim().to_string());
@@ -689,7 +709,9 @@ where
                 .rounded(px(3.0 * scale))
                 .min_h(px(20.0 * scale))
                 .text_size(px(sm_font))
-                .bg(data_fill(data_class).unwrap_or_else(scr_bg))
+                .bg(ctx
+                    .resolve_fill(data_class, &prop_name, value)
+                    .unwrap_or_else(scr_bg))
                 .child(value.clone());
             if value.is_empty() {
                 box_el = box_el.text_color(rgb(0x9ca3af)).child(" ");
@@ -736,7 +758,9 @@ where
                 .border_1()
                 .border_color(ink)
                 .rounded(px(3.0 * scale))
-                .bg(data_fill(data_class).unwrap_or_else(scr_bg))
+                .bg(ctx
+                    .resolve_fill(data_class, &prop_name, &val_str)
+                    .unwrap_or_else(scr_bg))
                 .text_size(px(sm_font))
                 .child(selected.clone())
                 .child("▾");
@@ -770,7 +794,7 @@ where
                 .py(px(1.5))
                 .rounded(px(3.0))
                 .text_size(px(sm_font));
-            if let Some(bg) = data_fill(data_class) {
+            if let Some(bg) = ctx.resolve_fill(data_class, data_prop, &val_str) {
                 pill = pill.bg(bg);
             }
             ctx.apply_prop(pill.child(mark).child(txt), data_prop.trim().to_string(), val_str)
@@ -788,7 +812,7 @@ where
                 .rounded(px(2.0))
                 .text_size(px(sm_font))
                 .child(text.clone());
-            if let Some(bg) = data_fill(data_class) {
+            if let Some(bg) = ctx.resolve_fill(data_class, data_prop, text) {
                 sp = sp.bg(bg);
             }
             ctx.apply_prop(sp, data_prop.trim().to_string(), text.trim().to_string())
@@ -867,7 +891,7 @@ where
                             .py(px(2.0))
                             .text_size(px(sm_font))
                             .child(txt);
-                        if let Some(bg) = data_fill(dc) {
+                        if let Some(bg) = ctx.resolve_fill(dc, &prop_name, &prop_val) {
                             td = td.bg(bg);
                         }
                         ctx.apply_prop(td, prop_name, prop_val)
