@@ -2,9 +2,14 @@ use crate::theme::connector_ink;
 use emd_core::BitSet;
 use emd_layout::{ConnectorBand, ConnectorPrimitive, ElbowKind};
 use gpui_kit::{
-    App, AnyElement, Bounds, IntoElement, ParentElement, PathBuilder, Pixels, Point, Styled,
-    Window, canvas, fill, px, size,
+    App, AnyElement, Bounds, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point,
+    Styled, Window, canvas, fill, px, size,
 };
+
+#[inline]
+fn snap_px(v: f32) -> f32 {
+    v.round()
+}
 
 #[inline]
 fn stroke_w_for_tile(tile: f32) -> f32 {
@@ -59,8 +64,8 @@ pub fn paint_band_canvas(
     canvas(
         move |_bounds, _window, _cx| (),
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
-            let bx = f32::from(bounds.origin.x) - origin_x;
-            let by = f32::from(bounds.origin.y) - band_y_top;
+            let bx = snap_px(f32::from(bounds.origin.x) - origin_x);
+            let by = snap_px(f32::from(bounds.origin.y) - band_y_top);
 
             for prim in band.visible_primitives(vis_x0, vis_x1) {
                 match prim {
@@ -71,11 +76,13 @@ pub fn paint_band_canvas(
                         join_idxs,
                     } => {
                         let col = connector_ink(filter.alpha_for(join_idxs, &[]));
-                        let py = (by + *y).round();
+                        let px0 = snap_px(bx + *x0);
+                        let px1 = snap_px(bx + *x1);
+                        let py = snap_px(by + *y);
                         window.paint_quad(fill(
                             Bounds {
-                                origin: Point::new(px(bx + *x0), px(py - stroke_w * 0.5)),
-                                size: size(px((*x1 - *x0).max(1.0)), px(stroke_w)),
+                                origin: Point::new(px(px0), px(py - stroke_w * 0.5)),
+                                size: size(px((px1 - px0).max(1.0)), px(stroke_w)),
                             },
                             col,
                         ));
@@ -88,11 +95,13 @@ pub fn paint_band_canvas(
                         local_cards,
                     } => {
                         let col = connector_ink(filter.alpha_for(join_idxs, local_cards));
-                        let px_c = (bx + *x).round();
+                        let px_c = snap_px(bx + *x);
+                        let py0 = snap_px(by + *y0);
+                        let py1 = snap_px(by + *y1);
                         window.paint_quad(fill(
                             Bounds {
-                                origin: Point::new(px(px_c - stroke_w * 0.5), px(by + *y0)),
-                                size: size(px(stroke_w), px((*y1 - *y0).max(1.0))),
+                                origin: Point::new(px(px_c - stroke_w * 0.5), px(py0)),
+                                size: size(px(stroke_w), px((py1 - py0).max(1.0))),
                             },
                             col,
                         ));
@@ -107,27 +116,31 @@ pub fn paint_band_canvas(
                         let col = connector_ink(filter.alpha_for(join_idxs, &[]));
                         let half = *sz * 0.5;
                         let r = (*sz * 0.25).min(half);
-                        let cx = (bx + *x + half).round();
-                        let cy = (by + *y + half).round();
+                        let x_l = snap_px(bx + *x);
+                        let x_r = snap_px(bx + *x + *sz);
+                        let y_t = snap_px(by + *y);
+                        let y_b = snap_px(by + *y + *sz);
+                        let cx = snap_px(bx + *x + half);
+                        let cy = snap_px(by + *y + half);
                         let mut pb = PathBuilder::stroke(px(stroke_w));
                         match kind {
                             ElbowKind::BottomRight => {
-                                pb.move_to(Point::new(px(cx), px(by + *y + *sz)));
+                                pb.move_to(Point::new(px(cx), px(y_b)));
                                 pb.line_to(Point::new(px(cx), px(cy + r)));
                                 pb.curve_to(
                                     Point::new(px(cx + r), px(cy)),
                                     Point::new(px(cx), px(cy)),
                                 );
-                                pb.line_to(Point::new(px(bx + *x + *sz), px(cy)));
+                                pb.line_to(Point::new(px(x_r), px(cy)));
                             }
                             ElbowKind::TopLeft => {
-                                pb.move_to(Point::new(px(bx + *x), px(cy)));
+                                pb.move_to(Point::new(px(x_l), px(cy)));
                                 pb.line_to(Point::new(px(cx - r), px(cy)));
                                 pb.curve_to(
                                     Point::new(px(cx), px(cy - r)),
                                     Point::new(px(cx), px(cy)),
                                 );
-                                pb.line_to(Point::new(px(cx), px(by + *y)));
+                                pb.line_to(Point::new(px(cx), px(y_t)));
                             }
                         }
                         if let Ok(path) = pb.build() {
@@ -143,14 +156,18 @@ pub fn paint_band_canvas(
                         v_local_cards,
                     } => {
                         let half = *sz * 0.5;
-                        let vx = (bx + *x + half).round();
-                        let hy = (by + *y + half).round();
+                        let x_l = snap_px(bx + *x);
+                        let x_r = snap_px(bx + *x + *sz);
+                        let y_t = snap_px(by + *y);
+                        let y_b = snap_px(by + *y + *sz);
+                        let vx = snap_px(bx + *x + half);
+                        let hy = snap_px(by + *y + half);
 
                         let vcol = connector_ink(filter.alpha_for(v_join_idxs, v_local_cards));
                         window.paint_quad(fill(
                             Bounds {
-                                origin: Point::new(px(vx - stroke_w * 0.5), px(by + *y)),
-                                size: size(px(stroke_w), px(*sz)),
+                                origin: Point::new(px(vx - stroke_w * 0.5), px(y_t)),
+                                size: size(px(stroke_w), px((y_b - y_t).max(1.0))),
                             },
                             vcol,
                         ));
@@ -158,14 +175,14 @@ pub fn paint_band_canvas(
                         let hcol = connector_ink(filter.alpha_for(h_join_idxs, &[]));
                         let r = *sz * 0.3;
                         let mut pb = PathBuilder::stroke(px(stroke_w));
-                        pb.move_to(Point::new(px(bx + *x), px(hy)));
+                        pb.move_to(Point::new(px(x_l), px(hy)));
                         pb.line_to(Point::new(px(vx - r), px(hy)));
                         let arc_segs = 12usize;
                         for step in 1..=arc_segs {
                             let t = (step as f32 / arc_segs as f32) * std::f32::consts::PI;
                             pb.line_to(Point::new(px(vx - r * t.cos()), px(hy - r * t.sin())));
                         }
-                        pb.line_to(Point::new(px(bx + *x + *sz), px(hy)));
+                        pb.line_to(Point::new(px(x_r), px(hy)));
                         if let Ok(path) = pb.build() {
                             window.paint_path(path, hcol);
                         }
@@ -178,8 +195,10 @@ pub fn paint_band_canvas(
                         join_idxs,
                     } => {
                         let col = connector_ink(filter.alpha_for(join_idxs, &[]));
-                        let cx = (bx + *x + *sz * 0.5).round();
-                        let tip_y = if *up { by + *y + 0.5 } else { by + *y + *sz - 0.5 };
+                        let cx = snap_px(bx + *x + *sz * 0.5);
+                        let y_t = snap_px(by + *y);
+                        let y_b = snap_px(by + *y + *sz);
+                        let tip_y = if *up { y_t + 0.5 } else { y_b - 0.5 };
                         let base_y = if *up { tip_y + arrow_h } else { tip_y - arrow_h };
                         let mut pb = PathBuilder::fill();
                         pb.add_polygon(
@@ -212,16 +231,15 @@ fn paint_port_shafts_canvas(shafts: Vec<PortShaft>, tile: f32) -> gpui_kit::Canv
     canvas(
         move |_bounds, _window, _cx| (),
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
-            let y0 = f32::from(bounds.origin.y);
-            let h = f32::from(bounds.size.height);
-            let y1 = y0 + h;
-            let origin_x = f32::from(bounds.origin.x);
+            let y0 = snap_px(f32::from(bounds.origin.y));
+            let y1 = snap_px(f32::from(bounds.origin.y) + f32::from(bounds.size.height));
+            let origin_x = snap_px(f32::from(bounds.origin.x));
             let half_w = f32::from(bounds.size.width) * 0.5;
 
             for sh in &shafts {
                 let _ = sh.hot;
                 let col = connector_ink(sh.alpha);
-                let cx = (origin_x + sh.rel_x.unwrap_or(half_w)).round();
+                let cx = snap_px(origin_x + sh.rel_x.unwrap_or(half_w));
                 let line_y0 = if sh.arrow_up { (y0 + trim).min(y1) } else { y0 };
                 let line_y1 = if sh.arrow_down { (y1 - trim).max(line_y0) } else { y1 };
 
@@ -285,20 +303,23 @@ pub fn paint_ports_gap_flex(min_h: f32, tile: f32, shafts: Vec<PortShaft>) -> An
 
 /// Paints a pixel-exact vertical riser span inside the LBA grid for cross-join outbound ports.
 pub fn paint_vertical_riser(x: f32, y0: f32, y1: f32, tile: f32, alpha: f32) -> AnyElement {
-    let h = (y1 - y0).max(1.0);
+    let snapped_x = snap_px(x);
+    let sy0 = snap_px(y0);
+    let sy1 = snap_px(y1);
+    let h = (sy1 - sy0).max(1.0);
     let col = connector_ink(alpha);
     let stroke_w = stroke_w_for_tile(tile);
     gpui_kit::div()
         .absolute()
-        .left(px(x.round() - 3.0))
-        .top(px(y0))
+        .left(px(snapped_x - 3.0))
+        .top(px(sy0))
         .w(px(6.0))
         .h(px(h))
         .child(
             canvas(
                 move |_bounds, _window, _cx| (),
                 move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
-                    let cx = (f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5).round();
+                    let cx = snap_px(f32::from(bounds.origin.x) + 3.0);
                     window.paint_quad(fill(
                         Bounds {
                             origin: Point::new(px(cx - stroke_w * 0.5), bounds.origin.y),
@@ -311,4 +332,63 @@ pub fn paint_vertical_riser(x: f32, y0: f32, y1: f32, tile: f32, alpha: f32) -> 
             .size_full(),
         )
         .into_any_element()
+}
+
+/// Paints the Web-faithful horizontal blue workflow arrow (`.wfl::before` / `.wfl.continues::before`).
+pub fn paint_wfl_arrow(
+    width: f32,
+    pad_left: f32,
+    continues_right: bool,
+    color: Hsla,
+) -> AnyElement {
+    canvas(
+        move |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let x_start = f32::from(bounds.origin.x) + pad_left;
+            let x_end = f32::from(bounds.origin.x) + f32::from(bounds.size.width);
+            let mid_y =
+                (f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5).round();
+            if x_end <= x_start + 1.0 {
+                return;
+            }
+
+            if continues_right || (x_end - x_start) <= 16.0 {
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: Point::new(px(x_start), px(mid_y - 2.0)),
+                        size: size(px((x_end - x_start).max(1.0)), px(4.0)),
+                    },
+                    color,
+                ));
+                return;
+            }
+
+            let tip_x = (x_end - 6.0).max(x_start + 14.0);
+            let neck_x = (tip_x - 14.0).max(x_start);
+            if neck_x > x_start {
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: Point::new(px(x_start), px(mid_y - 2.0)),
+                        size: size(px(neck_x - x_start), px(4.0)),
+                    },
+                    color,
+                ));
+            }
+            let mut pb = PathBuilder::fill();
+            pb.add_polygon(
+                &[
+                    Point::new(px(neck_x), px(mid_y - 8.0)),
+                    Point::new(px(tip_x), px(mid_y)),
+                    Point::new(px(neck_x), px(mid_y + 8.0)),
+                ],
+                true,
+            );
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(width))
+    .h(px(24.0))
+    .into_any_element()
 }

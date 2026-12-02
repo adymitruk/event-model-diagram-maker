@@ -636,3 +636,122 @@ fn err_to_scr_bridges_lower_and_upper_bands() {
         "expected upper_band VShaft bridging ERR -> SCR on SLC2 tagged with join_idx 0"
     );
 }
+
+#[test]
+fn layout_geometry_is_even_integer_aligned() {
+    use emd_core::parse_events_json;
+    use emd_layout::ConnectorPrimitive;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let out = Command::new("node")
+        .current_dir(&repo_root)
+        .args([
+            "-e",
+            "const fs=require('fs'),c=require('./diagram/compile.js');process.stdout.write(JSON.stringify(c.emdToEvents(fs.readFileSync('projects/unconference-organizer/EMD.md','utf8'))));",
+        ])
+        .output()
+        .expect("run node to emit unconference events");
+    assert!(
+        out.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json = String::from_utf8(out.stdout).expect("utf8 json");
+    let evs = parse_events_json(&json).expect("parse unconference events");
+    let st = BoardState::project_events(&evs);
+    let replay = RmoReplayIndex::build(&st);
+
+    for scale in [0.7f32, 1.0, 1.3] {
+        for tile in [8.0f32, 12.0, 16.0, 24.0] {
+            let cfg = LayoutConfig {
+                scale,
+                tile,
+                ..LayoutConfig::default()
+            };
+            let layout = BoardLayout::compute(&st, &replay, &cfg);
+            assert!(layout.slices > 0);
+            for (i, &x) in layout.col_x.iter().enumerate() {
+                assert_eq!(
+                    x.fract(),
+                    0.0,
+                    "scale={scale} tile={tile} col_x[{i}]={x} is not integer"
+                );
+            }
+            for (si, &w) in layout.col_w.iter().enumerate() {
+                assert_eq!(
+                    w % 2.0,
+                    0.0,
+                    "scale={scale} tile={tile} col_w[{si}]={w} is not an even integer"
+                );
+                let cx = layout.col_cx(si);
+                assert_eq!(
+                    cx.fract(),
+                    0.0,
+                    "scale={scale} tile={tile} col_cx({si})={cx} is not integer"
+                );
+            }
+            for &y in layout
+                .uba_y
+                .iter()
+                .chain(std::iter::once(&layout.upper_conn_y))
+                .chain(std::iter::once(&layout.mba_y))
+                .chain(std::iter::once(&layout.lower_conn_y))
+                .chain(layout.lba_y.iter())
+                .chain(std::iter::once(&layout.gwt_y))
+                .chain(std::iter::once(&layout.upper_band.band_height))
+                .chain(std::iter::once(&layout.lower_band.band_height))
+            {
+                assert_eq!(
+                    y.fract(),
+                    0.0,
+                    "scale={scale} tile={tile} vertical coordinate/height {y} is not integer"
+                );
+            }
+
+            // Local VShafts (empty join_idxs) sit at exact col_cx(si), and every
+            // outbound/inbound BandPort X matches a VShaft/Elbow/Hop center in the band.
+            for (band_name, band) in [
+                ("upper", &layout.upper_band),
+                ("lower", &layout.lower_band),
+            ] {
+                for prim in &band.primitives {
+                    if let ConnectorPrimitive::VShaft { x, join_idxs, .. } = prim
+                        && join_idxs.is_empty()
+                    {
+                        let on_center = (0..layout.slices)
+                            .any(|si| (layout.col_cx(si) - *x).abs() < 1e-4);
+                        assert!(
+                            on_center,
+                            "{band_name} scale={scale} tile={tile} local VShaft x={x} not on any col_cx"
+                        );
+                    }
+                }
+                for port in band.outbound_ports.iter().chain(band.inbound_ports.iter()) {
+                    let has_matching_prim = band.primitives.iter().any(|p| match p {
+                        ConnectorPrimitive::VShaft { x, .. } => (*x - port.x).abs() < 1e-4,
+                        ConnectorPrimitive::Elbow { x, size, .. }
+                        | ConnectorPrimitive::Hop { x, size, .. }
+                        | ConnectorPrimitive::ArrowHead { x, size, .. } => {
+                            ((*x + *size * 0.5) - port.x).abs() < 1e-4
+                        }
+                        ConnectorPrimitive::HRun { .. } => false,
+                    });
+                    assert!(
+                        has_matching_prim,
+                        "{band_name} scale={scale} tile={tile} BandPort x={} has no aligned primitive",
+                        port.x
+                    );
+                }
+            }
+        }
+    }
+}

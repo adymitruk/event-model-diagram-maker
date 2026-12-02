@@ -270,14 +270,16 @@ fn estimate_gwt_card_size(c: &GwtCard, scale: f32) -> (f32, f32) {
 impl BoardLayout {
     pub fn compute(state: &BoardState, replay_index: &RmoReplayIndex, config: &LayoutConfig) -> Self {
         let s_scale = config.scale.max(0.2);
-        let tile = config.tile.max(4.0);
+        let tile = config.tile.round().max(4.0);
+        let lane_gutter = config.lane_gutter.round();
+        let wfl_h = config.wfl_h.round();
         let slices = state.slices;
         let corridors = CorridorPlan::compute(state);
 
         if slices == 0 {
-            let uba_row_h = (88.0 * s_scale).max(48.0);
-            let lba_row_h = (100.0 * s_scale).max(64.0);
-            let mut cur_y = config.wfl_h;
+            let uba_row_h = (88.0 * s_scale).max(48.0).ceil();
+            let lba_row_h = (100.0 * s_scale).max(64.0).ceil();
+            let mut cur_y = wfl_h;
             let mut uba_y = Vec::with_capacity(state.usrs.len());
             let mut uba_h = Vec::with_capacity(state.usrs.len());
             for _ in &state.usrs {
@@ -289,7 +291,7 @@ impl BoardLayout {
             let upper_band_h = tile * 3.0;
             cur_y += upper_band_h;
             let mba_y = cur_y;
-            let mba_h = (120.0 * s_scale).max(80.0);
+            let mba_h = (120.0 * s_scale).max(80.0).ceil();
             cur_y += mba_h;
             let lower_conn_y = cur_y;
             let lower_band_h = tile * 3.0;
@@ -302,14 +304,14 @@ impl BoardLayout {
                 cur_y += lba_row_h;
             }
             let gwt_y = cur_y;
-            let gwt_h = 40.0 * s_scale;
+            let gwt_h = (40.0 * s_scale).ceil();
             let board_h = (cur_y + gwt_h + 80.0).max(400.0);
 
             return Self {
                 config: config.clone(),
                 slices: 0,
                 col_w: Vec::new(),
-                col_x: vec![config.lane_gutter],
+                col_x: vec![lane_gutter],
                 wfl_y: 0.0,
                 uba_y,
                 uba_h,
@@ -331,7 +333,7 @@ impl BoardLayout {
                 lba_h,
                 gwt_y,
                 gwt_h,
-                board_w: config.lane_gutter + 400.0,
+                board_w: lane_gutter + 400.0,
                 board_h,
                 card_rects: Vec::new(),
                 cell_cards: HashMap::new(),
@@ -470,8 +472,12 @@ impl BoardLayout {
             }
         }
 
+        for w in &mut col_w {
+            *w = (*w * 0.5).ceil() * 2.0;
+        }
+
         let mut col_x = Vec::with_capacity(slices + 1);
-        let mut cur_x = config.lane_gutter;
+        let mut cur_x = lane_gutter;
         col_x.push(cur_x);
         for &w in &col_w {
             cur_x += w;
@@ -535,6 +541,15 @@ impl BoardLayout {
             }
             gwt_h = gwt_h.max(slc_h + 16.0 * s_scale);
         }
+
+        for h in &mut uba_h {
+            *h = h.ceil();
+        }
+        mba_h = mba_h.ceil();
+        for h in &mut lba_h {
+            *h = h.ceil();
+        }
+        gwt_h = gwt_h.ceil();
 
         // Route connectors first so band heights determine MBA / LBA / GWT Y coordinates!
         let mut cross_upper = Vec::new();
@@ -637,7 +652,7 @@ impl BoardLayout {
 
         // Prefix-sum Y positions.
         let wfl_y = 0.0;
-        let mut cur_y = config.wfl_h;
+        let mut cur_y = wfl_h;
 
         let mut uba_y = Vec::with_capacity(state.usrs.len());
         for &h in &uba_h {
@@ -764,6 +779,12 @@ impl BoardLayout {
             rmo_tapes,
             corridors,
         }
+    }
+
+    /// Exact integer horizontal center of 0-based slice `si`.
+    #[inline]
+    pub fn col_cx(&self, si: usize) -> f32 {
+        (self.col_x[si] + self.col_x[si + 1]) * 0.5
     }
 
     /// $O(\log S)$ binary search returning 1-based inclusive slice range intersecting `[scroll_x, scroll_x + viewport_w]`.

@@ -1,7 +1,7 @@
 use crate::card_editor::{CardEditorAction, CardEditorState, render_card_editor_popover};
 use crate::connectors_view::{
     HighlightFilter, PortShaft, paint_band_canvas, paint_ports_gap_fixed, paint_ports_gap_flex,
-    paint_vertical_riser,
+    paint_vertical_riser, paint_wfl_arrow,
 };
 use crate::popovers::{
     SettingsAction, SettingsViewData, collect_clipped_cues, render_ast_popover,
@@ -280,8 +280,8 @@ impl EmdBoardView {
     fn clamp_scroll(&mut self) {
         let max_x = (self.layout.board_w - self.viewport_w + 120.0).max(0.0);
         let max_y = (self.layout.board_h - self.viewport_h + 120.0).max(0.0);
-        self.scroll_x = self.scroll_x.clamp(0.0, max_x);
-        self.scroll_y = self.scroll_y.clamp(0.0, max_y);
+        self.scroll_x = self.scroll_x.clamp(0.0, max_x).round();
+        self.scroll_y = self.scroll_y.clamp(0.0, max_y).round();
     }
 
     fn append_events(&mut self, events: Vec<BoardEvent>, cx: &mut Context<Self>) {
@@ -2239,7 +2239,7 @@ impl EmdBoardView {
                     });
                     if gap_mode == UbaGapMode::Shaft && !has_l_pass {
                         shafts.push(PortShaft {
-                            rel_x: None,
+                            rel_x: Some(self.layout.col_cx(si) - col_x_start),
                             arrow_up: false,
                             arrow_down: false,
                             alpha: shaft_alpha,
@@ -2279,7 +2279,7 @@ impl EmdBoardView {
                         });
                     if gap_mode != UbaGapMode::None && !has_center_inbound {
                         bottom_shafts.push(PortShaft {
-                            rel_x: None,
+                            rel_x: Some(self.layout.col_cx(si) - col_x_start),
                             arrow_up: gap_mode == UbaGapMode::ArrowUpShaft,
                             arrow_down: false,
                             alpha: shaft_alpha,
@@ -2414,7 +2414,7 @@ impl EmdBoardView {
                 let mut top_shafts = Vec::new();
                 if has_uba_card && (c.kind == "com" || c.kind == "rmo") {
                     top_shafts.push(PortShaft {
-                        rel_x: None,
+                        rel_x: Some(self.layout.col_cx(si) - col_x_start),
                         arrow_up: false,
                         arrow_down: is_com,
                         alpha: top_alpha,
@@ -2554,7 +2554,7 @@ impl EmdBoardView {
                 let mut bot_shafts = Vec::new();
                 if is_com {
                     bot_shafts.push(PortShaft {
-                        rel_x: None,
+                        rel_x: Some(self.layout.col_cx(si) - col_x_start),
                         arrow_up: false,
                         arrow_down: false,
                         alpha: bot_alpha,
@@ -2631,8 +2631,10 @@ impl EmdBoardView {
             }
             for s in vis.clone() {
                 let si = s - 1;
-                let x = self.layout.col_x[si] - ox;
+                let col_x_start = self.layout.col_x[si];
+                let x = col_x_start - ox;
                 let w = self.layout.col_w[si];
+                let cx_rel = self.layout.col_cx(si) - col_x_start;
                 let cards_here = self
                     .layout
                     .cell_cards
@@ -2658,7 +2660,7 @@ impl EmdBoardView {
                             row_h,
                             tile,
                             vec![PortShaft {
-                                rel_x: None,
+                                rel_x: Some(cx_rel),
                                 arrow_up: false,
                                 arrow_down: false,
                                 alpha: shaft_alpha,
@@ -2671,7 +2673,7 @@ impl EmdBoardView {
                         tile * 2.0,
                         tile,
                         vec![PortShaft {
-                            rel_x: None,
+                            rel_x: Some(cx_rel),
                             arrow_up: false,
                             arrow_down: true,
                             alpha: shaft_alpha,
@@ -2838,6 +2840,7 @@ impl EmdBoardView {
         let mut max_wfl_right = gutter;
         let vis_start = *vis.start();
         let vis_end = *vis.end();
+        let vp_right = self.viewport_w.max(gutter + 120.0);
         if !vis.is_empty() {
             for (w_idx, w) in self.state.wfls.iter().enumerate() {
                 if w.end < w.start || w.start == 0 || w.end > self.layout.slices {
@@ -2849,7 +2852,13 @@ impl EmdBoardView {
                 let x0 = self.layout.col_x[w.start - 1] - ox;
                 let x1 = self.layout.col_x[w.end] - ox;
                 let left = x0.max(gutter);
-                let width = (x1 - left).max(96.0);
+                let continues_right = x1 > vp_right;
+                let right = x1.min(vp_right);
+                if right <= left + 8.0 {
+                    continue;
+                }
+                let width = right - left;
+                let pad_left = if x0 >= gutter { 6.0 } else { 0.0 };
                 max_wfl_right = max_wfl_right.max(left + width);
                 let w_target = EditTarget::Workflow(w_idx);
                 let w_draft = self.inline_draft_for(&w_target).map(|d| format!("{d}|"));
@@ -2860,79 +2869,97 @@ impl EmdBoardView {
                     div()
                         .absolute()
                         .left(px(left))
-                        .top(px(16.0))
+                        .top(px(10.0))
                         .w(px(width))
-                        .h(px(26.0))
-                        .border_b_2()
-                        .border_color(wfl_blue())
-                        .px(px(6.0))
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .items_center()
-                        .gap(px(6.0))
+                        .h(px(28.0))
+                        .overflow_hidden()
                         .child(
                             div()
-                                .id(("wfl-goal", w_idx))
-                                .text_size(px(12.5))
-                                .font_weight(gpui_kit::FontWeight::BOLD)
-                                .text_color(text_primary())
-                                .when(w_draft.is_some(), |d| {
-                                    d.px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded(px(4.0))
-                                        .bg(rgb(0xffffff))
-                                        .border_1()
-                                        .border_color(rgb(0x2563eb))
-                                })
-                                .when(self.editing, |d| {
-                                    let tgt = w_target.clone();
-                                    let goal_val = w_goal.clone();
-                                    d.cursor_text().on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.focus_handle.focus(window, cx);
-                                            this.start_inline_edit(
-                                                tgt.clone(),
-                                                goal_val.clone(),
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                })
-                                .child(w_draft.unwrap_or(w_goal)),
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .child(paint_wfl_arrow(
+                                    width,
+                                    pad_left,
+                                    continues_right,
+                                    wfl_blue(),
+                                )),
                         )
-                        .when(self.editing, |d| {
-                            d.child(
-                                div()
-                                    .id(("wfl-add-slc", w_idx))
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(rgb(0xeff6ff))
-                                    .border_1()
-                                    .border_color(wfl_blue())
-                                    .text_size(px(11.0))
-                                    .font_weight(gpui_kit::FontWeight::BOLD)
-                                    .text_color(wfl_blue())
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.focus_handle.focus(window, cx);
-                                            this.add_typed_slice(
-                                                Some(w_idx),
-                                                "blank",
-                                                Some(insert_at),
-                                                cx,
-                                            );
-                                        }),
+                        .child(
+                            div()
+                                .relative()
+                                .size_full()
+                                .pl(px(pad_left))
+                                .pr(px(if continues_right { 6.0 } else { 22.0 }))
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id(("wfl-goal", w_idx))
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .bg(rgb(0xffffff))
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .text_color(text_primary())
+                                        .when(w_draft.is_some(), |d| {
+                                            d.rounded(px(4.0))
+                                                .border_1()
+                                                .border_color(rgb(0x2563eb))
+                                        })
+                                        .when(self.editing, |d| {
+                                            let tgt = w_target.clone();
+                                            let goal_val = w_goal.clone();
+                                            d.cursor_text().on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.focus_handle.focus(window, cx);
+                                                    this.start_inline_edit(
+                                                        tgt.clone(),
+                                                        goal_val.clone(),
+                                                        cx,
+                                                    );
+                                                }),
+                                            )
+                                        })
+                                        .child(w_draft.unwrap_or(w_goal)),
+                                )
+                                .when(self.editing, |d| {
+                                    d.child(
+                                        div()
+                                            .id(("wfl-add-slc", w_idx))
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgb(0xeff6ff))
+                                            .border_1()
+                                            .border_color(wfl_blue())
+                                            .text_size(px(11.0))
+                                            .font_weight(gpui_kit::FontWeight::BOLD)
+                                            .text_color(wfl_blue())
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.focus_handle.focus(window, cx);
+                                                    this.add_typed_slice(
+                                                        Some(w_idx),
+                                                        "blank",
+                                                        Some(insert_at),
+                                                        cx,
+                                                    );
+                                                }),
+                                            )
+                                            .child("+"),
                                     )
-                                    .child("+"),
-                            )
-                        })
+                                }),
+                        )
                         .into_any_element(),
                 );
             }
@@ -3864,8 +3891,8 @@ impl Render for EmdBoardView {
 
         let vis = self.layout.visible_slices(self.scroll_x, self.viewport_w);
         let (filter, hot_sites, hot_maps) = self.current_highlight();
-        let ox = self.scroll_x;
-        let oy = self.scroll_y;
+        let ox = self.scroll_x.round();
+        let oy = self.scroll_y.round();
 
         let vis_x0 = if vis.is_empty() {
             ox
