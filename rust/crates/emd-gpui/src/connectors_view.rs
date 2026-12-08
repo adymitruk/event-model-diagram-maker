@@ -392,3 +392,90 @@ pub fn paint_wfl_arrow(
     .h(px(24.0))
     .into_any_element()
 }
+
+/// Paints a crisp 3-bar hamburger menu icon inside a 16x14 canvas.
+pub fn paint_burger_icon(color: Hsla) -> AnyElement {
+    canvas(
+        move |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let x = (cx - 6.5).round();
+            let mid_y = cy.round();
+            for dy in [-4.0f32, 0.0, 4.0] {
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: Point::new(px(x), px(mid_y + dy - 1.0)),
+                        size: size(px(13.0), px(2.0)),
+                    },
+                    color,
+                ));
+            }
+        },
+    )
+    .w(px(16.0))
+    .h(px(14.0))
+    .into_any_element()
+}
+
+/// Paints a crisp pushpin icon (upright when `pinned`, tilted when unpinned).
+pub fn paint_pin_icon(pinned: bool, color: Hsla) -> AnyElement {
+    canvas(
+        move |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let angle: f32 = if pinned { 0.0 } else { 0.68 };
+            let (sin_a, cos_a) = angle.sin_cos();
+            let pt = |dx: f32, dy: f32| -> Point<Pixels> {
+                Point::new(
+                    px(cx + dx * cos_a - dy * sin_a),
+                    px(cy + dx * sin_a + dy * cos_a),
+                )
+            };
+
+            // Cap + tapered body + collar (outline when unpinned, solid when pinned).
+            let mut cap = PathBuilder::fill();
+            cap.add_polygon(
+                &[
+                    pt(-3.6, -6.0),
+                    pt(3.6, -6.0),
+                    pt(3.6, -4.3),
+                    pt(-3.6, -4.3),
+                ],
+                true,
+            );
+            if let Ok(path) = cap.build() {
+                window.paint_path(path, color);
+            }
+
+            let mut body = PathBuilder::fill();
+            body.add_polygon(
+                &[
+                    pt(-2.3, -4.4),
+                    pt(2.3, -4.4),
+                    pt(3.1, 0.4),
+                    pt(5.0, 0.4),
+                    pt(5.0, 2.0),
+                    pt(-5.0, 2.0),
+                    pt(-5.0, 0.4),
+                    pt(-3.1, 0.4),
+                ],
+                true,
+            );
+            if let Ok(path) = body.build() {
+                window.paint_path(path, color);
+            }
+
+            let mut needle = PathBuilder::stroke(px(1.8));
+            needle.move_to(pt(0.0, 1.8));
+            needle.line_to(pt(0.0, 6.4));
+            if let Ok(path) = needle.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(16.0))
+    .h(px(16.0))
+    .into_any_element()
+}
