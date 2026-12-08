@@ -1,8 +1,12 @@
 use crate::events::BoardEvent;
-use serde::Deserialize;
+use crate::history::{EventHistory, HistoryHead};
+use crate::state::EventLog;
+use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::events::StoredEvent;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::{HashMap, HashSet};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 #[cfg(not(target_arch = "wasm32"))]
@@ -27,37 +31,107 @@ enum EventsEnvelope {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryPayload {
-    heads: Vec<HistoryHead>,
+    heads: Vec<JsonHistoryHead>,
     #[serde(default)]
     head_id: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct HistoryHead {
+#[serde(rename_all = "camelCase")]
+struct JsonHistoryHead {
     id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    fork_step: Option<usize>,
     #[serde(default)]
     events: Vec<BoardEvent>,
 }
 
-/// Parses raw `[...]`, `{ "events": [...] }`, or v2 `{ "version": 2, "history": ... }` JSON.
-pub fn parse_events_json(raw: &str) -> Result<Vec<BoardEvent>, serde_json::Error> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryV2Out<'a> {
+    version: u32,
+    history: HistoryPayloadOut<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryPayloadOut<'a> {
+    head_id: &'a str,
+    heads: Vec<JsonHistoryHeadOut<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonHistoryHeadOut<'a> {
+    id: &'a str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_id: Option<&'a str>,
+    fork_step: usize,
+    events: &'a [BoardEvent],
+}
+
+/// Parses raw `[...]`, `{ "events": [...] }`, or v2 `{ "version": 2, "history": ... }` JSON into an `EventHistory`.
+pub fn parse_history_json(raw: &str) -> Result<EventHistory, serde_json::Error> {
     match serde_json::from_str::<EventsEnvelope>(raw)? {
-        EventsEnvelope::Array(list) => Ok(list),
-        EventsEnvelope::Object { events } => Ok(events),
+        EventsEnvelope::Array(list) => Ok(EventHistory::from_events(list)),
+        EventsEnvelope::Object { events } => Ok(EventHistory::from_events(events)),
         EventsEnvelope::HistoryV2 { version: _, history } => {
-            if let Some(target_id) = history.head_id.as_deref()
-                && let Some(head) = history.heads.iter().find(|h| h.id == target_id)
-            {
-                return Ok(head.events.clone());
-            }
-            Ok(history
+            let heads: Vec<HistoryHead> = history
                 .heads
                 .into_iter()
-                .last()
-                .map(|h| h.events)
-                .unwrap_or_default())
+                .map(|h| {
+                    let name = h
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| h.id.clone());
+                    HistoryHead {
+                        id: h.id,
+                        name,
+                        parent_id: h.parent_id,
+                        fork_step: h.fork_step.unwrap_or(0),
+                        log: EventLog::from_events(h.events),
+                    }
+                })
+                .collect();
+            Ok(EventHistory::from_heads(heads, history.head_id))
         }
     }
+}
+
+/// Parses raw `[...]`, `{ "events": [...] }`, or v2 `{ "version": 2, "history": ... }` JSON.
+pub fn parse_events_json(raw: &str) -> Result<Vec<BoardEvent>, serde_json::Error> {
+    let history = parse_history_json(raw)?;
+    Ok(history.active_log().events().to_vec())
+}
+
+/// Serializes an entire multi-head `EventHistory` as v2 history JSON.
+pub fn history_to_v2_json(history: &EventHistory) -> String {
+    let payload = HistoryV2Out {
+        version: 2,
+        history: HistoryPayloadOut {
+            head_id: history.active_head_id(),
+            heads: history
+                .heads()
+                .iter()
+                .map(|h| JsonHistoryHeadOut {
+                    id: &h.id,
+                    name: &h.name,
+                    parent_id: h.parent_id.as_deref(),
+                    fork_step: h.fork_step,
+                    events: h.log.events(),
+                })
+                .collect(),
+        },
+    };
+    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
 }
 
 /// Extracts `<script type="application/json" id="emd-events">...</script>` from `.emd.html`.
@@ -191,4 +265,195 @@ impl FlatFileEventStore {
         }
         Ok(out)
     }
+
+    pub fn load_history(&self) -> io::Result<EventHistory> {
+        let manifest_path = self.dir.join("heads.json");
+        if !manifest_path.exists() {
+            let root_events: Vec<BoardEvent> = self.read_all()?.into_iter().map(|s| s.event).collect();
+            return Ok(EventHistory::from_events(root_events));
+        }
+
+        let raw = fs::read_to_string(&manifest_path)?;
+        let manifest: HeadsManifest = serde_json::from_str(&raw).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Invalid heads manifest {}: {e}", manifest_path.display()),
+            )
+        })?;
+        if manifest.heads.is_empty() {
+            let root_events: Vec<BoardEvent> = self.read_all()?.into_iter().map(|s| s.event).collect();
+            return Ok(EventHistory::from_events(root_events));
+        }
+
+        let by_id: HashMap<&str, &HeadManifestEntry> =
+            manifest.heads.iter().map(|h| (h.id.as_str(), h)).collect();
+        let mut cache: HashMap<String, Vec<BoardEvent>> = HashMap::new();
+        let mut heads = Vec::with_capacity(manifest.heads.len());
+
+        for entry in &manifest.heads {
+            let mut visiting = HashSet::new();
+            let events = self.resolve_head_events(&entry.id, &by_id, &mut cache, &mut visiting)?;
+            let name = if entry.name.trim().is_empty() {
+                entry.id.clone()
+            } else {
+                entry.name.clone()
+            };
+            heads.push(HistoryHead {
+                id: entry.id.clone(),
+                name,
+                parent_id: entry.parent_id.clone(),
+                fork_step: entry.fork_step,
+                log: EventLog::from_events(events),
+            });
+        }
+
+        Ok(EventHistory::from_heads(
+            heads,
+            Some(manifest.active_head_id),
+        ))
+    }
+
+    fn resolve_head_events(
+        &self,
+        id: &str,
+        by_id: &HashMap<&str, &HeadManifestEntry>,
+        cache: &mut HashMap<String, Vec<BoardEvent>>,
+        visiting: &mut HashSet<String>,
+    ) -> io::Result<Vec<BoardEvent>> {
+        if let Some(existing) = cache.get(id) {
+            return Ok(existing.clone());
+        }
+        if !visiting.insert(id.to_string()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Cycle detected in history heads at '{id}'"),
+            ));
+        }
+
+        let mut events = if let Some(entry) = by_id.get(id) {
+            let mut out = if let Some(pid) = entry.parent_id.as_deref() {
+                if by_id.contains_key(pid) {
+                    let parent_events = self.resolve_head_events(pid, by_id, cache, visiting)?;
+                    let limit = entry.fork_step.min(parent_events.len());
+                    parent_events[..limit].to_vec()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+
+            let tail: Vec<BoardEvent> = if id == "main" && entry.parent_id.is_none() {
+                self.read_all()?.into_iter().map(|s| s.event).collect()
+            } else {
+                let branch_dir = self.dir.join("heads").join(id);
+                if branch_dir.exists() {
+                    FlatFileEventStore::open(&branch_dir)?
+                        .read_all()?
+                        .into_iter()
+                        .map(|s| s.event)
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            };
+            out.extend(tail);
+            out
+        } else {
+            Vec::new()
+        };
+
+        visiting.remove(id);
+        // Ensure capacity stays tight and cache holds the exact resolved stream.
+        events.shrink_to_fit();
+        cache.insert(id.to_string(), events.clone());
+        Ok(events)
+    }
+
+    pub fn save_heads_manifest(&self, history: &EventHistory) -> io::Result<()> {
+        let manifest = HeadsManifest {
+            version: 1,
+            active_head_id: history.active_head_id().to_string(),
+            heads: history
+                .heads()
+                .iter()
+                .map(|h| HeadManifestEntry {
+                    id: h.id.clone(),
+                    name: h.name.clone(),
+                    parent_id: h.parent_id.clone(),
+                    fork_step: h.fork_step,
+                })
+                .collect(),
+        };
+        let payload = serde_json::to_string_pretty(&manifest)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let tmp_path = self.dir.join(".tmp_heads.json");
+        let final_path = self.dir.join("heads.json");
+        fs::write(&tmp_path, payload)?;
+        fs::rename(&tmp_path, &final_path)?;
+        Ok(())
+    }
+
+    pub fn append_to_head(
+        &mut self,
+        head_id: &str,
+        events: &[BoardEvent],
+    ) -> io::Result<Vec<StoredEvent>> {
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        if head_id == "main" {
+            self.append_batch(events)
+        } else {
+            let branch_dir = self.dir.join("heads").join(head_id);
+            let mut branch_store = FlatFileEventStore::open(branch_dir)?;
+            branch_store.append_batch(events)
+        }
+    }
+
+    pub fn persist_history_seed(&mut self, history: &EventHistory) -> io::Result<()> {
+        let mut need_manifest = history.heads().len() > 1 || history.active_head_id() != "main";
+        for h in history.heads() {
+            let events = h.log.events();
+            if h.id == "main" && h.parent_id.is_none() {
+                if self.len_on_disk()? == 0 && !events.is_empty() {
+                    self.append_batch(events)?;
+                }
+            } else {
+                need_manifest = true;
+                let tail_start = h.fork_step.min(events.len());
+                let tail = &events[tail_start..];
+                let branch_dir = self.dir.join("heads").join(&h.id);
+                let mut branch_store = FlatFileEventStore::open(branch_dir)?;
+                if branch_store.len_on_disk()? == 0 && !tail.is_empty() {
+                    branch_store.append_batch(tail)?;
+                }
+            }
+        }
+        if need_manifest {
+            self.save_heads_manifest(history)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HeadsManifest {
+    version: u32,
+    active_head_id: String,
+    heads: Vec<HeadManifestEntry>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HeadManifestEntry {
+    id: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
+    #[serde(default)]
+    fork_step: usize,
 }

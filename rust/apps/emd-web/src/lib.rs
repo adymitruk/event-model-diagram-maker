@@ -1,4 +1,7 @@
-pub use emd_core::{BoardEvent, BoardState, EventLog, RmoReplayIndex, parse_events_json};
+pub use emd_core::{
+    BoardEvent, BoardState, EventHistory, EventLog, RmoReplayIndex, parse_events_json,
+    parse_history_json,
+};
 pub use emd_gpui::{BoardLaunchOptions, EmdBoardView, register_fonts};
 pub use emd_layout::{BoardLayout, LayoutConfig};
 
@@ -13,12 +16,13 @@ mod web_mount {
     /// v2 event stream JSON string (`[...]` or `{ "events": [...] }` or v2 history).
     #[wasm_bindgen]
     pub fn mount_emd_editor(events_json: &str, label: Option<String>) -> Result<(), JsValue> {
-        let initial_events = parse_events_json(events_json)
+        let initial_history = parse_history_json(events_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid events JSON: {e}")))?;
 
         let platform = gpui_kit::web::WebPlatform::new(false);
         let opts = BoardLaunchOptions {
-            initial_events,
+            initial_events: Vec::new(),
+            initial_history: Some(initial_history),
             store_dir: None,
             store_label: label.or_else(|| Some("browser wasm".to_string())),
         };

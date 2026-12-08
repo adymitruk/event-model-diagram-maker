@@ -255,3 +255,121 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn history_forking_nested_branches_store_and_v2_json_roundtrip() {
+    use emd_core::{EventHistory, history_to_v2_json, parse_history_json};
+
+    let mut hist = EventHistory::from_events(vec![
+        BoardEvent::BoardTitleSet {
+            title: "Original".into(),
+        },
+        BoardEvent::WorkflowAdded {
+            goal: "W1".into(),
+        },
+        BoardEvent::UserAdded {
+            lane: Some("usr-1".into()),
+            name: "Alice".into(),
+        },
+    ]);
+    assert_eq!(hist.active_head_id(), "main");
+    assert_eq!(hist.active_log().len(), 3);
+
+    // Appending at tip (cursor == len) stays on main
+    let (forked_tip, head_after_tip) = hist.append_at(
+        3,
+        vec![BoardEvent::ServiceAdded {
+            lane: Some("svc-1".into()),
+            name: "Billing".into(),
+        }],
+    );
+    assert!(!forked_tip);
+    assert_eq!(head_after_tip, "main");
+    assert_eq!(hist.active_log().len(), 4);
+
+    // Editing while scrubbed back to step #2 automatically forks into fork-1
+    let (forked_1, head_1) = hist.append_at(
+        2,
+        vec![BoardEvent::WorkflowRenamed {
+            wfl_index: 0,
+            goal: "Forked W1".into(),
+        }],
+    );
+    assert!(forked_1);
+    assert_eq!(head_1, "fork-1");
+    assert_eq!(hist.heads().len(), 2);
+    assert_eq!(hist.head("main").unwrap().log.len(), 4);
+    assert_eq!(hist.active_log().len(), 3);
+    assert_eq!(hist.active_head().parent_id.as_deref(), Some("main"));
+    assert_eq!(hist.active_head().fork_step, 2);
+
+    // Rename fork-1 and create a nested fork-2 from fork-1 at step #2
+    assert!(hist.rename_head("fork-1", "Experiment A".into()));
+    let (forked_2, head_2) = hist.append_at(
+        2,
+        vec![BoardEvent::BoardTitleSet {
+            title: "Nested Branch".into(),
+        }],
+    );
+    assert!(forked_2);
+    assert_eq!(head_2, "fork-2");
+    assert_eq!(hist.heads().len(), 3);
+    assert_eq!(hist.active_head().parent_id.as_deref(), Some("fork-1"));
+    assert_eq!(hist.active_head().fork_step, 2);
+    assert_eq!(hist.active_log().len(), 3);
+
+    // FlatFileEventStore persistence + appending new event to main after forks exist
+    let tmp = std::env::temp_dir().join(format!("emd-history-fork-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    {
+        let mut store = FlatFileEventStore::open(&tmp).expect("open store");
+        store.persist_history_seed(&hist).expect("seed multi-head store");
+
+        // Switch back to main and append a new event on main after fork-1/fork-2 already exist
+        assert!(hist.switch_head("main"));
+        let extra = BoardEvent::BoardTitleSet {
+            title: "Main Tip Extended".into(),
+        };
+        let (forked_main, main_id) = hist.append_at(hist.active_log().len(), vec![extra.clone()]);
+        assert!(!forked_main);
+        assert_eq!(main_id, "main");
+        store
+            .append_to_head(&main_id, &[extra])
+            .expect("append to main");
+        store.save_heads_manifest(&hist).expect("save manifest");
+    }
+
+    // Reopen fresh store and verify all 3 heads + active head + states match
+    let reopened = FlatFileEventStore::open(&tmp)
+        .expect("reopen store")
+        .load_history()
+        .expect("load multi-head history");
+    assert_eq!(reopened.active_head_id(), "main");
+    assert_eq!(reopened.heads().len(), 3);
+    assert_eq!(reopened.head("main").unwrap().log.len(), 5);
+    assert_eq!(
+        reopened.head("main").unwrap().log.current_state().title,
+        "Main Tip Extended"
+    );
+    assert_eq!(reopened.head("fork-1").unwrap().name, "Experiment A");
+    assert_eq!(reopened.head("fork-1").unwrap().log.len(), 3);
+    assert_eq!(
+        reopened.head("fork-1").unwrap().log.current_state().wfls[0].goal,
+        "Forked W1"
+    );
+    assert_eq!(reopened.head("fork-2").unwrap().log.len(), 3);
+    assert_eq!(
+        reopened.head("fork-2").unwrap().log.current_state().title,
+        "Nested Branch"
+    );
+
+    // v2 JSON round-trip preserves all heads and active head id
+    let v2 = history_to_v2_json(&reopened);
+    let parsed = parse_history_json(&v2).expect("parse v2 json");
+    assert_eq!(parsed.active_head_id(), "main");
+    assert_eq!(parsed.heads().len(), 3);
+    assert_eq!(parsed.head("fork-1").unwrap().name, "Experiment A");
+    assert_eq!(parsed.head("fork-2").unwrap().log.len(), 3);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

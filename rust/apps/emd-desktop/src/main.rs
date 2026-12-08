@@ -1,6 +1,6 @@
 use emd_core::{
-    BoardEvent, BoardState, FlatFileEventStore, extract_embedded_events_from_html,
-    parse_events_json, render_standalone_html, state_to_emd_markdown,
+    BoardState, EventHistory, FlatFileEventStore, extract_embedded_events_from_html,
+    parse_history_json, render_standalone_html, state_to_emd_markdown,
 };
 use emd_gpui::{BoardLaunchOptions, EmdBoardView, register_fonts};
 use gpui_kit::{AppContext as _, Bounds, Size, WindowBounds, WindowOptions, px};
@@ -36,12 +36,12 @@ fn parse_cli() -> CliArgs {
     out
 }
 
-fn load_seed_events(cli: &CliArgs) -> Vec<BoardEvent> {
+fn load_seed_history(cli: &CliArgs) -> EventHistory {
     if let Some(p) = &cli.seed_json {
         let raw = std::fs::read_to_string(p).unwrap_or_else(|e| {
             panic!("Failed to read --seed-json {}: {e}", p.display());
         });
-        return parse_events_json(&raw).unwrap_or_else(|e| {
+        return parse_history_json(&raw).unwrap_or_else(|e| {
             panic!("Failed to parse --seed-json {}: {e}", p.display());
         });
     }
@@ -49,41 +49,38 @@ fn load_seed_events(cli: &CliArgs) -> Vec<BoardEvent> {
         let raw = std::fs::read_to_string(p).unwrap_or_else(|e| {
             panic!("Failed to read --seed-html {}: {e}", p.display());
         });
-        return extract_embedded_events_from_html(&raw).unwrap_or_else(|| {
+        let events = extract_embedded_events_from_html(&raw).unwrap_or_else(|| {
             panic!("No #emd-events script found in {}", p.display());
         });
+        return EventHistory::from_events(events);
     }
-    Vec::new()
+    EventHistory::new()
 }
 
 fn main() {
     let cli = parse_cli();
-    let seed_events = load_seed_events(&cli);
+    let seed_history = load_seed_history(&cli);
 
     // Headless export path if --export-html or --export-md was given
     if cli.export_html.is_some() || cli.export_md.is_some() {
-        let events: Vec<BoardEvent> = if let Some(dir) = &cli.events_dir {
+        let history: EventHistory = if let Some(dir) = &cli.events_dir {
             let mut store = FlatFileEventStore::open(dir).expect("open flat-file event store");
-            let mut loaded: Vec<BoardEvent> = store
-                .read_all()
-                .expect("read flat event files")
-                .into_iter()
-                .map(|s| s.event)
-                .collect();
-            if loaded.is_empty() && !seed_events.is_empty() {
+            let mut loaded = store.load_history().expect("load flat-file history");
+            if loaded.active_log().is_empty() && !seed_history.active_log().is_empty() {
                 store
-                    .append_batch(&seed_events)
+                    .persist_history_seed(&seed_history)
                     .expect("seed flat-file event store");
-                loaded = seed_events.clone();
+                loaded = seed_history.clone();
             }
             loaded
         } else {
-            seed_events.clone()
+            seed_history.clone()
         };
 
-        let state = BoardState::project_events(&events);
+        let events = history.active_log().events();
+        let state = BoardState::project_events(events);
         if let Some(html_path) = &cli.export_html {
-            let html = render_standalone_html(&state, Some(&events), "../../diagram/");
+            let html = render_standalone_html(&state, Some(events), "../../diagram/");
             std::fs::write(html_path, html).expect("write --export-html");
             println!("Wrote {}", html_path.display());
         }
@@ -99,7 +96,12 @@ fn main() {
         .events_dir
         .or_else(|| Some(PathBuf::from(".emd-events")));
     let opts = BoardLaunchOptions {
-        initial_events: seed_events,
+        initial_events: Vec::new(),
+        initial_history: if seed_history.active_log().is_empty() && seed_history.heads().len() <= 1 {
+            None
+        } else {
+            Some(seed_history)
+        },
         store_dir,
         store_label: None,
     };

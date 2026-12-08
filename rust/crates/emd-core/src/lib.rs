@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod events;
+pub mod history;
 pub mod html;
 pub mod replay;
 pub mod state;
@@ -10,10 +11,14 @@ pub use ast::state_to_emd_markdown;
 pub use events::{
     BoardEvent, Collection, GwtCard, Prop, StoredEvent, TableCell, WireNode, describe_event,
 };
+pub use history::{EventHistory, HistoryHead};
 pub use html::{render_standalone_html, render_state_to_board_html};
 pub use replay::{ReplayStep, RmoFamilyReplay, RmoReplayIndex};
 pub use state::{BitSet, BoardState, Card, CorridorPlan, EventLog, Interner, JoinPair, Sym, UbaGapMode};
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::FlatFileEventStore;
-pub use store::{events_to_json, extract_embedded_events_from_html, parse_events_json};
+pub use store::{
+    events_to_json, extract_embedded_events_from_html, history_to_v2_json, parse_events_json,
+    parse_history_json,
+};
 pub use trace::{PropGraph, PropSite, PropTraceResult, parse_map_note, same_title_instances};

@@ -22,11 +22,12 @@ use crate::theme::{
 use crate::wireframe::render_wireframe_interactive;
 use emd_core::state::kebab;
 use emd_core::{
-    BitSet, BoardEvent, BoardState, Card, EventLog, GwtCard, Prop, PropGraph, RmoReplayIndex,
-    UbaGapMode, WireNode, describe_event, same_title_instances, state_to_emd_markdown,
+    BitSet, BoardEvent, BoardState, Card, EventHistory, EventLog, GwtCard, Prop, PropGraph,
+    RmoReplayIndex, UbaGapMode, WireNode, describe_event, same_title_instances,
+    state_to_emd_markdown,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use emd_core::{events_to_json, render_standalone_html};
+use emd_core::{events_to_json, history_to_v2_json, render_standalone_html};
 use emd_layout::{BoardLayout, ConnectorBand, LayoutConfig, Rect};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -86,6 +87,7 @@ const HEADER_BAR_H: f32 = 40.0;
 #[derive(Debug, Clone, Default)]
 pub struct BoardLaunchOptions {
     pub initial_events: Vec<BoardEvent>,
+    pub initial_history: Option<EventHistory>,
     pub store_dir: Option<PathBuf>,
     pub store_label: Option<String>,
 }
@@ -97,6 +99,7 @@ enum EditTarget {
     Lane { band: &'static str, lane: String },
     CardTitle(String),
     MapNote(usize),
+    HeadName(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +136,7 @@ pub struct EmdBoardView {
     #[cfg(not(target_arch = "wasm32"))]
     store_dir: Option<PathBuf>,
     store_label: String,
-    log: EventLog,
+    history: EventHistory,
     cursor: usize,
     state: BoardState,
     replay_index: RmoReplayIndex,
@@ -157,6 +160,7 @@ pub struct EmdBoardView {
     connect_picker_card_id: Option<String>,
     history_open: bool,
     history_list_open: bool,
+    history_heads_open: bool,
     history_dragging: Option<ScrubTrackKind>,
     mini_scrub_bounds: Rc<Cell<(f32, f32)>>,
     pop_scrub_bounds: Rc<Cell<(f32, f32)>>,
@@ -189,39 +193,40 @@ impl EmdBoardView {
         #[cfg(not(target_arch = "wasm32"))]
         let store_dir = opts.store_dir.clone();
         #[cfg(not(target_arch = "wasm32"))]
-        let (store, initial_events, store_label) = if let Some(dir) = opts.store_dir {
+        let (store, history, store_label) = if let Some(dir) = opts.store_dir {
             let mut st = FlatFileEventStore::open(&dir).expect("open flat-file event store");
-            let mut loaded: Vec<BoardEvent> = st
-                .read_all()
-                .expect("read flat event files")
-                .into_iter()
-                .map(|s| s.event)
-                .collect();
-            if loaded.is_empty() && !opts.initial_events.is_empty() {
-                st.append_batch(&opts.initial_events)
+            let mut loaded = st.load_history().expect("load flat-file history");
+            let seed_hist = opts
+                .initial_history
+                .unwrap_or_else(|| EventHistory::from_events(opts.initial_events));
+            if loaded.active_log().is_empty() && !seed_hist.active_log().is_empty() {
+                st.persist_history_seed(&seed_hist)
                     .expect("seed flat-file event store");
-                loaded = opts.initial_events;
+                loaded = seed_hist;
             }
             let lbl = opts
                 .store_label
                 .unwrap_or_else(|| dir.display().to_string());
             (Some(st), loaded, lbl)
         } else {
+            let hist = opts
+                .initial_history
+                .unwrap_or_else(|| EventHistory::from_events(opts.initial_events));
             let lbl = opts
                 .store_label
                 .unwrap_or_else(|| "in-memory stream".to_string());
-            (None, opts.initial_events, lbl)
+            (None, hist, lbl)
         };
 
         #[cfg(target_arch = "wasm32")]
-        let (initial_events, store_label) = (
-            opts.initial_events,
+        let (history, store_label) = (
+            opts.initial_history
+                .unwrap_or_else(|| EventHistory::from_events(opts.initial_events)),
             opts.store_label.unwrap_or_else(|| "wasm memory".to_string()),
         );
 
-        let log = EventLog::from_events(initial_events);
-        let cursor = log.len();
-        let state = log.current_state().clone();
+        let cursor = history.active_log().len();
+        let state = history.active_log().current_state().clone();
         let initial_editing = cursor == 0 || state.slices == 0;
         let config = LayoutConfig::default();
         let t0 = start_timer();
@@ -236,7 +241,7 @@ impl EmdBoardView {
             #[cfg(not(target_arch = "wasm32"))]
             store_dir,
             store_label,
-            log,
+            history,
             cursor,
             state,
             replay_index,
@@ -260,6 +265,7 @@ impl EmdBoardView {
             connect_picker_card_id: None,
             history_open: false,
             history_list_open: false,
+            history_heads_open: false,
             history_dragging: None,
             mini_scrub_bounds: Rc::new(Cell::new((0.0, 0.0))),
             pop_scrub_bounds: Rc::new(Cell::new((0.0, 0.0))),
@@ -304,24 +310,89 @@ impl EmdBoardView {
         self.scroll_y = self.scroll_y.clamp(0.0, max_y).round();
     }
 
+    fn active_log(&self) -> &EventLog {
+        self.history.active_log()
+    }
+
     fn append_events(&mut self, events: Vec<BoardEvent>, cx: &mut Context<Self>) {
         if events.is_empty() {
             return;
         }
-        // If user scrubbed backward and edits, fork/truncate in-memory head or keep appending
-        if self.cursor < self.log.len() {
-            let prefix = self.log.events()[..self.cursor].to_vec();
-            self.log = EventLog::from_events(prefix);
-        }
+        let fork_from = self.cursor;
+        let (forked, active_id) = self.history.append_at(self.cursor, events.clone());
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = &mut self.store {
-            let _ = store.append_batch(&events);
+            let _ = store.append_to_head(&active_id, &events);
+            if forked || self.history.heads().len() > 1 {
+                let _ = store.save_heads_manifest(&self.history);
+            }
         }
-        for ev in events {
-            self.log.push(ev);
+        #[cfg(target_arch = "wasm32")]
+        let _ = active_id;
+        self.cursor = self.active_log().len();
+        self.state = self.active_log().current_state().clone();
+        if forked {
+            self.export_toast = Some(format!(
+                "Forked '{}' from #{}",
+                self.history.active_head().name,
+                fork_from
+            ));
         }
-        self.cursor = self.log.len();
-        self.state = self.log.current_state().clone();
+        self.inline_edit = None;
+        self.card_editor = None;
+        self.connect_picker_card_id = None;
+        self.history_dragging = None;
+        self.active_replay = None;
+        self.lock_target = None;
+        self.lock_instances.clear();
+        self.hover_target = None;
+        self.hover_gen = self.hover_gen.wrapping_add(1);
+        self.recompute_layout();
+        cx.notify();
+    }
+
+    fn fork_here(&mut self, cx: &mut Context<Self>) {
+        let fork_from = self.cursor.min(self.active_log().len());
+        let name = self.history.fork_from_active(fork_from, None).name.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(store) = &self.store {
+            let _ = store.save_heads_manifest(&self.history);
+        }
+        self.cursor = self.active_log().len();
+        self.state = self.active_log().current_state().clone();
+        self.history_heads_open = false;
+        self.history_list_open = false;
+        self.inline_edit = None;
+        self.card_editor = None;
+        self.connect_picker_card_id = None;
+        self.history_dragging = None;
+        self.active_replay = None;
+        self.lock_target = None;
+        self.lock_instances.clear();
+        self.hover_target = None;
+        self.hover_gen = self.hover_gen.wrapping_add(1);
+        self.export_toast = Some(format!("Forked '{name}' from #{fork_from}"));
+        self.recompute_layout();
+        cx.notify();
+    }
+
+    fn switch_head(&mut self, head_id: String, cx: &mut Context<Self>) {
+        if self.history.active_head_id() == head_id {
+            self.history_heads_open = false;
+            cx.notify();
+            return;
+        }
+        if !self.history.switch_head(&head_id) {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(store) = &self.store {
+            let _ = store.save_heads_manifest(&self.history);
+        }
+        self.cursor = self.active_log().len();
+        self.state = self.active_log().current_state().clone();
+        self.history_heads_open = false;
+        self.history_list_open = false;
         self.inline_edit = None;
         self.card_editor = None;
         self.connect_picker_card_id = None;
@@ -336,12 +407,12 @@ impl EmdBoardView {
     }
 
     fn scrub_to(&mut self, next_cursor: usize, cx: &mut Context<Self>) {
-        let clamped = next_cursor.min(self.log.len());
+        let clamped = next_cursor.min(self.active_log().len());
         if clamped == self.cursor {
             return;
         }
         self.cursor = clamped;
-        self.state = self.log.state_at(self.cursor);
+        self.state = self.active_log().state_at(self.cursor);
         self.inline_edit = None;
         self.card_editor = None;
         self.connect_picker_card_id = None;
@@ -356,7 +427,7 @@ impl EmdBoardView {
 
     fn scrub_from_mouse_x(&mut self, mouse_x: f32, bounds: (f32, f32), cx: &mut Context<Self>) {
         let (origin_x, width) = bounds;
-        let max_c = self.log.len();
+        let max_c = self.active_log().len();
         if max_c == 0 || width <= 1.0 {
             return;
         }
@@ -435,7 +506,7 @@ impl EmdBoardView {
         show_ticks: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let max_c = self.log.len();
+        let max_c = self.active_log().len();
         let frac = if max_c == 0 {
             0.0
         } else {
@@ -548,7 +619,7 @@ impl EmdBoardView {
         show_ticks: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let max_c = self.log.len();
+        let max_c = self.active_log().len();
         let frac = if max_c == 0 {
             0.0
         } else {
@@ -681,6 +752,15 @@ impl EmdBoardView {
                 }
             }
             EditTarget::MapNote(slc) => Some(BoardEvent::MapAdded { slc, text: val }),
+            EditTarget::HeadName(head_id) => {
+                if self.history.rename_head(&head_id, val) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(store) = &self.store {
+                        let _ = store.save_heads_manifest(&self.history);
+                    }
+                }
+                None
+            }
         };
         if let Some(ev) = ev {
             self.append_events(vec![ev], cx);
@@ -1275,7 +1355,7 @@ impl EmdBoardView {
             })
             .unwrap_or_else(|| PathBuf::from("."));
         let slug = kebab(&self.state.title);
-        let events_slice = &self.log.events()[..self.cursor];
+        let events_slice = &self.active_log().events()[..self.cursor];
         let (path, contents) = match kind {
             ExportKind::Markdown => (
                 base_dir.join(format!("{slug}.emd.md")),
@@ -1287,7 +1367,11 @@ impl EmdBoardView {
             ),
             ExportKind::EventsJson => (
                 base_dir.join(format!("{slug}.events.json")),
-                events_to_json(events_slice),
+                if self.history.heads().len() > 1 {
+                    history_to_v2_json(&self.history)
+                } else {
+                    events_to_json(events_slice)
+                },
             ),
         };
         self.export_toast = match std::fs::write(&path, contents) {
@@ -1969,6 +2053,7 @@ impl EmdBoardView {
                                     this.active_replay = None;
                                     this.history_open = false;
                                     this.history_list_open = false;
+                                    this.history_heads_open = false;
                                     this.settings_open = false;
                                 }
                                 cx.notify();
@@ -2043,6 +2128,7 @@ impl EmdBoardView {
                                     this.connect_picker_card_id = None;
                                     this.history_open = false;
                                     this.history_list_open = false;
+                                    this.history_heads_open = false;
                                     this.settings_open = false;
                                     this.help_open = false;
                                     this.ast_open = false;
@@ -3307,12 +3393,13 @@ impl EmdBoardView {
     fn has_header_popover_open(&self) -> bool {
         self.settings_open
             || self.history_open
+            || self.history_heads_open
             || self.help_open
             || self.ast_open
             || self.history_dragging.is_some()
             || matches!(
                 self.inline_edit.as_ref().map(|e| &e.target),
-                Some(EditTarget::BoardTitle)
+                Some(EditTarget::BoardTitle) | Some(EditTarget::HeadName(_))
             )
     }
 
@@ -3385,6 +3472,7 @@ impl EmdBoardView {
                     this.settings_open = false;
                     this.history_open = false;
                     this.history_list_open = false;
+                    this.history_heads_open = false;
                     this.help_open = false;
                     this.ast_open = false;
                     cx.notify();
@@ -3402,16 +3490,17 @@ impl EmdBoardView {
                         this.settings_open = !this.settings_open;
                         this.history_open = false;
                         this.history_list_open = false;
+                        this.history_heads_open = false;
                         this.help_open = false;
                         this.ast_open = false;
                         cx.notify();
                     }),
                 );
 
-        let max_digits = self.log.len().max(1).to_string().len();
+        let max_digits = self.active_log().len().max(1).to_string().len();
         let history_btn = Self::toolbar_btn(
             ("hud-history", 2),
-            format!("🕒 {}/{}", self.cursor, self.log.len()),
+            format!("🕒 {}/{}", self.cursor, self.active_log().len()),
             self.history_open,
         )
         .px(px(7.0))
@@ -3427,6 +3516,7 @@ impl EmdBoardView {
                 cx.stop_propagation();
                 this.history_open = !this.history_open;
                 this.history_list_open = false;
+                this.history_heads_open = false;
                 this.settings_open = false;
                 this.help_open = false;
                 this.ast_open = false;
@@ -3494,7 +3584,7 @@ impl EmdBoardView {
             let full_desc = if self.cursor == 0 {
                 "Initial empty board".to_string()
             } else {
-                describe_event(&self.log.events()[self.cursor - 1])
+                describe_event(&self.active_log().events()[self.cursor - 1])
             };
             let short_desc: String = if full_desc.chars().count() > 30 {
                 let prefix: String = full_desc.chars().take(29).collect();
@@ -3502,6 +3592,129 @@ impl EmdBoardView {
             } else {
                 full_desc
             };
+
+            let active_head = self.history.active_head();
+            let head_count = self.history.heads().len();
+            let is_fork = active_head.parent_id.is_some();
+            let short_head_name: String = if active_head.name.chars().count() > 14 {
+                let p: String = active_head.name.chars().take(13).collect();
+                format!("{p}…")
+            } else {
+                active_head.name.clone()
+            };
+
+            let hist_edit_btn = Self::toolbar_btn(
+                ("hud-hist-edit", 8),
+                if self.editing {
+                    "✓".to_string()
+                } else {
+                    "✎".to_string()
+                },
+                self.editing,
+            )
+            .w(px(30.0))
+            .h(px(28.0))
+            .px(px(0.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.focus_handle.focus(window, cx);
+                    this.editing = !this.editing;
+                    if !this.editing {
+                        this.commit_inline_edit(cx);
+                        this.card_editor = None;
+                        this.connect_picker_card_id = None;
+                    } else {
+                        this.lock_target = None;
+                        this.hover_target = None;
+                        this.active_replay = None;
+                    }
+                    cx.notify();
+                }),
+            );
+
+            let head_picker_btn = div()
+                .id("hud-history-heads")
+                .w(px(152.0))
+                .h(px(28.0))
+                .flex_shrink(0.0)
+                .px(px(7.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if self.history_heads_open || is_fork {
+                    wfl_blue()
+                } else {
+                    border_subtle()
+                })
+                .bg(if self.history_heads_open || is_fork {
+                    accent_bg()
+                } else {
+                    surface_elevated()
+                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .overflow_hidden()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.focus_handle.focus(window, cx);
+                        this.history_heads_open = !this.history_heads_open;
+                        this.history_list_open = false;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .flex_shrink(0.0)
+                        .text_size(px(11.0))
+                        .font_weight(gpui_kit::FontWeight::BOLD)
+                        .text_color(if is_fork || self.history_heads_open {
+                            wfl_blue()
+                        } else {
+                            text_muted()
+                        })
+                        .child("⎇"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .text_size(px(11.5))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(text_primary())
+                        .child(short_head_name),
+                )
+                .when(head_count > 1, |d| {
+                    d.child(
+                        div()
+                            .flex_shrink(0.0)
+                            .text_size(px(10.0))
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .text_color(accent_fg())
+                            .child(format!("({head_count})")),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_shrink(0.0)
+                        .text_size(px(10.5))
+                        .font_weight(gpui_kit::FontWeight::BOLD)
+                        .text_color(if self.history_heads_open {
+                            wfl_blue()
+                        } else {
+                            text_muted()
+                        })
+                        .child(if self.history_heads_open { "▴" } else { "▾" }),
+                );
 
             bar = bar
                 .child(
@@ -3514,6 +3727,8 @@ impl EmdBoardView {
                         .child(burger_btn)
                         .child(settings_btn)
                         .child(history_btn)
+                        .child(hist_edit_btn)
+                        .child(head_picker_btn)
                         .child(
                             Self::toolbar_btn(("hud-hist-prev", 6), "◀".to_string(), false)
                                 .px(px(6.0))
@@ -3583,6 +3798,7 @@ impl EmdBoardView {
                                     cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.history_list_open = !this.history_list_open;
+                                        this.history_heads_open = false;
                                         cx.notify();
                                     }),
                                 )
@@ -3591,7 +3807,7 @@ impl EmdBoardView {
                                         .flex_shrink(0.0)
                                         .text_size(px(11.0))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
-                                        .text_color(rgb(0x1d4ed8))
+                                        .text_color(accent_fg())
                                         .child(format!("#{}", self.cursor)),
                                 )
                                 .child(
@@ -3610,9 +3826,9 @@ impl EmdBoardView {
                                         .text_size(px(10.5))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
                                         .text_color(if self.history_list_open {
-                                            rgb(0x0055ff)
+                                            wfl_blue()
                                         } else {
-                                            text_muted().into()
+                                            text_muted()
                                         })
                                         .child(if self.history_list_open { "▴" } else { "▾" }),
                                 ),
@@ -3672,6 +3888,7 @@ impl EmdBoardView {
                                         this.settings_open = false;
                                         this.history_open = false;
                                         this.history_list_open = false;
+                                        this.history_heads_open = false;
                                         this.help_open = false;
                                         cx.notify();
                                     }),
@@ -3688,6 +3905,7 @@ impl EmdBoardView {
                                         this.settings_open = false;
                                         this.history_open = false;
                                         this.history_list_open = false;
+                                        this.history_heads_open = false;
                                         this.ast_open = false;
                                         cx.notify();
                                     }),
@@ -3966,9 +4184,221 @@ impl EmdBoardView {
             );
         }
 
+        // History Heads popover (switch, fork at current cursor, or rename branches)
+        if self.history_open && self.history_heads_open {
+            let active_id = self.history.active_head_id().to_string();
+            let active_len = self.active_log().len();
+            let head_count = self.history.heads().len();
+            let can_auto_fork = self.cursor < active_len;
+
+            let head_rows: Vec<AnyElement> = self
+                .history
+                .heads()
+                .iter()
+                .enumerate()
+                .map(|(idx, h)| {
+                    let is_active = h.id == active_id;
+                    let hid_switch = h.id.clone();
+                    let hid_rename = h.id.clone();
+                    let cur_name_for_edit = h.name.clone();
+                    let draft_opt = self
+                        .inline_draft_for(&EditTarget::HeadName(h.id.clone()))
+                        .map(str::to_string);
+                    let meta = match h.parent_id.as_deref() {
+                        Some(pid) => {
+                            let parent_name = self
+                                .history
+                                .head(pid)
+                                .map(|p| p.name.as_str())
+                                .unwrap_or(pid);
+                            format!("{} events · forked from {parent_name} #{}", h.log.len(), h.fork_step)
+                        }
+                        None => format!("{} events · root", h.log.len()),
+                    };
+
+                    div()
+                        .id(("hist-head-row", idx))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(if is_active {
+                            accent_bg()
+                        } else {
+                            surface_elevated()
+                        })
+                        .border_1()
+                        .border_color(if is_active {
+                            accent_border()
+                        } else {
+                            divider_color()
+                        })
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_handle.focus(window, cx);
+                                this.switch_head(hid_switch.clone(), cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink(0.0)
+                                .text_size(px(11.0))
+                                .text_color(if is_active { wfl_blue() } else { text_muted() })
+                                .child(if is_active { "●" } else { "○" }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.5))
+                                .child(if let Some(draft) = draft_opt {
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(1.5))
+                                        .rounded(px(3.0))
+                                        .border_1()
+                                        .border_color(wfl_blue())
+                                        .bg(surface_bg())
+                                        .text_size(px(11.5))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .text_color(text_primary())
+                                        .child(format!("{draft}|"))
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(if is_active {
+                                            gpui_kit::FontWeight::BOLD
+                                        } else {
+                                            gpui_kit::FontWeight::SEMIBOLD
+                                        })
+                                        .text_color(text_primary())
+                                        .child(h.name.clone())
+                                        .into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(if is_active { accent_fg() } else { text_muted() })
+                                        .child(meta),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(("hist-head-rename", idx))
+                                .flex_shrink(0.0)
+                                .px(px(5.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(border_subtle())
+                                .bg(surface_bg())
+                                .text_size(px(10.5))
+                                .text_color(text_primary())
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
+                                        this.start_inline_edit(
+                                            EditTarget::HeadName(hid_rename.clone()),
+                                            cur_name_for_edit.clone(),
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child("✎"),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+
+            let pop = deferred(
+                div()
+                    .absolute()
+                    .left(px(196.0))
+                    .top(px(42.0))
+                    .w(px(330.0))
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(popover_border())
+                    .bg(surface_bg())
+                    .text_color(text_primary())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .text_color(text_primary())
+                                    .child(format!("History Heads ({head_count})")),
+                            )
+                            .child(
+                                btn(("hist-fork-here", 1), "+ Fork here".into(), false)
+                                    .px(px(7.0))
+                                    .py(px(2.5))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            this.fork_here(cx);
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .when(can_auto_fork, |d| {
+                        d.child(
+                            div()
+                                .px(px(7.0))
+                                .py(px(4.0))
+                                .rounded(px(4.0))
+                                .bg(accent_bg_soft())
+                                .border_1()
+                                .border_color(accent_border())
+                                .text_size(px(10.5))
+                                .text_color(accent_fg())
+                                .child(format!(
+                                    "At #{}/{} — editing will fork a new head",
+                                    self.cursor, active_len
+                                )),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .children(head_rows),
+                    ),
+            )
+            .with_priority(15);
+            header_popovers.push(pop.into_any_element());
+        }
+
         // Relative-events dropdown (opened on demand via the dropdown button next to current event)
         if self.history_open && self.history_list_open {
-            let max_c = self.log.len();
+            let max_c = self.active_log().len();
             let list_end = (self.cursor + 4).min(max_c);
             let list_start = list_end.saturating_sub(9);
             let step_rows: Vec<AnyElement> = (list_start..=list_end)
@@ -3978,7 +4408,7 @@ impl EmdBoardView {
                     let desc = if step == 0 {
                         "Initial empty board".to_string()
                     } else {
-                        describe_event(&self.log.events()[step - 1])
+                        describe_event(&self.active_log().events()[step - 1])
                     };
                     div()
                         .id(("hist-row", step))
@@ -4142,7 +4572,7 @@ impl EmdBoardView {
         if self.help_open {
             header_popovers.push(render_help_popover(
                 &self.state,
-                self.log.len(),
+                self.active_log().len(),
                 cx,
                 |this, _window, cx| {
                     this.help_open = false;
@@ -4280,34 +4710,43 @@ impl EmdBoardView {
                         }),
                     ),
             )
-            .child(
-                btn(
-                    ("mini-hist-toggle", 3),
-                    format!("🕒 {}/{}", self.cursor, self.log.len()),
-                    self.history_open,
-                )
-                .px(px(6.0))
-                .py(px(2.0))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.focus_handle.focus(window, cx);
-                        this.history_open = !this.history_open;
-                        this.history_list_open = false;
-                        if this.history_open {
-                            this.header_open = true;
-                        } else {
-                            this.maybe_collapse_header();
-                        }
-                        this.settings_open = false;
-                        this.help_open = false;
-                        this.ast_open = false;
-                        this.connect_picker_card_id = None;
-                        cx.notify();
-                    }),
-                ),
-            )
+            .child({
+                let head = self.history.active_head();
+                let mini_lbl = if self.history.heads().len() > 1 {
+                    let hname: String = if head.name.chars().count() > 12 {
+                        let p: String = head.name.chars().take(11).collect();
+                        format!("{p}…")
+                    } else {
+                        head.name.clone()
+                    };
+                    format!("⎇ {hname} · {}/{}", self.cursor, self.active_log().len())
+                } else {
+                    format!("🕒 {}/{}", self.cursor, self.active_log().len())
+                };
+                btn(("mini-hist-toggle", 3), mini_lbl, self.history_open)
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            this.history_open = !this.history_open;
+                            this.history_list_open = false;
+                            this.history_heads_open = false;
+                            if this.history_open {
+                                this.header_open = true;
+                            } else {
+                                this.maybe_collapse_header();
+                            }
+                            this.settings_open = false;
+                            this.help_open = false;
+                            this.ast_open = false;
+                            this.connect_picker_card_id = None;
+                            cx.notify();
+                        }),
+                    )
+            })
             .child(
                 div()
                     .px(px(4.0))
@@ -4896,6 +5335,7 @@ impl Render for EmdBoardView {
                     this.active_replay = None;
                     this.history_open = false;
                     this.history_list_open = false;
+                    this.history_heads_open = false;
                     this.settings_open = false;
                     this.help_open = false;
                     this.ast_open = false;
@@ -5047,6 +5487,7 @@ impl Render for EmdBoardView {
                         this.hover_gen = this.hover_gen.wrapping_add(1);
                         this.history_open = false;
                         this.history_list_open = false;
+                        this.history_heads_open = false;
                         this.settings_open = false;
                         this.help_open = false;
                         this.ast_open = false;
@@ -5064,7 +5505,7 @@ impl Render for EmdBoardView {
                         this.scrub_to(0, cx);
                     }
                     "end" if this.history_open => {
-                        this.scrub_to(this.log.len(), cx);
+                        this.scrub_to(this.active_log().len(), cx);
                     }
                     "up" => {
                         if let Some(ar) = &this.active_replay {
