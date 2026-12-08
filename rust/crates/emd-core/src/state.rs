@@ -138,6 +138,7 @@ pub struct BoardState {
     pub slice_types: HashMap<usize, String>,
     pub cards: Vec<Card>,
     pub card_by_id: HashMap<String, usize>,
+    pub auto_paired_evts: HashSet<String>,
     pub maps: Vec<MapNote>,
     pub joins: Vec<JoinPair>,
     pub gwts: Vec<GwtTimeline>,
@@ -186,6 +187,7 @@ impl Default for BoardState {
             slice_types: HashMap::new(),
             cards: Vec::new(),
             card_by_id: HashMap::new(),
+            auto_paired_evts: HashSet::new(),
             maps: Vec::new(),
             joins: Vec::new(),
             gwts: Vec::new(),
@@ -575,6 +577,7 @@ impl BoardState {
                     .collect();
                 for id in &removed_ids {
                     self.remove_card(id);
+                    self.auto_paired_evts.remove(id);
                 }
                 for c in &mut self.cards {
                     if c.slc > slc {
@@ -661,10 +664,27 @@ impl BoardState {
                         self.slice_types.insert(slc_num, kind_str.to_string());
                     }
                 }
+                if band_str == "lba" {
+                    let replace_ids: Vec<String> = self
+                        .cards
+                        .iter()
+                        .filter(|c| {
+                            c.slc == slc_num
+                                && c.band == "lba"
+                                && self.auto_paired_evts.contains(&c.id)
+                        })
+                        .map(|c| c.id.clone())
+                        .collect();
+                    for old_id in replace_ids {
+                        self.remove_card(&old_id);
+                        self.auto_paired_evts.remove(&old_id);
+                    }
+                }
+                self.auto_paired_evts.remove(&final_id);
                 self.insert_card(Card {
                     id: final_id,
                     slc: slc_num,
-                    band: band_str,
+                    band: band_str.clone(),
                     lane: lane.clone().unwrap_or_default(),
                     kind: kind_str.to_string(),
                     title: title.clone(),
@@ -673,21 +693,62 @@ impl BoardState {
                     wire: wire.clone(),
                     emd_gwt_id: emd_gwt_id.clone().unwrap_or_default(),
                 });
+                // Event modeling rule: adding a Command automatically adds its paired Event in LBA
+                // unless an Event/Error is already present in that slice.
+                if band_str == "mba"
+                    && kind_str == "com"
+                    && !self
+                        .cards
+                        .iter()
+                        .any(|c| c.slc == slc_num && c.band == "lba")
+                {
+                    if self.svcs.is_empty() {
+                        self.svcs.push(Lane {
+                            name: "Service".to_string(),
+                            lane: "service".to_string(),
+                        });
+                    }
+                    let svc_lane = self.svcs[0].lane.clone();
+                    let evt_title = if title.trim().is_empty() || title.eq_ignore_ascii_case("command")
+                    {
+                        "Event".to_string()
+                    } else {
+                        format!("{} Event", title.trim())
+                    };
+                    let evt_id = self.unique_card_id("evt", &evt_title);
+                    self.auto_paired_evts.insert(evt_id.clone());
+                    self.insert_card(Card {
+                        id: evt_id,
+                        slc: slc_num,
+                        band: "lba".to_string(),
+                        lane: svc_lane,
+                        kind: "evt".to_string(),
+                        title: evt_title,
+                        props: Vec::new(),
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: String::new(),
+                    });
+                }
             }
             BoardEvent::CardRemoved { card_id } => {
+                self.auto_paired_evts.remove(card_id);
                 self.remove_card(card_id);
             }
             BoardEvent::CardRenamed { card_id, title } => {
+                self.auto_paired_evts.remove(card_id);
                 if let Some(c) = self.card_mut(card_id) {
                     c.title = title.clone();
                 }
             }
             BoardEvent::CardMovedLane { card_id, lane } => {
+                self.auto_paired_evts.remove(card_id);
                 if let Some(c) = self.card_mut(card_id) {
                     c.lane = lane.clone();
                 }
             }
             BoardEvent::CardPropsSet { card_id, props } => {
+                self.auto_paired_evts.remove(card_id);
                 if let Some(c) = self.card_mut(card_id) {
                     c.props = props.clone();
                 }
@@ -696,6 +757,7 @@ impl BoardState {
                 card_id,
                 collections,
             } => {
+                self.auto_paired_evts.remove(card_id);
                 if let Some(c) = self.card_mut(card_id) {
                     c.collections = collections.clone();
                 }
@@ -905,7 +967,9 @@ impl CorridorPlan {
         let mut incoming_rmo_to_scr = HashSet::new();
         let mut incoming_err_to_scr = HashSet::new();
         for j in &state.joins {
-            if let Some(src) = state.card(&j.from_id) {
+            if let (Some(src), Some(dst)) = (state.card(&j.from_id), state.card(&j.to_id))
+                && src.slc < dst.slc
+            {
                 if src.kind == "rmo" {
                     incoming_rmo_to_scr.insert(j.to_id.clone());
                 } else if src.kind == "err" {
@@ -920,8 +984,22 @@ impl CorridorPlan {
         let mut bottom_active_lba = vec![None; slices + 1];
 
         for s in 1..=slices {
-            let sk = state.slice_kind(s).to_string();
-            slice_kind[s] = sk;
+            let has_com = state
+                .cards
+                .iter()
+                .any(|c| c.slc == s && c.band == "mba" && c.kind == "com");
+            let has_rmo = state
+                .cards
+                .iter()
+                .any(|c| c.slc == s && c.band == "mba" && c.kind == "rmo");
+            let sk = if has_com {
+                "com"
+            } else if has_rmo {
+                "rmo"
+            } else {
+                "nav"
+            };
+            slice_kind[s] = sk.to_string();
 
             for (u_idx, usr) in state.usrs.iter().enumerate() {
                 let has_cards = state
@@ -945,14 +1023,16 @@ impl CorridorPlan {
                 }
             }
 
-            for (svc_idx, svc) in state.svcs.iter().enumerate().rev() {
-                if state
-                    .cards
-                    .iter()
-                    .any(|c| c.slc == s && c.band == "lba" && c.lane == svc.lane)
-                {
-                    bottom_active_lba[s] = Some(svc_idx);
-                    break;
+            if sk == "com" {
+                for (svc_idx, svc) in state.svcs.iter().enumerate().rev() {
+                    if state
+                        .cards
+                        .iter()
+                        .any(|c| c.slc == s && c.band == "lba" && c.lane == svc.lane)
+                    {
+                        bottom_active_lba[s] = Some(svc_idx);
+                        break;
+                    }
                 }
             }
         }

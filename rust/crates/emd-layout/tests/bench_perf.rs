@@ -755,3 +755,196 @@ fn layout_geometry_is_even_integer_aligned() {
         }
     }
 }
+
+#[test]
+fn adding_command_auto_adds_event_and_explicit_lba_replaces_placeholder() {
+    use emd_layout::ConnectorPrimitive;
+
+    let mut evs = vec![
+        BoardEvent::UserAdded {
+            name: "Customer".into(),
+            lane: None,
+        },
+        BoardEvent::ServiceAdded {
+            name: "Orders".into(),
+            lane: None,
+        },
+        BoardEvent::WorkflowAdded {
+            goal: "Checkout".into(),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("blank".into()),
+            at: Some(1),
+            auto_placeholder: Some(false),
+        },
+        BoardEvent::CardAdded {
+            id: Some("com-place-order".into()),
+            slc: Some(1),
+            band: Some("mba".into()),
+            lane: Some(String::new()),
+            kind: Some("com".into()),
+            title: "Place Order".into(),
+            props: Vec::new(),
+            collections: Vec::new(),
+            wire: None,
+            emd_gwt_id: None,
+        },
+    ];
+
+    let st_auto = BoardState::project_events(&evs);
+    let lba_cards: Vec<_> = st_auto
+        .cards
+        .iter()
+        .filter(|c| c.slc == 1 && c.band == "lba")
+        .collect();
+    assert_eq!(lba_cards.len(), 1, "COM must auto-create 1 paired EVT");
+    assert_eq!(lba_cards[0].kind, "evt");
+    assert_eq!(lba_cards[0].title, "Place Order Event");
+
+    let replay = RmoReplayIndex::build(&st_auto);
+    let layout = BoardLayout::compute(&st_auto, &replay, &LayoutConfig::default());
+    assert!(
+        layout
+            .lower_band
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ConnectorPrimitive::VShaft { .. })),
+        "paired COM -> EVT should connect across lower_band"
+    );
+    assert!(
+        !layout
+            .upper_band
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ConnectorPrimitive::VShaft { .. })),
+        "missing UBA card must not draw a dangling upper connector"
+    );
+
+    // Explicit LBA Event replaces the implicit auto-paired EVT cleanly.
+    evs.push(BoardEvent::CardAdded {
+        id: Some("evt-order-placed".into()),
+        slc: Some(1),
+        band: Some("lba".into()),
+        lane: Some("orders".into()),
+        kind: Some("evt".into()),
+        title: "Order Placed".into(),
+        props: Vec::new(),
+        collections: Vec::new(),
+        wire: None,
+        emd_gwt_id: None,
+    });
+    let st_explicit = BoardState::project_events(&evs);
+    let lba_after: Vec<_> = st_explicit
+        .cards
+        .iter()
+        .filter(|c| c.slc == 1 && c.band == "lba")
+        .collect();
+    assert_eq!(lba_after.len(), 1);
+    assert_eq!(lba_after[0].id, "evt-order-placed");
+    assert_eq!(lba_after[0].title, "Order Placed");
+}
+
+#[test]
+fn scrubbing_incomplete_slices_produces_zero_dangling_connectors() {
+    use emd_core::{CorridorPlan, UbaGapMode};
+    use emd_layout::ConnectorPrimitive;
+
+    let evs = vec![
+        BoardEvent::UserAdded {
+            name: "Customer".into(),
+            lane: None,
+        },
+        BoardEvent::ServiceAdded {
+            name: "Orders".into(),
+            lane: None,
+        },
+        BoardEvent::WorkflowAdded {
+            goal: "Scrubbing".into(),
+        },
+        // Slice 1: slice_type says "com", but only SCR is added so far (no COM yet)
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".into()),
+            at: Some(1),
+            auto_placeholder: Some(false),
+        },
+        BoardEvent::CardAdded {
+            id: Some("scr-1".into()),
+            slc: Some(1),
+            band: Some("uba".into()),
+            lane: Some("customer".into()),
+            kind: Some("scr".into()),
+            title: "Order Form".into(),
+            props: Vec::new(),
+            collections: Vec::new(),
+            wire: None,
+            emd_gwt_id: None,
+        },
+        // Slice 2: only EVT in LBA (no COM in MBA)
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".into()),
+            at: Some(2),
+            auto_placeholder: Some(false),
+        },
+        BoardEvent::CardAdded {
+            id: Some("evt-2".into()),
+            slc: Some(2),
+            band: Some("lba".into()),
+            lane: Some("orders".into()),
+            kind: Some("evt".into()),
+            title: "Orphan Event".into(),
+            props: Vec::new(),
+            collections: Vec::new(),
+            wire: None,
+            emd_gwt_id: None,
+        },
+        // Slice 3: COM added (auto-pairs EVT), then that paired EVT is explicitly removed
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".into()),
+            at: Some(3),
+            auto_placeholder: Some(false),
+        },
+        BoardEvent::CardAdded {
+            id: Some("com-3".into()),
+            slc: Some(3),
+            band: Some("mba".into()),
+            lane: Some(String::new()),
+            kind: Some("com".into()),
+            title: "Cancel Order".into(),
+            props: Vec::new(),
+            collections: Vec::new(),
+            wire: None,
+            emd_gwt_id: None,
+        },
+        BoardEvent::CardRemoved {
+            card_id: "evt-cancel-order-event".into(),
+        },
+    ];
+
+    let st = BoardState::project_events(&evs);
+    let corridors = CorridorPlan::compute(&st);
+    assert_eq!(corridors.uba_gap_mode(&st, 1, 0), UbaGapMode::None);
+    assert!(!corridors.lba_needs_passthrough(&st, 2, 0));
+
+    let replay = RmoReplayIndex::build(&st);
+    let layout = BoardLayout::compute(&st, &replay, &LayoutConfig::default());
+    assert!(
+        !layout
+            .upper_band
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ConnectorPrimitive::VShaft { .. })),
+        "no upper dangling VShafts when MBA cards are absent"
+    );
+    assert!(
+        !layout
+            .lower_band
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ConnectorPrimitive::VShaft { .. })),
+        "no lower dangling VShafts when either COM or LBA card is absent"
+    );
+}

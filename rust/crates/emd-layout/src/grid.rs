@@ -407,10 +407,12 @@ impl BoardLayout {
         let mut has_lower_vert = vec![false; slices];
         let mut has_upper_vert = vec![false; slices];
         for s in 1..=slices {
-            has_lower_vert[s - 1] = state
+            let has_mba_com = state
                 .cards
                 .iter()
                 .any(|c| c.slc == s && c.band == "mba" && c.kind == "com");
+            let has_lba_card = state.cards.iter().any(|c| c.slc == s && c.band == "lba");
+            has_lower_vert[s - 1] = has_mba_com && has_lba_card;
             let has_mba = state
                 .cards
                 .iter()
@@ -595,11 +597,15 @@ impl BoardLayout {
                 .cards
                 .iter()
                 .position(|c| c.slc == s && c.band == "mba" && c.kind == "com")
+                && let Some(lba_idx) = state
+                    .cards
+                    .iter()
+                    .position(|c| c.slc == s && c.band == "lba")
             {
                 local_lower.push(LocalVertical {
                     si: s - 1,
                     from_card_idx: Some(com_idx),
-                    to_card_idx: None,
+                    to_card_idx: Some(lba_idx),
                     dir_up: false,
                     join_idx: None,
                 });

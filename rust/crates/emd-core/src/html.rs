@@ -543,16 +543,30 @@ pub fn render_state_to_board_html(state: &BoardState) -> String {
                 push_esc(&mut maps_html, strip_map_prefix(&m.text));
                 maps_html.push_str("</p>");
             }
+            let has_uba = state.cards.iter().any(|c| c.slc == s && c.band == "uba");
+            let has_lba = state.cards.iter().any(|c| c.slc == s && c.band == "lba");
             for (idx, c) in mba_cards.iter().enumerate() {
                 if c.kind == "com" {
-                    out.push_str(GAP_DOWN);
+                    out.push_str(if has_uba {
+                        GAP_DOWN
+                    } else {
+                        r#"<div class="gap"></div>"#
+                    });
                     write_card_article(&mut out, c);
                     if idx == mba_cards.len() - 1 {
                         out.push_str(&maps_html);
                     }
-                    out.push_str(GAP_SHAFT);
+                    out.push_str(if has_lba {
+                        GAP_SHAFT
+                    } else {
+                        r#"<div class="gap"></div>"#
+                    });
                 } else {
-                    out.push_str(GAP_SHAFT);
+                    out.push_str(if has_uba {
+                        GAP_SHAFT
+                    } else {
+                        r#"<div class="gap"></div>"#
+                    });
                     write_card_article(&mut out, c);
                     if idx == mba_cards.len() - 1 {
                         out.push_str(&maps_html);
@@ -607,8 +621,16 @@ pub fn render_state_to_board_html(state: &BoardState) -> String {
                     out.push_str(GAP_SHAFT);
                 }
             } else {
+                let has_com = state
+                    .cards
+                    .iter()
+                    .any(|c| c.slc == s && c.band == "mba" && c.kind == "com");
                 for c in cell_cards {
-                    out.push_str(GAP_DOWN);
+                    out.push_str(if has_com {
+                        GAP_DOWN
+                    } else {
+                        r#"<div class="gap"></div>"#
+                    });
                     write_card_article(&mut out, c);
                 }
             }

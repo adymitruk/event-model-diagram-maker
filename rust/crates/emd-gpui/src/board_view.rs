@@ -2617,8 +2617,13 @@ impl EmdBoardView {
                     );
                 }
 
+                let has_lba_card = self
+                    .state
+                    .cards
+                    .iter()
+                    .any(|l| l.slc == s && l.band == "lba");
                 let mut bot_shafts = Vec::new();
-                if is_com {
+                if is_com && has_lba_card {
                     bot_shafts.push(PortShaft {
                         rel_x: Some(self.layout.col_cx(si) - col_x_start),
                         arrow_up: false,
@@ -2735,17 +2740,26 @@ impl EmdBoardView {
                         ));
                     }
                 } else {
-                    cell = cell.child(paint_ports_gap_fixed(
-                        tile * 2.0,
-                        tile,
-                        vec![PortShaft {
-                            rel_x: Some(cx_rel),
-                            arrow_up: false,
-                            arrow_down: true,
-                            alpha: shaft_alpha,
-                            hot: false,
-                        }],
-                    ));
+                    let has_com_card = self
+                        .state
+                        .cards
+                        .iter()
+                        .any(|m| m.slc == s && m.band == "mba" && m.kind == "com");
+                    if has_com_card {
+                        cell = cell.child(paint_ports_gap_fixed(
+                            tile * 2.0,
+                            tile,
+                            vec![PortShaft {
+                                rel_x: Some(cx_rel),
+                                arrow_up: false,
+                                arrow_down: true,
+                                alpha: shaft_alpha,
+                                hot: false,
+                            }],
+                        ));
+                    } else {
+                        cell = cell.child(div().h(px(tile * 2.0)));
+                    }
                     for &c_idx in cards_here {
                         cell = cell.child(self.render_card(c_idx, filter, hot_sites, cx));
                     }

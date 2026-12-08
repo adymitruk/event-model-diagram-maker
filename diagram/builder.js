@@ -59,6 +59,7 @@
       slices: 0,
       sliceTypes: {}, // slc -> "com"|"rmo"|"nav"|"err"|"pro"|"blank"
       cardsById: {}, // id -> { id, slc, band, lane, kind, title, props, collections, wire, emdGwtId }
+      autoPairedEvts: {}, // evtId -> true for implicit EVT created when a COM is added
       maps: [], // [{ slc, text }]
       joins: [], // ["fromId:toId"]
       gwts: [], // [{ slc, id, isEmd, rmoId, cards }]
@@ -270,7 +271,10 @@
         Object.values(state.cardsById).forEach((c) => {
           if (c.slc === slc) removedIds.add(c.id);
         });
-        removedIds.forEach((id) => delete state.cardsById[id]);
+        removedIds.forEach((id) => {
+          delete state.cardsById[id];
+          if (state.autoPairedEvts) delete state.autoPairedEvts[id];
+        });
         Object.values(state.cardsById).forEach((c) => {
           if (c.slc > slc) c.slc -= 1;
         });
@@ -304,28 +308,66 @@
         break;
       }
       case "CardAdded": {
-        const id = ev.id || uniqueCardId(state, ev.kind || "card", ev.title || "Card");
+        const kind = ev.kind || "com";
+        const id = ev.id || uniqueCardId(state, kind, ev.title || "Card");
+        const slc = Number(ev.slc) || 1;
+        const band = ev.band || (kind === "scr" || kind === "pro" ? "uba" : kind === "evt" || kind === "err" ? "lba" : "mba");
+        if (!state.autoPairedEvts) state.autoPairedEvts = {};
+        if (band === "lba") {
+          Object.values(state.cardsById).forEach((c) => {
+            if (c.slc === slc && c.band === "lba" && state.autoPairedEvts[c.id]) {
+              delete state.cardsById[c.id];
+              delete state.autoPairedEvts[c.id];
+            }
+          });
+        }
+        delete state.autoPairedEvts[id];
         state.cardsById[id] = {
           id,
-          slc: Number(ev.slc) || 1,
-          band: ev.band || (ev.kind === "scr" || ev.kind === "pro" ? "uba" : ev.kind === "evt" || ev.kind === "err" ? "lba" : "mba"),
+          slc,
+          band,
           lane: ev.lane || "",
-          kind: ev.kind || "com",
+          kind,
           title: String(ev.title || ""),
           props: Array.isArray(ev.props) ? ev.props : [],
           collections: Array.isArray(ev.collections) ? ev.collections : [],
           wire: ev.wire || null,
           emdGwtId: ev.emdGwtId || "",
         };
-        if (ev.band === "mba" && (ev.kind === "com" || ev.kind === "rmo")) {
-          if (!state.sliceTypes[ev.slc] || state.sliceTypes[ev.slc] === "blank") {
-            state.sliceTypes[ev.slc] = ev.kind;
+        if (band === "mba" && (kind === "com" || kind === "rmo")) {
+          if (!state.sliceTypes[slc] || state.sliceTypes[slc] === "blank") {
+            state.sliceTypes[slc] = kind;
+          }
+        }
+        // Event modeling rule: adding a Command automatically adds its paired Event in LBA.
+        if (band === "mba" && kind === "com") {
+          const hasLba = Object.values(state.cardsById).some((c) => c.slc === slc && c.band === "lba");
+          if (!hasLba) {
+            if (!state.svcs.length) state.svcs.push({ name: "Service", lane: "service" });
+            const svcLane = state.svcs[0].lane;
+            const comTitle = String(ev.title || "").trim();
+            const evtTitle = !comTitle || /^command$/i.test(comTitle) ? "Event" : comTitle + " Event";
+            const evtId = uniqueCardId(state, "evt", evtTitle);
+            state.autoPairedEvts[evtId] = true;
+            state.cardsById[evtId] = {
+              id: evtId,
+              slc,
+              band: "lba",
+              lane: svcLane,
+              kind: "evt",
+              title: evtTitle,
+              props: [],
+              collections: [],
+              wire: null,
+              emdGwtId: "",
+            };
           }
         }
         break;
       }
       case "CardRemoved": {
         const id = ev.cardId;
+        if (state.autoPairedEvts) delete state.autoPairedEvts[id];
         delete state.cardsById[id];
         state.joins = state.joins.filter((pair) => {
           const [a, b] = pair.split(":");
@@ -334,21 +376,25 @@
         break;
       }
       case "CardRenamed": {
+        if (state.autoPairedEvts) delete state.autoPairedEvts[ev.cardId];
         const c = state.cardsById[ev.cardId];
         if (c) c.title = String(ev.title || "");
         break;
       }
       case "CardMovedLane": {
+        if (state.autoPairedEvts) delete state.autoPairedEvts[ev.cardId];
         const c = state.cardsById[ev.cardId];
         if (c) c.lane = String(ev.lane || "");
         break;
       }
       case "CardPropsSet": {
+        if (state.autoPairedEvts) delete state.autoPairedEvts[ev.cardId];
         const c = state.cardsById[ev.cardId];
         if (c) c.props = Array.isArray(ev.props) ? ev.props : [];
         break;
       }
       case "CardCollectionsSet": {
+        if (state.autoPairedEvts) delete state.autoPairedEvts[ev.cardId];
         const c = state.cardsById[ev.cardId];
         if (c) c.collections = Array.isArray(ev.collections) ? ev.collections : [];
         break;
@@ -656,7 +702,8 @@
       const fromId = pair.slice(0, idx).trim();
       const toId = pair.slice(idx + 1).trim();
       const src = state.cardsById[fromId];
-      if (!src || !toId) return;
+      const dst = state.cardsById[toId];
+      if (!src || !dst || !(src.slc < dst.slc)) return;
       if (src.kind === "rmo") incomingRmoToScr.add(toId);
       else if (src.kind === "err") incomingErrToScr.add(toId);
     });
@@ -681,7 +728,7 @@
       const mbaCards = cards.filter((c) => c.slc === s && c.band === "mba");
       if (mbaCards.some((c) => c.kind === "com")) sliceKind[s] = "com";
       else if (mbaCards.some((c) => c.kind === "rmo")) sliceKind[s] = "rmo";
-      else sliceKind[s] = state.sliceTypes[s] || "nav";
+      else sliceKind[s] = "nav";
 
       let topUba = -1;
       for (let uIdx = 0; uIdx < state.usrs.length; uIdx += 1) {
@@ -695,11 +742,13 @@
       topActiveUbaIdx[s] = topUba;
 
       let bottomLba = -1;
-      for (let svcIdx = state.svcs.length - 1; svcIdx >= 0; svcIdx -= 1) {
-        const svc = state.svcs[svcIdx];
-        if (cards.some((c) => c.slc === s && c.band === "lba" && c.lane === svc.lane)) {
-          bottomLba = svcIdx;
-          break;
+      if (sliceKind[s] === "com") {
+        for (let svcIdx = state.svcs.length - 1; svcIdx >= 0; svcIdx -= 1) {
+          const svc = state.svcs[svcIdx];
+          if (cards.some((c) => c.slc === s && c.band === "lba" && c.lane === svc.lane)) {
+            bottomLba = svcIdx;
+            break;
+          }
         }
       }
       bottomActiveLbaIdx[s] = bottomLba;
@@ -785,19 +834,21 @@
       const mapsHtml = slcMaps
         .map((m) => '<p class="map">' + escHtml(m.text.replace(/^MAP\s+/i, "")) + "</p>")
         .join("");
+      const hasUba = cards.some((c) => c.slc === s && c.band === "uba");
+      const hasLba = cards.some((c) => c.slc === s && c.band === "lba");
       const inner = cellCards
         .map((c, idx) => {
           const cardMapHtml = idx === cellCards.length - 1 ? mapsHtml : "";
           if (c.kind === "com") {
             return (
-              GAP_DOWN +
+              (hasUba ? GAP_DOWN : '<div class="gap"></div>') +
               renderCardArticle(c) +
               cardMapHtml +
-              GAP_SHAFT
+              (hasLba ? GAP_SHAFT : '<div class="gap"></div>')
             );
           }
           return (
-            GAP_SHAFT +
+            (hasUba ? GAP_SHAFT : '<div class="gap"></div>') +
             renderCardArticle(c) +
             cardMapHtml +
             '<div class="gap"></div>'
@@ -834,10 +885,11 @@
           chunks.push('<div class="cell lba' + footCls + '" data-slc="' + s + '" data-lane="' + escHtml(svc.lane) + '">' + passThrough + "</div>");
           continue;
         }
+        const hasCom = cards.some((c) => c.slc === s && c.band === "mba" && c.kind === "com");
         const inner = cellCards
           .map(
             (c) =>
-              GAP_DOWN +
+              (hasCom ? GAP_DOWN : '<div class="gap"></div>') +
               renderCardArticle(c)
           )
           .join("");

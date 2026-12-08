@@ -12,7 +12,7 @@ Basic terms, which need no other terms:
 
 Terms built from the basic terms:
   - USR: a user - this is the instance of a ROL in the system. You can have more than one instance of a ROL. example 2 customers Jim and Bob.
-  - COM: a command - an instruction to the system that results in a state change, recorded as an EVT. Like an EVT, a COM is in 3NF: it carries only the ids and the new facts it establishes, never a property that already depends on another entity's id (e.g., a topic's title when the COM already has topicId).
+  - COM: a command - an instruction to the system that results in a state change, recorded as an EVT. Adding a COM automatically adds its resulting EVT in the LBA of the same SLC (replaced by an ERR only for a failed COM slice) — a COM never exists without a paired EVT or ERR. Like an EVT, a COM is in 3NF: it carries only the ids and the new facts it establishes, never a property that already depends on another entity's id (e.g., a topic's title when the COM already has topicId).
   - RMO: read model - a projection of state from existing EVTs to the left on the diagram (only EVTs in earlier SLCs — never from a slice to the right). All the EVTs an RMO projects must live in the same SWL, so it is known where the implementation of that RMO lives. An RMO joins the EVTs it projects by their shared ids, so it is where the properties of several entities are shown together (e.g., an invoice showing the customer's name next to the rental, joined by customerId). Unlike COM and EVT, an RMO is deliberately denormalized — the opposite of DRY — so one view can show everything the USR needs without looking up again.
   - SVC: a service - a physical or logical grouping of state, tracked by EVTs in a SWL.
 
@@ -58,7 +58,7 @@ The goal is an EMD that tells the story of a system as a timeline: who does what
 5. **Fill COM slices**
    - A state change is a COM slice: one item in each band.
    - UBA: place a SCR when a USR makes the change, or a PRO when an automation does. Put a SCR in the UBA SWL of the USR who uses it, and a PRO in the UBA SWL of the USR who waits on its result (see UBA).
-   - MBA: place the COM.
+   - MBA: place the COM. Adding a COM automatically adds a paired EVT in the LBA of the same SLC (replaced by an ERR when modeling a failed COM).
    - LBA: place the EVT in the LBA SWL of the SVC whose state changed. Describe the EVT in past tense (e.g., "Prescription Created", "Medication Dispensed") so it clearly represents what happened and which part of the workflow it belongs to.
    - Keep the COM and its EVT in 3NF: record the facts the COM established, keyed by the id the COM generated or acted on, and refer to other entities by their id only (e.g., bikeId, customerId, topicId). Do not copy that entity's other properties onto the COM or EVT (e.g., a topic title when topicId is already there) — those already live on the entity's own earlier EVT. The RMO that needs their properties joins the EVTs by that id (see step 6). A COM also never carries a property that is already recorded on an EVT in the SWL it records in (e.g., the email address a receipt is sent to), since the system looks that up from the history by id. On the SCR, show the **human** values (title, name, kind, slot, …), not the technical ids the COM uses to join — unless that id is something people treat as a label (invoice number). Ids the RMO already projected for that screen stay as client-side hidden data and may feed the COM; mark only the visible fields the person fills or reads with `com-data` / `rmo-data`, and mark the **pressed** action button that issues the COM with `com-data`. When the person acts on an RMO view (Vote on Topic Ballot, Rent on Bike Catalog), the COM-slice SCR keeps the **same layout** as the RMO-slice SCR — same columns and rows — and shows which control was pressed rather than shrinking to a one-row stub.
    - When the EVT should record a value in a different shape than the COM carries it (e.g., an end date computed from a start date and a number of days), put a MAP on the arrow from the COM to the EVT. The COM carries the inputs; the EVT records the outputs. The MAP names the inputs and outputs only, not how one becomes the other.
@@ -90,6 +90,7 @@ The goal is an EMD that tells the story of a system as a timeline: who does what
    - If a SLC does not fit any WFL, or a WFL is missing a step it needs to reach its goal, go back to step 4 and add or move SLCs.
 
 8. **Connect All SLCs**
+   - Draw connectors only when both endpoints exist — never render dangling connectors (including while scrubbing partial history).
    - Within a COM slice, draw an arrow from the SCR or PRO to the COM, and from the COM to its EVT. In a failed COM slice, draw it from the COM to its ERR (the ERR stands in place of an EVT).
    - Within an RMO slice, draw an arrow from the RMO up to the SCR or PRO, if there is one.
    - A NAV slice has no MBA or LBA item and no within-slice arrows (cross-slice RMO → SCR into a NAV title-view still uses a between-SLC arrow).
