@@ -120,6 +120,17 @@ pub struct JoinPair {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProPair {
+    pub left_slc: usize,
+    pub right_slc: usize,
+    pub lane: String,
+    pub left_pro_id: String,
+    pub right_pro_id: String,
+    pub rmo_id: String,
+    pub com_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GwtTimeline {
     pub slc: usize,
     pub id: String,
@@ -206,6 +217,154 @@ impl BoardState {
             .get(id)
             .copied()
             .and_then(|i| self.cards.get_mut(i))
+    }
+
+    pub fn pro_pairs(&self) -> Vec<ProPair> {
+        let mut pairs = Vec::new();
+        if self.slices < 2 {
+            return pairs;
+        }
+        for s in 1..self.slices {
+            let Some(rmo) = self
+                .cards
+                .iter()
+                .find(|c| c.slc == s && c.band == "mba" && c.kind == "rmo")
+            else {
+                continue;
+            };
+            let Some(com) = self
+                .cards
+                .iter()
+                .find(|c| c.slc == s + 1 && c.band == "mba" && c.kind == "com")
+            else {
+                continue;
+            };
+            for left_pro in self
+                .cards
+                .iter()
+                .filter(|c| c.slc == s && c.band == "uba" && c.kind == "pro")
+            {
+                if let Some(right_pro) = self.cards.iter().find(|c| {
+                    c.slc == s + 1 && c.band == "uba" && c.kind == "pro" && c.lane == left_pro.lane
+                }) {
+                    pairs.push(ProPair {
+                        left_slc: s,
+                        right_slc: s + 1,
+                        lane: left_pro.lane.clone(),
+                        left_pro_id: left_pro.id.clone(),
+                        right_pro_id: right_pro.id.clone(),
+                        rmo_id: rmo.id.clone(),
+                        com_id: com.id.clone(),
+                    });
+                }
+            }
+        }
+        pairs
+    }
+
+    pub fn pro_pair_for_slice(&self, slc: usize) -> Option<ProPair> {
+        self.pro_pairs()
+            .into_iter()
+            .find(|p| p.left_slc == slc || p.right_slc == slc)
+    }
+
+    pub fn pro_pair_for_pro_card(&self, card_id: &str) -> Option<ProPair> {
+        self.pro_pairs()
+            .into_iter()
+            .find(|p| p.left_pro_id == card_id || p.right_pro_id == card_id)
+    }
+
+    pub fn is_pro_seam(&self, insert_at: usize) -> bool {
+        self.pro_pairs()
+            .into_iter()
+            .any(|p| p.right_slc == insert_at)
+    }
+
+    pub fn ensure_default_pro_lane(&mut self) -> String {
+        if let Some(u) = self.usrs.iter().find(|u| {
+            let l = u.lane.to_ascii_lowercase();
+            let n = u.name.to_ascii_lowercase();
+            l == "system" || n.contains("automation") || n.contains("system")
+        }) {
+            return u.lane.clone();
+        }
+        let lane = Self::unique_lane_key(&self.usrs, "system");
+        self.usrs.push(Lane {
+            name: "System (Automation)".to_string(),
+            lane: lane.clone(),
+        });
+        lane
+    }
+
+    pub fn svc_name_for_lane(&self, lane: &str) -> String {
+        self.svcs
+            .iter()
+            .find(|s| s.lane == lane)
+            .map(|s| s.name.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| lane.to_string())
+    }
+
+    pub fn rmo_locked_svc_lane(&self, rmo_id: &str) -> Option<String> {
+        for j in &self.joins {
+            if j.to_id != rmo_id {
+                continue;
+            }
+            if let Some(evt) = self.card(&j.from_id)
+                && evt.kind == "evt"
+                && !evt.lane.is_empty()
+            {
+                return Some(evt.lane.clone());
+            }
+        }
+        None
+    }
+
+    pub fn rmo_svc_violations(&self) -> HashMap<String, Vec<String>> {
+        let mut by_rmo: HashMap<String, HashSet<String>> = HashMap::new();
+        for j in &self.joins {
+            let (Some(src), Some(dst)) = (self.card(&j.from_id), self.card(&j.to_id)) else {
+                continue;
+            };
+            if src.kind == "evt" && dst.kind == "rmo" && !src.lane.is_empty() {
+                by_rmo
+                    .entry(dst.id.clone())
+                    .or_default()
+                    .insert(src.lane.clone());
+            }
+        }
+        let mut out = HashMap::new();
+        for (rmo_id, lanes) in by_rmo {
+            if lanes.len() > 1 {
+                let mut names: Vec<String> = lanes
+                    .into_iter()
+                    .map(|l| self.svc_name_for_lane(&l))
+                    .collect();
+                names.sort();
+                out.insert(rmo_id, names);
+            }
+        }
+        out
+    }
+
+    pub fn can_join_evt_to_rmo(&self, evt_id: &str, rmo_id: &str) -> Result<(), String> {
+        let Some(evt) = self.card(evt_id) else {
+            return Err("Event card not found.".to_string());
+        };
+        if evt.kind != "evt" {
+            return Ok(());
+        }
+        if let Some(locked_lane) = self.rmo_locked_svc_lane(rmo_id)
+            && !evt.lane.is_empty()
+            && evt.lane != locked_lane
+        {
+            return Err(format!(
+                "RMO '{}' already reads from SVC '{}'; use a PRO unit to cross services.",
+                self.card(rmo_id).map(|c| c.title.as_str()).unwrap_or(rmo_id),
+                self.svc_name_for_lane(&locked_lane)
+            ));
+        }
+        Ok(())
     }
 
     fn unique_card_id(&self, prefix: &str, title: &str) -> String {
@@ -377,28 +536,40 @@ impl BoardState {
                 let target_wfl_idx = wfl_index
                     .filter(|&i| i < self.wfls.len())
                     .or_else(|| self.wfls.len().checked_sub(1));
-                let at = at.unwrap_or(count + 1).clamp(1, count + 1);
+                let mut at = at.unwrap_or(count + 1).clamp(1, count + 1);
+                if self.is_pro_seam(at) {
+                    at = (at + 1).min(count + 1);
+                }
+
+                let st = slice_type
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("blank")
+                    .to_string();
+                let is_pro_unit = st == "pro" && auto_placeholder.unwrap_or(false);
+                let insert_count = if is_pro_unit { 2usize } else { 1usize };
 
                 if at <= count {
-                    let mut next_types = HashMap::with_capacity(self.slice_types.len() + 1);
+                    let mut next_types =
+                        HashMap::with_capacity(self.slice_types.len() + insert_count);
                     for (&k, v) in &self.slice_types {
-                        next_types.insert(if k >= at { k + 1 } else { k }, v.clone());
+                        next_types.insert(if k >= at { k + insert_count } else { k }, v.clone());
                     }
                     self.slice_types = next_types;
 
                     for c in &mut self.cards {
                         if c.slc >= at {
-                            c.slc += 1;
+                            c.slc += insert_count;
                         }
                     }
                     for m in &mut self.maps {
                         if m.slc >= at {
-                            m.slc += 1;
+                            m.slc += insert_count;
                         }
                     }
                     for g in &mut self.gwts {
                         if g.slc >= at {
-                            g.slc += 1;
+                            g.slc += insert_count;
                         }
                     }
                     for (idx, w) in self.wfls.iter_mut().enumerate() {
@@ -406,37 +577,120 @@ impl BoardState {
                             continue;
                         }
                         if w.start >= at {
-                            w.start += 1;
+                            w.start += insert_count;
                         }
                         if w.end >= at {
-                            w.end += 1;
+                            w.end += insert_count;
                         }
                     }
                 }
 
-                self.slices = count + 1;
-                let st = slice_type
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("blank")
-                    .to_string();
-                self.slice_types.insert(at, st.clone());
+                self.slices = count + insert_count;
+                if is_pro_unit {
+                    self.slice_types.insert(at, "rmo".to_string());
+                    self.slice_types.insert(at + 1, "com".to_string());
+                } else {
+                    self.slice_types.insert(at, st.clone());
+                }
 
                 if let Some(wi) = target_wfl_idx
                     && let Some(wfl) = self.wfls.get_mut(wi)
                 {
                     if wfl.end < wfl.start {
                         wfl.start = at;
-                        wfl.end = at;
+                        wfl.end = at + insert_count - 1;
                     } else {
                         if at < wfl.start {
                             wfl.start = at;
                         }
-                        wfl.end += 1;
+                        wfl.end += insert_count;
                     }
                 }
 
-                if auto_placeholder.unwrap_or(false) && st != "blank" {
+                if is_pro_unit {
+                    let pro_lane = self.ensure_default_pro_lane();
+                    if self.svcs.is_empty() {
+                        self.svcs.push(Lane {
+                            name: "Service".to_string(),
+                            lane: "service".to_string(),
+                        });
+                    }
+                    let svc_lane = self.svcs[0].lane.clone();
+                    let left_pro_id = self.unique_card_id("pro", "Processor");
+                    self.insert_card(Card {
+                        id: left_pro_id,
+                        slc: at,
+                        band: "uba".to_string(),
+                        lane: pro_lane.clone(),
+                        kind: "pro".to_string(),
+                        title: "Processor".to_string(),
+                        props: Vec::new(),
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: String::new(),
+                    });
+                    let rmo_id = self.unique_card_id("rmo", "Processor TODO");
+                    self.insert_card(Card {
+                        id: rmo_id,
+                        slc: at,
+                        band: "mba".to_string(),
+                        lane: String::new(),
+                        kind: "rmo".to_string(),
+                        title: "Processor TODO".to_string(),
+                        props: vec![Prop {
+                            name: "taskId".to_string(),
+                            value: "T-1".to_string(),
+                        }],
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: String::new(),
+                    });
+                    let right_pro_id = self.unique_card_id("pro", "Processor");
+                    self.insert_card(Card {
+                        id: right_pro_id,
+                        slc: at + 1,
+                        band: "uba".to_string(),
+                        lane: pro_lane,
+                        kind: "pro".to_string(),
+                        title: "Processor".to_string(),
+                        props: Vec::new(),
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: String::new(),
+                    });
+                    let com_id = self.unique_card_id("com", "Process Task");
+                    self.insert_card(Card {
+                        id: com_id,
+                        slc: at + 1,
+                        band: "mba".to_string(),
+                        lane: String::new(),
+                        kind: "com".to_string(),
+                        title: "Process Task".to_string(),
+                        props: vec![Prop {
+                            name: "taskId".to_string(),
+                            value: "T-1".to_string(),
+                        }],
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: String::new(),
+                    });
+                    let evt_id = self.unique_card_id("evt", "Task Processed");
+                    self.insert_card(Card {
+                        id: evt_id,
+                        slc: at + 1,
+                        band: "lba".to_string(),
+                        lane: svc_lane,
+                        kind: "evt".to_string(),
+                        title: "Task Processed".to_string(),
+                        props: vec![Prop {
+                            name: "taskId".to_string(),
+                            value: "T-1".to_string(),
+                        }],
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: String::new(),
+                    });
+                } else if auto_placeholder.unwrap_or(false) && st != "blank" {
                     if self.usrs.is_empty() {
                         self.usrs.push(Lane {
                             name: "User (Role)".to_string(),
@@ -444,7 +698,7 @@ impl BoardState {
                         });
                     }
                     let usr_lane = self.usrs[0].lane.clone();
-                    if st == "com" || st == "err" || st == "pro" {
+                    if st == "com" || st == "err" {
                         if self.svcs.is_empty() {
                             self.svcs.push(Lane {
                                 name: "Service".to_string(),
@@ -452,27 +706,21 @@ impl BoardState {
                             });
                         }
                         let svc_lane = self.svcs[0].lane.clone();
-                        let uba_kind = if st == "pro" { "pro" } else { "scr" };
-                        let uba_title = if st == "pro" { "Processor" } else { "Screen" };
-                        let uba_id = self.unique_card_id(uba_kind, uba_title);
+                        let uba_id = self.unique_card_id("scr", "Screen");
                         self.insert_card(Card {
                             id: uba_id,
                             slc: at,
                             band: "uba".to_string(),
                             lane: usr_lane,
-                            kind: uba_kind.to_string(),
-                            title: uba_title.to_string(),
+                            kind: "scr".to_string(),
+                            title: "Screen".to_string(),
                             props: Vec::new(),
                             collections: Vec::new(),
-                            wire: if uba_kind == "scr" {
-                                Some(WireNode::Col {
-                                    children: vec![WireNode::Heading {
-                                        text: "Heading".to_string(),
-                                    }],
-                                })
-                            } else {
-                                None
-                            },
+                            wire: Some(WireNode::Col {
+                                children: vec![WireNode::Heading {
+                                    text: "Heading".to_string(),
+                                }],
+                            }),
                             emd_gwt_id: String::new(),
                         });
                         let com_id = self.unique_card_id("com", "Command");
@@ -737,13 +985,37 @@ impl BoardState {
             }
             BoardEvent::CardRenamed { card_id, title } => {
                 self.auto_paired_evts.remove(card_id);
+                let partner_id = self.pro_pair_for_pro_card(card_id).map(|p| {
+                    if p.left_pro_id == *card_id {
+                        p.right_pro_id
+                    } else {
+                        p.left_pro_id
+                    }
+                });
                 if let Some(c) = self.card_mut(card_id) {
+                    c.title = title.clone();
+                }
+                if let Some(pid) = partner_id
+                    && let Some(c) = self.card_mut(&pid)
+                {
                     c.title = title.clone();
                 }
             }
             BoardEvent::CardMovedLane { card_id, lane } => {
                 self.auto_paired_evts.remove(card_id);
+                let partner_id = self.pro_pair_for_pro_card(card_id).map(|p| {
+                    if p.left_pro_id == *card_id {
+                        p.right_pro_id
+                    } else {
+                        p.left_pro_id
+                    }
+                });
                 if let Some(c) = self.card_mut(card_id) {
+                    c.lane = lane.clone();
+                }
+                if let Some(pid) = partner_id
+                    && let Some(c) = self.card_mut(&pid)
+                {
                     c.lane = lane.clone();
                 }
             }
@@ -957,6 +1229,7 @@ pub enum UbaGapMode {
 pub struct CorridorPlan {
     pub incoming_rmo_to_scr: HashSet<String>,
     pub incoming_err_to_scr: HashSet<String>,
+    pub pro_left_slices: HashSet<usize>,
     pub slice_kind: Vec<String>,              // 1-indexed (len = slices + 1)
     pub top_active_uba: Vec<Option<usize>>,   // 1-indexed
     pub bottom_active_lba: Vec<Option<usize>>, // 1-indexed
@@ -977,6 +1250,8 @@ impl CorridorPlan {
                 }
             }
         }
+        let pro_left_slices: HashSet<usize> =
+            state.pro_pairs().into_iter().map(|p| p.left_slc).collect();
 
         let slices = state.slices;
         let mut slice_kind = vec![String::new(); slices + 1];
@@ -1009,6 +1284,7 @@ impl CorridorPlan {
                 if has_cards {
                     let mode = Self::uba_gap_mode_inner(
                         &slice_kind[s],
+                        pro_left_slices.contains(&s),
                         state
                             .cards
                             .iter()
@@ -1040,6 +1316,7 @@ impl CorridorPlan {
         Self {
             incoming_rmo_to_scr,
             incoming_err_to_scr,
+            pro_left_slices,
             slice_kind,
             top_active_uba,
             bottom_active_lba,
@@ -1048,18 +1325,23 @@ impl CorridorPlan {
 
     fn uba_gap_mode_inner<'a>(
         slice_kind: &str,
+        is_pro_left: bool,
         mut cell_cards: impl Iterator<Item = &'a Card>,
         incoming_rmo_to_scr: &HashSet<String>,
         incoming_err_to_scr: &HashSet<String>,
     ) -> UbaGapMode {
+        let cards: Vec<&Card> = cell_cards.by_ref().collect();
         if slice_kind == "com" {
             return UbaGapMode::Shaft;
         }
         if slice_kind == "rmo" {
+            if is_pro_left && cards.iter().any(|c| c.kind == "pro") {
+                return UbaGapMode::Shaft;
+            }
             return UbaGapMode::ArrowUpShaft;
         }
         let mut has_err = false;
-        for c in &mut cell_cards {
+        for c in cards {
             if incoming_rmo_to_scr.contains(&c.id) {
                 return UbaGapMode::ArrowUpShaft;
             }
@@ -1087,6 +1369,7 @@ impl CorridorPlan {
             let sk = self.slice_kind.get(slc).map(String::as_str).unwrap_or("nav");
             return Self::uba_gap_mode_inner(
                 sk,
+                self.pro_left_slices.contains(&slc),
                 cards,
                 &self.incoming_rmo_to_scr,
                 &self.incoming_err_to_scr,

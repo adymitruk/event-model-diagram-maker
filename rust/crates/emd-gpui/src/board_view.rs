@@ -2,7 +2,7 @@ use crate::card_editor::{CardEditorAction, CardEditorState, render_card_editor_p
 use crate::connectors_view::{
     HighlightFilter, PortShaft, paint_band_canvas, paint_burger_icon, paint_export_icon,
     paint_flex_scrub_canvas, paint_pin_icon, paint_ports_gap_fixed, paint_ports_gap_flex,
-    paint_vertical_riser, paint_wfl_arrow,
+    paint_pro_gear_full, paint_pro_gear_half_dock, paint_vertical_riser, paint_wfl_arrow,
 };
 use crate::popovers::{
     AstAction, AstViewerState, ExportAction, SettingsAction, SettingsViewData,
@@ -488,6 +488,12 @@ impl EmdBoardView {
     }
 
     fn toggle_join(&mut self, from_id: String, to_id: String, cx: &mut Context<Self>) {
+        if !self.is_joined(&from_id, &to_id)
+            && self.state.card(&to_id).is_some_and(|c| c.kind == "rmo")
+            && self.state.can_join_evt_to_rmo(&from_id, &to_id).is_err()
+        {
+            return;
+        }
         let mut source_ids: Vec<String> = self
             .state
             .joins
@@ -834,7 +840,25 @@ impl EmdBoardView {
         });
 
         match slice_type {
-            "com" | "err" | "pro" => {
+            "pro" => {
+                let pro_lane = if let Some(u) = self.state.usrs.iter().find(|u| {
+                    let l = u.lane.to_ascii_lowercase();
+                    let n = u.name.to_ascii_lowercase();
+                    l == "system" || n.contains("automation") || n.contains("system")
+                }) {
+                    u.lane.clone()
+                } else {
+                    let key = if self.state.usrs.iter().any(|u| u.lane == "system") {
+                        format!("system-{}", self.state.usrs.len() + 1)
+                    } else {
+                        "system".to_string()
+                    };
+                    evs.push(BoardEvent::UserAdded {
+                        name: "System (Automation)".to_string(),
+                        lane: Some(key.clone()),
+                    });
+                    key
+                };
                 let svc_lane = if let Some(s) = self.state.svcs.first() {
                     s.lane.clone()
                 } else {
@@ -844,27 +868,114 @@ impl EmdBoardView {
                     });
                     "service".to_string()
                 };
-                let uba_kind = if slice_type == "pro" { "pro" } else { "scr" };
-                let uba_title = if slice_type == "pro" {
-                    "Processor"
+                let wfl_index = self
+                    .state
+                    .wfls
+                    .iter()
+                    .position(|w| slc >= w.start && slc <= w.end)
+                    .or_else(|| self.state.wfls.len().checked_sub(1));
+                evs.push(BoardEvent::SliceAdded {
+                    wfl_index,
+                    slice_type: Some("com".to_string()),
+                    at: Some(slc + 1),
+                    auto_placeholder: Some(false),
+                });
+                let left_pro_id = self.unique_card_id_with("pro", "Processor", &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(left_pro_id),
+                    slc: Some(slc),
+                    band: Some("uba".to_string()),
+                    lane: Some(pro_lane.clone()),
+                    kind: Some("pro".to_string()),
+                    title: "Processor".to_string(),
+                    props: Vec::new(),
+                    collections: Vec::new(),
+                    wire: None,
+                    emd_gwt_id: None,
+                });
+                let rmo_id = self.unique_card_id_with("rmo", "Processor TODO", &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(rmo_id),
+                    slc: Some(slc),
+                    band: Some("mba".to_string()),
+                    lane: Some(String::new()),
+                    kind: Some("rmo".to_string()),
+                    title: "Processor TODO".to_string(),
+                    props: vec![Prop {
+                        name: "taskId".to_string(),
+                        value: "T-1".to_string(),
+                    }],
+                    collections: Vec::new(),
+                    wire: None,
+                    emd_gwt_id: None,
+                });
+                let right_pro_id = self.unique_card_id_with("pro", "Processor", &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(right_pro_id),
+                    slc: Some(slc + 1),
+                    band: Some("uba".to_string()),
+                    lane: Some(pro_lane),
+                    kind: Some("pro".to_string()),
+                    title: "Processor".to_string(),
+                    props: Vec::new(),
+                    collections: Vec::new(),
+                    wire: None,
+                    emd_gwt_id: None,
+                });
+                let com_id = self.unique_card_id_with("com", "Process Task", &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(com_id),
+                    slc: Some(slc + 1),
+                    band: Some("mba".to_string()),
+                    lane: Some(String::new()),
+                    kind: Some("com".to_string()),
+                    title: "Process Task".to_string(),
+                    props: vec![Prop {
+                        name: "taskId".to_string(),
+                        value: "T-1".to_string(),
+                    }],
+                    collections: Vec::new(),
+                    wire: None,
+                    emd_gwt_id: None,
+                });
+                let evt_id = self.unique_card_id_with("evt", "Task Processed", &mut reserved);
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(evt_id),
+                    slc: Some(slc + 1),
+                    band: Some("lba".to_string()),
+                    lane: Some(svc_lane),
+                    kind: Some("evt".to_string()),
+                    title: "Task Processed".to_string(),
+                    props: vec![Prop {
+                        name: "taskId".to_string(),
+                        value: "T-1".to_string(),
+                    }],
+                    collections: Vec::new(),
+                    wire: None,
+                    emd_gwt_id: None,
+                });
+            }
+            "com" | "err" => {
+                let svc_lane = if let Some(s) = self.state.svcs.first() {
+                    s.lane.clone()
                 } else {
-                    "Screen"
+                    evs.push(BoardEvent::ServiceAdded {
+                        name: "Service".to_string(),
+                        lane: None,
+                    });
+                    "service".to_string()
                 };
-                let uba_id = self.unique_card_id_with(uba_kind, uba_title, &mut reserved);
+                let uba_id = self.unique_card_id_with("scr", "Screen", &mut reserved);
                 evs.push(BoardEvent::CardAdded {
                     id: Some(uba_id),
                     slc: Some(slc),
                     band: Some("uba".to_string()),
                     lane: Some(usr_lane),
-                    kind: Some(uba_kind.to_string()),
-                    title: uba_title.to_string(),
+                    kind: Some("scr".to_string()),
+                    title: "Screen".to_string(),
                     props: Vec::new(),
                     collections: Vec::new(),
-                    wire: if uba_kind == "scr" {
-                        heading_wire
-                    } else {
-                        None
-                    },
+                    wire: heading_wire,
                     emd_gwt_id: None,
                 });
 
@@ -996,7 +1107,10 @@ impl EmdBoardView {
         } else {
             wfl_index.unwrap_or_else(|| self.state.wfls.len().saturating_sub(1))
         };
-        let insert_at = at.unwrap_or(self.state.slices + 1);
+        let mut insert_at = at.unwrap_or(self.state.slices + 1);
+        if self.state.is_pro_seam(insert_at) {
+            insert_at += 1;
+        }
         evs.push(BoardEvent::SliceAdded {
             wfl_index: Some(target_wfl),
             slice_type: Some(slice_type.to_string()),
@@ -1734,6 +1848,52 @@ impl EmdBoardView {
                 }
                 self.append_events(vec![BoardEvent::CardMovedLane { card_id, lane }], cx);
             }
+            CardEditorAction::ToggleLbaKind => {
+                let Some(ed) = self.card_editor.clone() else {
+                    return;
+                };
+                if ed.kind != "evt" && ed.kind != "err" {
+                    return;
+                }
+                let next_kind = if ed.kind == "evt" { "err" } else { "evt" };
+                let mut next_title = ed.title.trim().to_string();
+                if next_kind == "err" && next_title.eq_ignore_ascii_case("event") {
+                    next_title = "Error".to_string();
+                } else if next_kind == "evt" && next_title.eq_ignore_ascii_case("error") {
+                    next_title = "Event".to_string();
+                } else if next_kind == "evt" && next_title.eq_ignore_ascii_case("task error") {
+                    next_title = "Task Processed".to_string();
+                } else if next_title.is_empty() {
+                    next_title = if next_kind == "err" { "Error" } else { "Event" }.to_string();
+                }
+                let mut reserved = HashSet::new();
+                reserved.insert(ed.card_id.clone());
+                let next_id = self.unique_card_id_with(next_kind, &next_title, &mut reserved);
+                let evs = vec![
+                    BoardEvent::CardRemoved {
+                        card_id: ed.card_id.clone(),
+                    },
+                    BoardEvent::CardAdded {
+                        id: Some(next_id.clone()),
+                        slc: Some(ed.slc),
+                        band: Some("lba".to_string()),
+                        lane: Some(ed.lane.clone()),
+                        kind: Some(next_kind.to_string()),
+                        title: next_title.clone(),
+                        props: ed.props.clone(),
+                        collections: ed.collections.clone(),
+                        wire: None,
+                        emd_gwt_id: None,
+                    },
+                ];
+                self.append_events(evs, cx);
+                if let Some(new_card) = self.state.card(&next_id).cloned() {
+                    self.card_editor = Some(CardEditorState::from_card(&new_card));
+                } else {
+                    self.card_editor = None;
+                }
+                cx.notify();
+            }
             CardEditorAction::Apply => {
                 let Some(ed) = self.card_editor.take() else {
                     return;
@@ -1894,6 +2054,25 @@ impl EmdBoardView {
                 }
                 _ => {}
             }
+        }
+        if let Some(pair) = self.state.pro_pair_for_slice(slc)
+            && (target.id == pair.left_pro_id
+                || target.id == pair.right_pro_id
+                || target.id == pair.rmo_id
+                || target.id == pair.com_id
+                || (target.slc == pair.right_slc && (target.kind == "evt" || target.kind == "err")))
+        {
+            for pid in [&pair.left_pro_id, &pair.right_pro_id, &pair.rmo_id, &pair.com_id] {
+                if let Some(&pi) = self.state.card_by_id.get(pid) {
+                    active_cards.set(pi);
+                }
+            }
+            for (ci, c) in self.state.cards.iter().enumerate() {
+                if c.slc == pair.right_slc && c.band == "lba" {
+                    active_cards.set(ci);
+                }
+            }
+            link_direct(&pair.rmo_id, &mut active_cards, &mut active_joins);
         }
         (active_cards, active_joins)
     }
@@ -2342,12 +2521,22 @@ impl EmdBoardView {
                             MouseButton::Left,
                             cx.listener(move |this, _, _window, cx| {
                                 cx.stop_propagation();
-                                this.append_events(
-                                    vec![BoardEvent::CardRemoved {
-                                        card_id: cid.clone(),
-                                    }],
-                                    cx,
-                                );
+                                if let Some(pair) = this.state.pro_pair_for_pro_card(&cid) {
+                                    this.append_events(
+                                        vec![
+                                            BoardEvent::SliceRemoved { slc: pair.right_slc },
+                                            BoardEvent::SliceRemoved { slc: pair.left_slc },
+                                        ],
+                                        cx,
+                                    );
+                                } else {
+                                    this.append_events(
+                                        vec![BoardEvent::CardRemoved {
+                                            card_id: cid.clone(),
+                                        }],
+                                        cx,
+                                    );
+                                }
                             }),
                         )
                         .child("×"),
@@ -2355,19 +2544,41 @@ impl EmdBoardView {
             });
 
         card_div = card_div.child(header);
+        if card.kind == "rmo"
+            && let Some(svcs) = self.state.rmo_svc_violations().get(&card.id)
+        {
+            card_div = card_div.child(
+                div()
+                    .px(px(7.0 * s_scale))
+                    .py(px(2.5 * s_scale))
+                    .bg(rgb(0xfef3c7))
+                    .border_b_1()
+                    .border_color(rgb(0xf59e0b))
+                    .text_size(px((10.0 * s_scale).clamp(8.5, 13.0)))
+                    .font_weight(gpui_kit::FontWeight::BOLD)
+                    .text_color(rgb(0x92400e))
+                    .child(format!(
+                        "⚠ Multi-SVC ({}) — use PRO to cross SVCs",
+                        svcs.join(" / ")
+                    )),
+            );
+        }
 
         let view_interactive = !self.editing && self.active_replay.is_none();
         // Card Body
         if card.kind == "pro" {
+            let gear_col = if is_dark_mode() {
+                rgb(0xcbd5e1).into()
+            } else {
+                rgb(0x334155).into()
+            };
             card_div = card_div.child(
                 div()
                     .p(px(8.0 * s_scale))
                     .flex()
                     .justify_center()
                     .items_center()
-                    .text_size(px(22.0 * s_scale))
-                    .text_color(text_muted())
-                    .child("⚙"),
+                    .child(paint_pro_gear_full(34.0 * s_scale, gear_col)),
             );
         } else if card.kind == "scr" {
             if let Some(wire) = &card.wire {
@@ -2570,10 +2781,15 @@ impl EmdBoardView {
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _window, cx| {
                                         cx.stop_propagation();
-                                        this.append_events(
-                                            vec![BoardEvent::SliceRemoved { slc: s }],
-                                            cx,
-                                        );
+                                        let evs = if let Some(pair) = this.state.pro_pair_for_slice(s) {
+                                            vec![
+                                                BoardEvent::SliceRemoved { slc: pair.right_slc },
+                                                BoardEvent::SliceRemoved { slc: pair.left_slc },
+                                            ]
+                                        } else {
+                                            vec![BoardEvent::SliceRemoved { slc: s }]
+                                        };
+                                        this.append_events(evs, cx);
                                     }),
                                 )
                                 .child("×"),
@@ -2686,6 +2902,90 @@ impl EmdBoardView {
                     if !shafts.is_empty() {
                         cell = cell.child(paint_ports_gap_fixed(row_h, tile, shafts));
                     }
+                } else if cards_here.len() == 1
+                    && self.state.cards[cards_here[0]].kind == "pro"
+                    && let Some(pair) = self
+                        .layout
+                        .pro_pairs
+                        .iter()
+                        .find(|p| {
+                            p.left_pro_id == self.state.cards[cards_here[0]].id
+                                || p.right_pro_id == self.state.cards[cards_here[0]].id
+                        })
+                {
+                    let c_idx = cards_here[0];
+                    let is_left = pair.left_pro_id == self.state.cards[c_idx].id;
+                    let pro_alpha = if filter.active && !filter.active_cards.contains(c_idx) {
+                        self.focus_fade
+                    } else {
+                        1.0
+                    };
+                    let gear_fill = if is_dark_mode() {
+                        rgb(0xcbd5e1).into()
+                    } else {
+                        rgb(0x334155).into()
+                    };
+                    let cid_ed = self.state.cards[c_idx].id.clone();
+                    cell = cell.child(
+                        div()
+                            .id(("pro-half-cell", c_idx))
+                            .size_full()
+                            .cursor_pointer()
+                            .on_hover(cx.listener(move |this, hovered, _window, cx| {
+                                if this.active_replay.is_some() || this.has_menu_dialog_open() {
+                                    return;
+                                }
+                                if *hovered {
+                                    if this.hover_card_raw != Some(c_idx) {
+                                        this.hover_card_raw = Some(c_idx);
+                                        cx.notify();
+                                    }
+                                    if this.hover_cards && !this.editing {
+                                        this.schedule_hover(Some(FocusTarget::Card { card_idx: c_idx }), cx);
+                                    }
+                                } else {
+                                    if this.hover_card_raw == Some(c_idx) {
+                                        this.hover_card_raw = None;
+                                        cx.notify();
+                                    }
+                                    if matches!(this.hover_target, Some(FocusTarget::Card { card_idx: hi }) if hi == c_idx)
+                                    {
+                                        this.schedule_hover(None, cx);
+                                    }
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.focus_handle.focus(window, cx);
+                                    if this.active_replay.is_some() {
+                                        this.active_replay = None;
+                                        cx.notify();
+                                        return;
+                                    }
+                                    if this.editing {
+                                        if let Some(c) = this.state.card(&cid_ed).cloned() {
+                                            this.card_editor = Some(CardEditorState::from_card(&c));
+                                            this.connect_picker_card_id = None;
+                                            this.clear_hover_state();
+                                            cx.notify();
+                                        }
+                                    } else {
+                                        this.toggle_lock(FocusTarget::Card { card_idx: c_idx }, cx);
+                                    }
+                                }),
+                            )
+                            .child(paint_pro_gear_half_dock(
+                                is_left,
+                                (44.0 * s_scale).round(),
+                                (30.0 * s_scale).round(),
+                                self.layout.col_cx(si) - col_x_start,
+                                tile,
+                                gear_fill,
+                                pro_alpha,
+                            )),
+                    );
                 } else {
                     cell = cell.pt(px(8.0 * s_scale));
                     for &c_idx in cards_here {
@@ -2724,6 +3024,153 @@ impl EmdBoardView {
                 }
                 out.push(cell.into_any_element());
             }
+        }
+
+        // Centered PRO pair title overlay across the slice seam
+        for (pair_idx, pair) in self.layout.pro_pairs.iter().enumerate() {
+            let vis_pair = (pair.left_slc >= *vis.start() && pair.left_slc <= *vis.end())
+                || (pair.right_slc >= *vis.start() && pair.right_slc <= *vis.end());
+            if !vis_pair {
+                continue;
+            }
+            let Some(u_idx) = self.state.usrs.iter().position(|u| u.lane == pair.lane) else {
+                continue;
+            };
+            let Some(&uba_y) = self.layout.uba_y.get(u_idx) else {
+                continue;
+            };
+            let row_y = uba_y - oy;
+            if row_y + self.layout.uba_h.get(u_idx).copied().unwrap_or(80.0) < -40.0
+                || row_y > self.viewport_h + 40.0
+            {
+                continue;
+            }
+            let Some(&lp_idx) = self.state.card_by_id.get(&pair.left_pro_id) else {
+                continue;
+            };
+            let left_pro = &self.state.cards[lp_idx];
+            let seam_x = self.layout.col_x[pair.right_slc - 1] - ox;
+            let title_target = EditTarget::CardTitle(pair.left_pro_id.clone());
+            let title_draft = self
+                .inline_draft_for(&title_target)
+                .map(|d| format!("{d}|"));
+            let title_str = left_pro.title.clone();
+            let cid_ed = pair.left_pro_id.clone();
+            let right_slc = pair.right_slc;
+            let left_slc = pair.left_slc;
+            let pro_alpha = if filter.active && !filter.active_cards.contains(lp_idx) {
+                self.focus_fade
+            } else {
+                1.0
+            };
+
+            out.push(
+                div()
+                    .id(("pro-seam-title", pair_idx))
+                    .absolute()
+                    .left(px(seam_x - 130.0))
+                    .top(px(row_y + 4.0 * s_scale))
+                    .w(px(260.0))
+                    .flex()
+                    .flex_row()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(4.0))
+                    .opacity(pro_alpha)
+                    .child(
+                        div()
+                            .id(("pro-seam-lbl", pair_idx))
+                            .px(px(6.0))
+                            .py(px(1.5))
+                            .rounded(px(4.0))
+                            .bg(surface_chrome())
+                            .when(title_draft.is_some(), |d| {
+                                d.border_1().border_color(accent_border())
+                            })
+                            .text_size(px((12.5 * s_scale).clamp(9.0, 18.0)))
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .text_color(text_primary())
+                            .when(self.editing, |d| {
+                                let tgt = title_target.clone();
+                                let val = title_str.clone();
+                                d.cursor_text().on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
+                                        this.start_inline_edit(tgt.clone(), val.clone(), cx);
+                                    }),
+                                )
+                            })
+                            .when(!self.editing, |d| {
+                                d.cursor_pointer().on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
+                                        this.toggle_lock(FocusTarget::Card { card_idx: lp_idx }, cx);
+                                    }),
+                                )
+                            })
+                            .child(title_draft.unwrap_or(title_str)),
+                    )
+                    .when(self.editing, |d| {
+                        d.child(
+                            div()
+                                .id(("pro-seam-edit", pair_idx))
+                                .px(px(4.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(surface_bg())
+                                .border_1()
+                                .border_color(border_subtle())
+                                .text_size(px(10.0))
+                                .font_weight(gpui_kit::FontWeight::BOLD)
+                                .text_color(text_primary())
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
+                                        if let Some(c) = this.state.card(&cid_ed).cloned() {
+                                            this.card_editor = Some(CardEditorState::from_card(&c));
+                                            this.connect_picker_card_id = None;
+                                            this.clear_hover_state();
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                                .child("✎"),
+                        )
+                        .child(
+                            div()
+                                .id(("pro-seam-del", pair_idx))
+                                .px(px(4.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(err_bg())
+                                .text_size(px(10.5))
+                                .text_color(err_hdr())
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _window, cx| {
+                                        cx.stop_propagation();
+                                        this.append_events(
+                                            vec![
+                                                BoardEvent::SliceRemoved { slc: right_slc },
+                                                BoardEvent::SliceRemoved { slc: left_slc },
+                                            ],
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child("×"),
+                        )
+                    })
+                    .into_any_element(),
+            );
         }
 
         // MBA row for visible slices only
@@ -5432,6 +5879,11 @@ impl Render for EmdBoardView {
                     .child(empty_hint)
                     .into_any_element()
             } else {
+                let locked_svc = if target_card.kind == "rmo" {
+                    self.state.rmo_locked_svc_lane(target_id)
+                } else {
+                    None
+                };
                 div()
                     .flex()
                     .flex_col()
@@ -5443,11 +5895,24 @@ impl Render for EmdBoardView {
                         let checked = self.is_joined(&src.id, &target_id_owned);
                         let from_id = src.id.clone();
                         let to_id = target_id_owned.clone();
-                        let preview = src
-                            .props
-                            .first()
-                            .map(|p| format!("{}: {}", p.name, p.value))
-                            .unwrap_or_default();
+                        let svc_label = if src.kind == "evt" && !src.lane.is_empty() {
+                            Some(self.state.svc_name_for_lane(&src.lane))
+                        } else {
+                            None
+                        };
+                        let blocked = !checked
+                            && src.kind == "evt"
+                            && locked_svc
+                                .as_ref()
+                                .is_some_and(|l| !src.lane.is_empty() && &src.lane != l);
+                        let preview = if blocked {
+                            "Different SVC — use a PRO to cross services".to_string()
+                        } else {
+                            src.props
+                                .first()
+                                .map(|p| format!("{}: {}", p.name, p.value))
+                                .unwrap_or_default()
+                        };
                         div()
                             .id(("pick-join-src", row_i))
                             .px(px(7.0))
@@ -5464,19 +5929,21 @@ impl Render for EmdBoardView {
                             } else {
                                 surface_elevated()
                             })
+                            .when(blocked, |d| d.opacity(0.45))
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.focus_handle.focus(window, cx);
-                                    this.toggle_join(from_id.clone(), to_id.clone(), cx);
-                                }),
-                            )
+                            .when(!blocked, |d| {
+                                d.cursor_pointer().on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
+                                        this.toggle_join(from_id.clone(), to_id.clone(), cx);
+                                    }),
+                                )
+                            })
                             .child(
                                 div()
                                     .text_size(px(12.5))
@@ -5486,7 +5953,13 @@ impl Render for EmdBoardView {
                                     } else {
                                         text_muted()
                                     })
-                                    .child(if checked { "☑" } else { "☐" }),
+                                    .child(if checked {
+                                        "☑"
+                                    } else if blocked {
+                                        "⊘"
+                                    } else {
+                                        "☐"
+                                    }),
                             )
                             .child(
                                 div()
@@ -5499,6 +5972,18 @@ impl Render for EmdBoardView {
                                     .text_color(text_muted())
                                     .child(format!("SLC{}", src.slc)),
                             )
+                            .when_some(svc_label, |d, lbl| {
+                                d.child(
+                                    div()
+                                        .px(px(4.0))
+                                        .py(px(1.0))
+                                        .rounded(px(3.0))
+                                        .bg(surface_muted())
+                                        .text_size(px(9.5))
+                                        .text_color(text_muted())
+                                        .child(lbl),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()

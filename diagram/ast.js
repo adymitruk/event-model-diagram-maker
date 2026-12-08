@@ -368,7 +368,7 @@
           return name === lane;
         }) || "";
       }
-      cell.querySelectorAll(":scope > article").forEach((a) => {
+      cell.querySelectorAll(":scope > article, :scope > .pro-dock > article").forEach((a) => {
         a._emdUsr = usr;
         a._emdUsrLane = lane;
         ubaBySlc[s].push(a);

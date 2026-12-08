@@ -20,7 +20,9 @@ pub use export::{
 pub use history::{EventHistory, HistoryHead};
 pub use html::{render_standalone_html, render_state_to_board_html};
 pub use replay::{ReplayStep, RmoFamilyReplay, RmoReplayIndex};
-pub use state::{BitSet, BoardState, Card, CorridorPlan, EventLog, Interner, JoinPair, Sym, UbaGapMode};
+pub use state::{
+    BitSet, BoardState, Card, CorridorPlan, EventLog, Interner, JoinPair, ProPair, Sym, UbaGapMode,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::FlatFileEventStore;
 pub use store::{

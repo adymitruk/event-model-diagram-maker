@@ -1,6 +1,7 @@
 use crate::router::{route_band, ConnectorBand, LocalVertical, RoutedJoin};
 use emd_core::{
-    BoardState, Collection, CorridorPlan, GwtCard, Prop, RmoReplayIndex, UbaGapMode, WireNode,
+    BoardState, Collection, CorridorPlan, GwtCard, ProPair, Prop, RmoReplayIndex, UbaGapMode,
+    WireNode,
 };
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -116,6 +117,7 @@ pub struct BoardLayout {
     pub cell_cards: HashMap<(usize, usize, String), Vec<usize>>, // (slc, band_tag, lane)
     pub rmo_tapes: HashMap<usize, RmoTapeLayout>,
     pub corridors: CorridorPlan,
+    pub pro_pairs: Vec<ProPair>,
 }
 
 fn estimate_wire_size(node: &WireNode, scale: f32) -> (f32, f32) {
@@ -275,6 +277,7 @@ impl BoardLayout {
         let wfl_h = config.wfl_h.round();
         let slices = state.slices;
         let corridors = CorridorPlan::compute(state);
+        let pro_pairs = state.pro_pairs();
 
         if slices == 0 {
             let uba_row_h = (88.0 * s_scale).max(48.0).ceil();
@@ -339,6 +342,7 @@ impl BoardLayout {
                 cell_cards: HashMap::new(),
                 rmo_tapes: HashMap::new(),
                 corridors,
+                pro_pairs,
             };
         }
 
@@ -349,7 +353,14 @@ impl BoardLayout {
 
         for (idx, c) in state.cards.iter().enumerate() {
             let (cw, ch) = if c.kind == "pro" {
-                (160.0 * s_scale, 76.0 * s_scale)
+                let in_pair = pro_pairs
+                    .iter()
+                    .any(|p| p.left_pro_id == c.id || p.right_pro_id == c.id);
+                if in_pair {
+                    (130.0 * s_scale, 74.0 * s_scale)
+                } else {
+                    (160.0 * s_scale, 76.0 * s_scale)
+                }
             } else if c.kind == "scr" {
                 let (ww, wh) = c
                     .wire
@@ -689,11 +700,33 @@ impl BoardLayout {
 
         // Compute concrete Rect for every card.
         let mut card_rects = vec![Rect::default(); state.cards.len()];
+        let gear_sz = (44.0 * s_scale).round();
+        let gear_r = (gear_sz * 0.5).round();
         for (idx, c) in state.cards.iter().enumerate() {
             if c.slc < 1 || c.slc > slices {
                 continue;
             }
             let si = c.slc - 1;
+            if c.kind == "pro"
+                && let Some(pair) = pro_pairs
+                    .iter()
+                    .find(|p| p.left_pro_id == c.id || p.right_pro_id == c.id)
+                && let Some(u) = state.usrs.iter().position(|u| u.lane == c.lane)
+            {
+                let x = if pair.left_pro_id == c.id {
+                    col_x[si + 1] - gear_r
+                } else {
+                    col_x[si]
+                };
+                let y = uba_y[u] + 30.0 * s_scale;
+                card_rects[idx] = Rect {
+                    x,
+                    y,
+                    w: gear_r,
+                    h: gear_sz,
+                };
+                continue;
+            }
             let cw = est_sizes[idx].0.min(col_w[si] - 12.0 * s_scale);
             let ch = est_sizes[idx].1;
             let x = col_x[si] + (col_w[si] - cw) * 0.5;
@@ -784,6 +817,7 @@ impl BoardLayout {
             cell_cards,
             rmo_tapes,
             corridors,
+            pro_pairs,
         }
     }
 

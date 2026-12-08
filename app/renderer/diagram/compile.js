@@ -880,6 +880,25 @@
     const slices = Math.max(1, ast.slices || 0);
 
     events.push({ type: "BoardTitleSet", title: ast.title || "EMD" });
+    // Ensure a default System (Automation) UBA lane when any PRO has no explicit USR or missing USR lane.
+    let needsDefaultProLane = false;
+    for (let s = 1; s <= slices; s += 1) {
+      const sp = ast.sliceProps[s];
+      if (!sp || !sp.pros || !sp.pros.length) continue;
+      sp.pros.forEach((p) => {
+        if (!p.usr) {
+          needsDefaultProLane = true;
+        } else {
+          const lk = laneKeyOf(p.usr);
+          if (!ast.usrs.some((u) => u.lane === lk)) {
+            ast.usrs.push({ name: p.usr, lane: lk });
+          }
+        }
+      });
+    }
+    if (needsDefaultProLane && !ast.usrs.some((u) => u.lane === "system" || /automation|system/i.test(u.name))) {
+      ast.usrs.push({ name: "System (Automation)", lane: "system" });
+    }
     ast.usrs.forEach((u) => events.push({ type: "UserAdded", name: u.name, lane: u.lane }));
     ast.svcs.forEach((s) => events.push({ type: "ServiceAdded", name: s.name, lane: s.lane }));
 
@@ -941,9 +960,10 @@
         const parts = x.usr.split("/").map((p) => p.trim()).filter(Boolean);
         parts.forEach((p) => explicit.push({ kind: "scr", title: x.title, lane: laneKeyOf(p) }));
       });
+      const defaultProLane =
+        (ast.usrs.find((u) => u.lane === "system" || /automation|system/i.test(u.name)) || ast.usrs[0] || { lane: "system" }).lane;
       (sp.pros || []).forEach((x) => {
-        if (!x.usr) return;
-        explicit.push({ kind: "pro", title: x.title, lane: laneKeyOf(x.usr) });
+        explicit.push({ kind: "pro", title: x.title, lane: x.usr ? laneKeyOf(x.usr) : defaultProLane });
       });
       if (explicit.length) explicitUbaBySlc[s] = explicit;
     }
@@ -984,6 +1004,28 @@
         return rec;
       });
       mbaPlacements.set(s, placed);
+    }
+
+    // Complete 2-slice PRO units whenever an RMO slice immediately precedes a PRO+COM slice.
+    for (let s = 1; s < slices; s += 1) {
+      const hasRmo = (mbaPlacements.get(s) || []).some((c) => c.kind === "rmo");
+      const hasCom = (mbaPlacements.get(s + 1) || []).some((c) => c.kind === "com");
+      if (!hasRmo || !hasCom) continue;
+      const rightPros = (cardsBySlc[s + 1] || []).filter((c) => c.band === "uba" && c.kind === "pro");
+      rightPros.forEach((rp) => {
+        const hasLeft = (cardsBySlc[s] || []).some(
+          (c) => c.band === "uba" && c.kind === "pro" && c.lane === rp.lane
+        );
+        if (!hasLeft) {
+          const id = allocId("pro", rp.title);
+          const rec = { kind: "pro", title: rp.title, id, band: "uba", slc: s, usr: rp.usr, lane: rp.lane };
+          cardsBySlc[s].push(rec);
+          cardsById.set(id, rec);
+          const key = rp.lane + ":" + s;
+          const prev = ubaPlacements.get(key) || [];
+          ubaPlacements.set(key, [...prev, rec]);
+        }
+      });
     }
 
     const hasLbaTable = ast.diagram.lbaRows.length > 0;
@@ -1033,6 +1075,17 @@
       const from = findPlaced(a.fromSlc, a.fromKind, a.fromTitle);
       const to = findPlaced(a.toSlc, a.toKind, a.toTitle, a.toUsr);
       if (!from || !to) return;
+      // Adjacent RMO -> PRO COM is wired via the flush split-gear dock; avoid emitting a redundant upper join wire.
+      if (
+        from.kind === "rmo" &&
+        to.kind === "pro" &&
+        to.slc === from.slc + 1 &&
+        (cardsBySlc[from.slc] || []).some(
+          (c) => c.band === "uba" && c.kind === "pro" && c.lane === to.lane
+        )
+      ) {
+        return;
+      }
       const pair = from.id + ":" + to.id;
       if (!joinSeen.has(pair)) {
         joinSeen.add(pair);

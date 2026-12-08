@@ -43,6 +43,7 @@ pub struct CardEditorState {
 pub enum CardEditorAction {
     FocusField(EditorField),
     MoveLane(String),
+    ToggleLbaKind,
     AddProp,
     RemoveProp(usize),
     AddCollection,
@@ -392,6 +393,7 @@ impl CardEditorState {
             CardEditorAction::MoveLane(lane) => {
                 self.lane = lane;
             }
+            CardEditorAction::ToggleLbaKind => {}
             CardEditorAction::Apply | CardEditorAction::Close => {}
         }
     }
@@ -713,7 +715,20 @@ pub fn render_card_editor_popover<V: Render + 'static>(
         .collect();
 
     let mut body_sections: Vec<AnyElement> = Vec::new();
-    if ed.kind == "scr" {
+    if ed.kind == "pro" {
+        body_sections.push(
+            div()
+                .p(px(7.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(border_subtle())
+                .bg(surface_elevated())
+                .text_size(px(11.0))
+                .text_color(text_muted())
+                .child("Locked 2-slice PRO unit (RMO TODO -> PRO -> COM -> EVT). Renaming or moving lane updates both halves together.")
+                .into_any_element(),
+        );
+    } else if ed.kind == "scr" {
         let mut wire_rows: Vec<AnyElement> = Vec::new();
         for (wi, item) in ed.wire_items.iter().enumerate() {
             let kind_lbl = wire_kind_label(item);
@@ -1004,6 +1019,23 @@ pub fn render_card_editor_popover<V: Render + 'static>(
                                 .gap(px(4.0))
                                 .child(div().text_size(px(11.0)).font_weight(gpui_kit::FontWeight::BOLD).child("Lane:"))
                                 .children(lane_pills),
+                        )
+                    })
+                    .when(ed.kind == "evt" || ed.kind == "err", |d| {
+                        let is_err = ed.kind == "err";
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(div().text_size(px(11.0)).font_weight(gpui_kit::FontWeight::BOLD).child("Outcome:"))
+                                .child(small_btn(
+                                    ("ed-toggle-lba-kind", 1),
+                                    if is_err { "ERR (click -> EVT)".into() } else { "EVT (click -> ERR)".into() },
+                                    CardEditorAction::ToggleLbaKind,
+                                    cx,
+                                )),
                         )
                     })
                     .children(body_sections)

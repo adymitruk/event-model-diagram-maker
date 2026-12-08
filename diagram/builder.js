@@ -7,10 +7,95 @@
  * Dual-mode: window.emdBuilder (browser) + module.exports (Node.js).
  */
 (function () {
+  const PRO_GEAR_PATH =
+    "M39.10 20.51 L44.74 20.71 L44.74 27.29 L39.10 27.49 L37.14 32.21 L40.99 36.34 L36.34 40.99 L32.21 37.14 L27.49 39.10 L27.29 44.74 L20.71 44.74 L20.51 39.10 L15.79 37.14 L11.66 40.99 L7.01 36.34 L10.86 32.21 L8.90 27.49 L3.26 27.29 L3.26 20.71 L8.90 20.51 L10.86 15.79 L7.01 11.66 L11.66 7.01 L15.79 10.86 L20.51 8.90 L20.71 3.26 L27.29 3.26 L27.49 8.90 L32.21 10.86 L36.34 7.01 L40.99 11.66 L37.14 15.79 Z M24 17 A7 7 0 1 0 24 31 A7 7 0 1 0 24 17 Z";
+
   const PRO_GEAR_SVG =
     '<svg class="gear" viewBox="0 0 24 24" aria-hidden="true">' +
     '<path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.39 1.04.7 1.63.94l.36 2.54c.05.24.26.42.49.42h3.8c.23 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.55 1.63-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/>' +
     "</svg>";
+
+  const PRO_HALF_LEFT_SVG =
+    '<svg class="gear gear-half gear-half-left" viewBox="0 0 24 48" aria-hidden="true">' +
+    '<path fill="currentColor" fill-rule="evenodd" d="' + PRO_GEAR_PATH + '"/>' +
+    "</svg>";
+
+  const PRO_HALF_RIGHT_SVG =
+    '<svg class="gear gear-half gear-half-right" viewBox="24 0 24 48" aria-hidden="true">' +
+    '<path fill="currentColor" fill-rule="evenodd" d="' + PRO_GEAR_PATH + '"/>' +
+    "</svg>";
+
+  function findProPairs(state) {
+    const cards = Object.values(state.cardsById || {});
+    const pairs = [];
+    const slices = Math.max(0, state.slices || 0);
+    for (let s = 1; s < slices; s += 1) {
+      const rmo = cards.find((c) => c.slc === s && c.band === "mba" && c.kind === "rmo");
+      const com = cards.find((c) => c.slc === s + 1 && c.band === "mba" && c.kind === "com");
+      if (!rmo || !com) continue;
+      cards
+        .filter((c) => c.slc === s && c.band === "uba" && c.kind === "pro")
+        .forEach((leftPro) => {
+          const rightPro = cards.find(
+            (c) => c.slc === s + 1 && c.band === "uba" && c.kind === "pro" && c.lane === leftPro.lane
+          );
+          if (rightPro) {
+            pairs.push({
+              leftSlc: s,
+              rightSlc: s + 1,
+              lane: leftPro.lane,
+              leftProId: leftPro.id,
+              rightProId: rightPro.id,
+              rmoId: rmo.id,
+              comId: com.id,
+            });
+          }
+        });
+    }
+    return pairs;
+  }
+
+  function isProSeam(state, insertAt) {
+    return findProPairs(state).some((p) => p.rightSlc === insertAt);
+  }
+
+  function ensureDefaultProLane(state) {
+    const hit = (state.usrs || []).find((u) => {
+      const l = String(u.lane || "").toLowerCase();
+      const n = String(u.name || "").toLowerCase();
+      return l === "system" || n.includes("automation") || n.includes("system");
+    });
+    if (hit) return hit.lane;
+    const lane = uniqueLaneKey(state.usrs, "system");
+    state.usrs.push({ name: "System (Automation)", lane });
+    return lane;
+  }
+
+  function rmoSvcViolations(state) {
+    const svcNameByLane = new Map((state.svcs || []).map((s) => [s.lane, s.name || s.lane]));
+    const byRmo = new Map();
+    (state.joins || []).forEach((pair) => {
+      const idx = String(pair).indexOf(":");
+      if (idx <= 0) return;
+      const fromId = pair.slice(0, idx).trim();
+      const toId = pair.slice(idx + 1).trim();
+      const src = state.cardsById[fromId];
+      const dst = state.cardsById[toId];
+      if (!src || !dst || src.kind !== "evt" || dst.kind !== "rmo" || !src.lane) return;
+      if (!byRmo.has(dst.id)) byRmo.set(dst.id, new Set());
+      byRmo.get(dst.id).add(src.lane);
+    });
+    const out = new Map();
+    byRmo.forEach((lanes, rmoId) => {
+      if (lanes.size > 1) {
+        out.set(
+          rmoId,
+          [...lanes].map((l) => svcNameByLane.get(l) || l).sort()
+        );
+      }
+    });
+    return out;
+  }
 
   function escHtml(str) {
     return String(str == null ? "" : str)
@@ -136,65 +221,138 @@
         let at = Number.isFinite(ev.at) ? ev.at : count + 1;
         if (at < 1) at = 1;
         if (at > count + 1) at = count + 1;
+        if (isProSeam(state, at)) {
+          at = Math.min(count + 1, at + 1);
+        }
+
+        const st = ev.sliceType || "blank";
+        const isProUnit = st === "pro" && !!ev.autoPlaceholder;
+        const insertCount = isProUnit ? 2 : 1;
 
         // Shift existing slices >= at
         if (at <= count) {
           const nextTypes = {};
           Object.keys(state.sliceTypes).forEach((k) => {
             const n = parseInt(k, 10);
-            nextTypes[n >= at ? n + 1 : n] = state.sliceTypes[k];
+            nextTypes[n >= at ? n + insertCount : n] = state.sliceTypes[k];
           });
           state.sliceTypes = nextTypes;
 
           Object.values(state.cardsById).forEach((c) => {
-            if (c.slc >= at) c.slc += 1;
+            if (c.slc >= at) c.slc += insertCount;
           });
           state.maps.forEach((m) => {
-            if (m.slc >= at) m.slc += 1;
+            if (m.slc >= at) m.slc += insertCount;
           });
           state.gwts.forEach((g) => {
-            if (g.slc >= at) g.slc += 1;
+            if (g.slc >= at) g.slc += insertCount;
           });
           state.wfls.forEach((w) => {
             if (w === wfl) return;
-            if (w.start >= at) w.start += 1;
-            if (w.end >= at) w.end += 1;
+            if (w.start >= at) w.start += insertCount;
+            if (w.end >= at) w.end += insertCount;
           });
         }
 
-        state.slices = count + 1;
-        state.sliceTypes[at] = ev.sliceType || "blank";
+        state.slices = count + insertCount;
+        if (isProUnit) {
+          state.sliceTypes[at] = "rmo";
+          state.sliceTypes[at + 1] = "com";
+        } else {
+          state.sliceTypes[at] = st;
+        }
 
         if (wfl) {
           if (wfl.end < wfl.start) {
             wfl.start = at;
-            wfl.end = at;
+            wfl.end = at + insertCount - 1;
           } else {
             if (at < wfl.start) wfl.start = at;
-            wfl.end += 1;
+            wfl.end += insertCount;
           }
         }
 
-        if (ev.autoPlaceholder && ev.sliceType && ev.sliceType !== "blank") {
+        if (isProUnit) {
+          const proLane = ensureDefaultProLane(state);
+          if (!state.svcs.length) state.svcs.push({ name: "Service", lane: "service" });
+          const svcLane = state.svcs[0].lane;
+          const leftProId = uniqueCardId(state, "pro", "Processor");
+          state.cardsById[leftProId] = {
+            id: leftProId,
+            slc: at,
+            band: "uba",
+            lane: proLane,
+            kind: "pro",
+            title: "Processor",
+            props: [],
+            collections: [],
+            wire: null,
+          };
+          const rmoId = uniqueCardId(state, "rmo", "Processor TODO");
+          state.cardsById[rmoId] = {
+            id: rmoId,
+            slc: at,
+            band: "mba",
+            lane: "",
+            kind: "rmo",
+            title: "Processor TODO",
+            props: [{ name: "taskId", value: "T-1" }],
+            collections: [],
+            wire: null,
+          };
+          const rightProId = uniqueCardId(state, "pro", "Processor");
+          state.cardsById[rightProId] = {
+            id: rightProId,
+            slc: at + 1,
+            band: "uba",
+            lane: proLane,
+            kind: "pro",
+            title: "Processor",
+            props: [],
+            collections: [],
+            wire: null,
+          };
+          const comId = uniqueCardId(state, "com", "Process Task");
+          state.cardsById[comId] = {
+            id: comId,
+            slc: at + 1,
+            band: "mba",
+            lane: "",
+            kind: "com",
+            title: "Process Task",
+            props: [{ name: "taskId", value: "T-1" }],
+            collections: [],
+            wire: null,
+          };
+          const evtId = uniqueCardId(state, "evt", "Task Processed");
+          state.cardsById[evtId] = {
+            id: evtId,
+            slc: at + 1,
+            band: "lba",
+            lane: svcLane,
+            kind: "evt",
+            title: "Task Processed",
+            props: [{ name: "taskId", value: "T-1" }],
+            collections: [],
+            wire: null,
+          };
+        } else if (ev.autoPlaceholder && st !== "blank") {
           if (!state.usrs.length) state.usrs.push({ name: "User (Role)", lane: "user" });
           const usrLane = state.usrs[0].lane;
-          const st = ev.sliceType;
-          if (st === "com" || st === "err" || st === "pro") {
+          if (st === "com" || st === "err") {
             if (!state.svcs.length) state.svcs.push({ name: "Service", lane: "service" });
             const svcLane = state.svcs[0].lane;
-            const ubaKind = st === "pro" ? "pro" : "scr";
-            const ubaTitle = st === "pro" ? "Processor" : "Screen";
-            const ubaId = uniqueCardId(state, ubaKind, ubaTitle);
+            const ubaId = uniqueCardId(state, "scr", "Screen");
             state.cardsById[ubaId] = {
               id: ubaId,
               slc: at,
               band: "uba",
               lane: usrLane,
-              kind: ubaKind,
-              title: ubaTitle,
+              kind: "scr",
+              title: "Screen",
               props: [],
               collections: [],
-              wire: ubaKind === "scr" ? { type: "col", children: [{ type: "heading", text: "Heading" }] } : null,
+              wire: { type: "col", children: [{ type: "heading", text: "Heading" }] },
             };
             const comId = uniqueCardId(state, "com", "Command");
             state.cardsById[comId] = {
@@ -378,13 +536,38 @@
       case "CardRenamed": {
         if (state.autoPairedEvts) delete state.autoPairedEvts[ev.cardId];
         const c = state.cardsById[ev.cardId];
-        if (c) c.title = String(ev.title || "");
+        if (c) {
+          c.title = String(ev.title || "");
+          if (c.kind === "pro") {
+            const pair = findProPairs(state).find(
+              (p) => p.leftProId === c.id || p.rightProId === c.id
+            );
+            if (pair) {
+              const partnerId = pair.leftProId === c.id ? pair.rightProId : pair.leftProId;
+              if (state.cardsById[partnerId]) state.cardsById[partnerId].title = c.title;
+            }
+          }
+        }
         break;
       }
       case "CardMovedLane": {
         if (state.autoPairedEvts) delete state.autoPairedEvts[ev.cardId];
         const c = state.cardsById[ev.cardId];
-        if (c) c.lane = String(ev.lane || "");
+        if (c) {
+          const nextLane = String(ev.lane || "");
+          if (c.kind === "pro") {
+            const pair = findProPairs(state).find(
+              (p) => p.leftProId === c.id || p.rightProId === c.id
+            );
+            c.lane = nextLane;
+            if (pair) {
+              const partnerId = pair.leftProId === c.id ? pair.rightProId : pair.leftProId;
+              if (state.cardsById[partnerId]) state.cardsById[partnerId].lane = nextLane;
+            }
+          } else {
+            c.lane = nextLane;
+          }
+        }
         break;
       }
       case "CardPropsSet": {
@@ -712,13 +895,19 @@
     const GAP_UP = '<div class="gap"><div class="arr v"><div class="tile arrow-up"></div><div class="shaft"></div></div></div>';
     const GAP_DOWN = '<div class="gap"><div class="arr v"><div class="shaft"></div><div class="tile arrow-down"></div></div></div>';
 
+    const proPairs = findProPairs(state);
+    const proLeftSlices = new Set(proPairs.map((p) => p.leftSlc));
+    const svcViolations = rmoSvcViolations(state);
     const sliceKind = {};
     const topActiveUbaIdx = {};
     const bottomActiveLbaIdx = {};
 
     function ubaGapModeForCell(s, cellCards) {
       if (sliceKind[s] === "com") return "shaft";
-      if (sliceKind[s] === "rmo") return "up";
+      if (sliceKind[s] === "rmo") {
+        if (proLeftSlices.has(s) && cellCards.some((c) => c.kind === "pro")) return "shaft";
+        return "up";
+      }
       if (cellCards.some((c) => incomingRmoToScr.has(c.id))) return "up";
       if (cellCards.some((c) => incomingErrToScr.has(c.id))) return "shaft";
       return "none";
@@ -809,7 +998,32 @@
           chunks.push('<div class="cell uba" data-slc="' + s + '" data-lane="' + escHtml(usr.lane) + '">' + passThrough + "</div>");
           continue;
         }
-        const inner = cellCards.map(renderCardArticle).join("");
+        const inner = cellCards
+          .map((c) => {
+            if (c.kind === "pro") {
+              const pair = proPairs.find((p) => p.leftProId === c.id || p.rightProId === c.id);
+              if (pair) {
+                const isRight = pair.rightProId === c.id;
+                const pairAttr = escHtml(pair.leftProId + ":" + pair.rightProId);
+                if (!isRight) {
+                  return (
+                    '<div class="pro-dock pro-dock-left" data-pro-pair="' + pairAttr + '">' +
+                    '<div class="pro-route-left"><div class="tile turn-br"></div><div class="arr h"><div class="shaft"></div><div class="tile arrow-right"></div></div></div>' +
+                    '<article class="pro pro-half-left" id="' + escHtml(c.id) + '"><h2>' + escHtml(c.title) + "</h2>" + PRO_HALF_LEFT_SVG + "</article>" +
+                    "</div>"
+                  );
+                }
+                return (
+                  '<div class="pro-dock pro-dock-right" data-pro-pair="' + pairAttr + '">' +
+                  '<article class="pro pro-half-right" id="' + escHtml(c.id) + '"><h2>' + escHtml(c.title) + "</h2>" + PRO_HALF_RIGHT_SVG + "</article>" +
+                  '<div class="pro-route-right"><div class="arr h"><div class="shaft"></div></div><div class="tile turn-bl"></div></div>' +
+                  "</div>"
+                );
+              }
+            }
+            return renderCardArticle(c);
+          })
+          .join("");
         const mode = ubaGapModeForCell(s, cellCards);
         const gap = mode === "up" ? GAP_UP : mode === "shaft" ? GAP_SHAFT : "";
         chunks.push('<div class="cell uba" data-slc="' + s + '" data-lane="' + escHtml(usr.lane) + '">' + inner + gap + "</div>");
@@ -847,9 +1061,18 @@
               (hasLba ? GAP_SHAFT : '<div class="gap"></div>')
             );
           }
+          const warnHtml =
+            c.kind === "rmo" && svcViolations.has(c.id)
+              ? '<p class="emd-svc-warn" title="RMOs may only project EVTs from one SVC; use a PRO to cross services: ' +
+                escHtml(svcViolations.get(c.id).join(", ")) +
+                '">⚠ Multi-SVC (' +
+                escHtml(svcViolations.get(c.id).join(" / ")) +
+                ")</p>"
+              : "";
           return (
             (hasUba ? GAP_SHAFT : '<div class="gap"></div>') +
             renderCardArticle(c) +
+            warnHtml +
             cardMapHtml +
             '<div class="gap"></div>'
           );
@@ -1179,6 +1402,15 @@
           if (topActiveUba < 0) topActiveUba = idx;
           return;
         }
+        const proDock = cell.querySelector(":scope > .pro-dock");
+        if (proDock) {
+          const hasHalf = !!proDock.querySelector("article.pro");
+          if (hasHalf) {
+            setTrailingGap(cell, "shaft");
+            if (topActiveUba < 0) topActiveUba = idx;
+          }
+          return;
+        }
         const arts = [...cell.children].filter(
           (ch) => ch.tagName === "ARTICLE" && (ch.classList.contains("scr") || ch.classList.contains("pro"))
         );
@@ -1193,7 +1425,7 @@
       });
 
       ubaCells.forEach((cell, idx) => {
-        if (cell.querySelector(":scope > article, :scope > .gear-dock")) return;
+        if (cell.querySelector(":scope > article, :scope > .gear-dock, :scope > .pro-dock")) return;
         if (topActiveUba >= 0 && idx > topActiveUba) {
           setTrailingGap(cell, "shaft");
         } else if (cell.childNodes.length) {
@@ -1230,6 +1462,12 @@
     renderEventsToRoot,
     renderWireNode,
     reconcileCorridors,
+    findProPairs,
+    isProSeam,
+    ensureDefaultProLane,
+    rmoSvcViolations,
+    PRO_HALF_LEFT_SVG,
+    PRO_HALF_RIGHT_SVG,
     describeEvent,
     kebab,
     laneKeyOf,

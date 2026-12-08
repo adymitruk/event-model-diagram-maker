@@ -20,6 +20,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const require = createRequire(import.meta.url);
 const { parseEmd, compileHtml, emdToEvents } = require(path.join(repoRoot, "diagram", "compile.js"));
+const builder = require(path.join(repoRoot, "diagram", "builder.js"));
+const { projectEvents, applyEvent } = builder;
 
 test("compile.js compiles illustrations/EMD.md into a complete 5-slice board", () => {
   const md = fs.readFileSync(path.join(repoRoot, "projects", "illustrations", "EMD.md"), "utf8");
@@ -200,4 +202,61 @@ test("compile.js emits JoinAdded progressively right after each target RMO/SCR/P
       });
     }
   });
+});
+
+test("builder.js handles locked 2-slice PRO units, seam guard, partner sync, and single-SVC warnings", () => {
+  const st = projectEvents([
+    { type: "BoardTitleSet", title: "PRO Test" },
+    { type: "ServiceAdded", name: "Svc A", lane: "svc-a" },
+    { type: "ServiceAdded", name: "Svc B", lane: "svc-b" },
+    { type: "WorkflowAdded", goal: "Cross SVC" },
+    { type: "SliceAdded", wflIndex: 0, sliceType: "pro", at: 1, autoPlaceholder: true },
+  ]);
+
+  assert.equal(st.slices, 2);
+  assert.ok(st.usrs.some((u) => u.lane === "system" && u.name === "System (Automation)"));
+  const pairs = builder.findProPairs(st);
+  assert.equal(pairs.length, 1);
+  assert.equal(pairs[0].leftSlc, 1);
+  assert.equal(pairs[0].rightSlc, 2);
+  assert.equal(builder.isProSeam(st, 2), true);
+
+  // Seam guard pushes slice insertion past the PRO unit rather than splitting SLC1 and SLC2
+  applyEvent(st, { type: "SliceAdded", wflIndex: 0, sliceType: "com", at: 2, autoPlaceholder: true });
+  assert.equal(st.slices, 3);
+  const pairsAfter = builder.findProPairs(st);
+  assert.equal(pairsAfter.length, 1);
+  assert.equal(pairsAfter[0].leftSlc, 1);
+  assert.equal(pairsAfter[0].rightSlc, 2);
+
+  // Synchronized rename & lane move across both halves
+  applyEvent(st, { type: "UserAdded", name: "Alex (User)", lane: "alex" });
+  applyEvent(st, { type: "CardRenamed", cardId: pairsAfter[0].leftProId, title: "Sync Engine" });
+  applyEvent(st, { type: "CardMovedLane", cardId: pairsAfter[0].leftProId, lane: "alex" });
+  assert.equal(st.cardsById[pairsAfter[0].rightProId].title, "Sync Engine");
+  assert.equal(st.cardsById[pairsAfter[0].rightProId].lane, "alex");
+
+  const html = builder.renderStateToBoardHtml(st);
+  assert.ok(html.includes('pro-dock-left" data-pro-pair='));
+  assert.ok(html.includes('pro-dock-right" data-pro-pair='));
+  assert.ok(html.includes("pro-half-left"));
+  assert.ok(html.includes("pro-half-right"));
+  assert.ok(html.includes('class="tile turn-br"'));
+  assert.ok(html.includes('class="tile turn-bl"'));
+
+  // Multi-SVC violation warning on legacy RMO wired to 2 different services
+  const badState = projectEvents([
+    { type: "ServiceAdded", name: "Svc A", lane: "svc-a" },
+    { type: "ServiceAdded", name: "Svc B", lane: "svc-b" },
+    { type: "SliceAdded", sliceType: "com", at: 1, autoPlaceholder: false },
+    { type: "CardAdded", id: "evt-a", slc: 1, band: "lba", lane: "svc-a", kind: "evt", title: "Ev A" },
+    { type: "SliceAdded", sliceType: "com", at: 2, autoPlaceholder: false },
+    { type: "CardAdded", id: "evt-b", slc: 2, band: "lba", lane: "svc-b", kind: "evt", title: "Ev B" },
+    { type: "SliceAdded", sliceType: "rmo", at: 3, autoPlaceholder: false },
+    { type: "CardAdded", id: "rmo-bad", slc: 3, band: "mba", kind: "rmo", title: "Bad RMO" },
+    { type: "JoinAdded", fromId: "evt-a", toId: "rmo-bad" },
+    { type: "JoinAdded", fromId: "evt-b", toId: "rmo-bad" },
+  ]);
+  const badHtml = builder.renderStateToBoardHtml(badState);
+  assert.ok(badHtml.includes("emd-svc-warn"));
 });

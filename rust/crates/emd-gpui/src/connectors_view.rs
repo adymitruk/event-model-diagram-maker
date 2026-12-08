@@ -522,6 +522,156 @@ pub fn paint_export_icon(color: Hsla) -> AnyElement {
     .into_any_element()
 }
 
+fn build_gear_half_polygon(seam_x: f32, cy: f32, gear_size: f32, is_left: bool) -> Vec<Point<Pixels>> {
+    let sc = gear_size / 48.0;
+    let ro = 21.0 * sc;
+    let ri = 15.5 * sc;
+    let rb = 7.0 * sc;
+    let sign = if is_left { -1.0f32 } else { 1.0f32 };
+
+    // Right-hemisphere profile (mirrored by `sign` for left half), starting at top seam -> bottom seam,
+    // then returning upward along the inner bore semicircle to form one simple closed polygon.
+    let outer_angles_r: &[(f32, f32)] = &[
+        (-90.0, ro),
+        (-81.0, ro),
+        (-77.0, ri),
+        (-58.0, ri),
+        (-54.0, ro),
+        (-36.0, ro),
+        (-32.0, ri),
+        (-13.0, ri),
+        (-9.0, ro),
+        (9.0, ro),
+        (13.0, ri),
+        (32.0, ri),
+        (36.0, ro),
+        (54.0, ro),
+        (58.0, ri),
+        (77.0, ri),
+        (81.0, ro),
+        (90.0, ro),
+    ];
+
+    let mut pts = Vec::with_capacity(outer_angles_r.len() + 15);
+    for &(deg, r) in outer_angles_r {
+        let rad = deg.to_radians();
+        let dx = rad.cos() * r * sign;
+        let dy = rad.sin() * r;
+        pts.push(Point::new(px(seam_x + dx), px(cy + dy)));
+    }
+    let bore_steps = 12usize;
+    for step in 0..=bore_steps {
+        let deg = 90.0 - (step as f32 / bore_steps as f32) * 180.0;
+        let rad = deg.to_radians();
+        let dx = rad.cos() * rb * sign;
+        let dy = rad.sin() * rb;
+        pts.push(Point::new(px(seam_x + dx), px(cy + dy)));
+    }
+    pts
+}
+
+/// Paints a flush split-gear half PRO + horizontal dock elbow for a 2-slice PRO unit.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_pro_gear_half_dock(
+    is_left: bool,
+    gear_size: f32,
+    gear_top_offset: f32,
+    col_cx_rel: f32,
+    tile: f32,
+    gear_fill: Hsla,
+    shaft_alpha: f32,
+) -> AnyElement {
+    let stroke_w = stroke_w_for_tile(tile);
+    let arrow_hw = (tile * 0.24).clamp(2.2, 6.0);
+    let arrow_h = (tile * 0.44).clamp(4.0, 11.0);
+    let r = (tile * 0.25).clamp(2.5, 6.0);
+
+    canvas(
+        move |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let x0 = f32::from(bounds.origin.x);
+            let y0 = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width);
+            let y1 = y0 + f32::from(bounds.size.height);
+            let cy = snap_px(y0 + gear_top_offset + gear_size * 0.5);
+            let col_cx = snap_px(x0 + col_cx_rel);
+            let line_col = connector_ink(shaft_alpha);
+            let gear_col = hsla(gear_fill.h, gear_fill.s, gear_fill.l, gear_fill.a * shaft_alpha);
+            let seam_x = if is_left { x0 + w } else { x0 };
+            let gear_edge_x = if is_left {
+                seam_x - gear_size * (21.0 / 48.0)
+            } else {
+                seam_x + gear_size * (21.0 / 48.0)
+            };
+
+            if is_left {
+                let mut pb = PathBuilder::stroke(px(stroke_w));
+                pb.move_to(Point::new(px(col_cx), px(y1)));
+                pb.line_to(Point::new(px(col_cx), px((cy + r).min(y1))));
+                pb.curve_to(Point::new(px(col_cx + r), px(cy)), Point::new(px(col_cx), px(cy)));
+                let arrow_tip_x = (gear_edge_x - 1.5).max(col_cx + r + 2.0);
+                pb.line_to(Point::new(px((arrow_tip_x - arrow_h * 0.7).max(col_cx + r)), px(cy)));
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, line_col);
+                }
+                let mut apb = PathBuilder::fill();
+                apb.add_polygon(
+                    &[
+                        Point::new(px(arrow_tip_x), px(cy)),
+                        Point::new(px(arrow_tip_x - arrow_h), px(cy - arrow_hw)),
+                        Point::new(px(arrow_tip_x - arrow_h), px(cy + arrow_hw)),
+                    ],
+                    true,
+                );
+                if let Ok(apath) = apb.build() {
+                    window.paint_path(apath, line_col);
+                }
+            } else {
+                let mut pb = PathBuilder::stroke(px(stroke_w));
+                let start_x = (gear_edge_x - 1.0).min(col_cx - r);
+                pb.move_to(Point::new(px(start_x), px(cy)));
+                pb.line_to(Point::new(px((col_cx - r).max(start_x)), px(cy)));
+                pb.curve_to(Point::new(px(col_cx), px((cy + r).min(y1))), Point::new(px(col_cx), px(cy)));
+                pb.line_to(Point::new(px(col_cx), px(y1)));
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, line_col);
+                }
+            }
+
+            let poly = build_gear_half_polygon(seam_x, cy, gear_size, is_left);
+            let mut gpb = PathBuilder::fill();
+            gpb.add_polygon(&poly, true);
+            if let Ok(gpath) = gpb.build() {
+                window.paint_path(gpath, gear_col);
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
+/// Paints a full 8-tooth vector gear for standalone legacy PRO cards.
+pub fn paint_pro_gear_full(gear_size: f32, gear_fill: Hsla) -> AnyElement {
+    canvas(
+        move |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let seam_x = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            for is_left in [true, false] {
+                let poly = build_gear_half_polygon(seam_x, cy, gear_size, is_left);
+                let mut pb = PathBuilder::fill();
+                pb.add_polygon(&poly, true);
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, gear_fill);
+                }
+            }
+        },
+    )
+    .w(px(gear_size))
+    .h(px(gear_size))
+    .into_any_element()
+}
+
 fn paint_circle(
     window: &mut Window,
     cx: f32,

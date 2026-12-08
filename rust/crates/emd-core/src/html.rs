@@ -2,11 +2,23 @@ use crate::events::{BoardEvent, Collection, Prop, TableCell, WireNode};
 use crate::state::{BoardState, Card, CorridorPlan, UbaGapMode};
 use std::fmt::Write;
 
+const PRO_GEAR_PATH: &str = "M39.10 20.51 L44.74 20.71 L44.74 27.29 L39.10 27.49 L37.14 32.21 L40.99 36.34 L36.34 40.99 L32.21 37.14 L27.49 39.10 L27.29 44.74 L20.71 44.74 L20.51 39.10 L15.79 37.14 L11.66 40.99 L7.01 36.34 L10.86 32.21 L8.90 27.49 L3.26 27.29 L3.26 20.71 L8.90 20.51 L10.86 15.79 L7.01 11.66 L11.66 7.01 L15.79 10.86 L20.51 8.90 L20.71 3.26 L27.29 3.26 L27.49 8.90 L32.21 10.86 L36.34 7.01 L40.99 11.66 L37.14 15.79 Z M24 17 A7 7 0 1 0 24 31 A7 7 0 1 0 24 17 Z";
+
 const PRO_GEAR_SVG: &str = concat!(
     r#"<svg class="gear" viewBox="0 0 24 24" aria-hidden="true">"#,
     r#"<path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.39 1.04.7 1.63.94l.36 2.54c.05.24.26.42.49.42h3.8c.23 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.55 1.63-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/>"#,
     "</svg>"
 );
+
+fn write_pro_half_svg(out: &mut String, right: bool) {
+    if right {
+        out.push_str(r#"<svg class="gear gear-half gear-half-right" viewBox="24 0 24 48" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d=""#);
+    } else {
+        out.push_str(r#"<svg class="gear gear-half gear-half-left" viewBox="0 0 24 48" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d=""#);
+    }
+    out.push_str(PRO_GEAR_PATH);
+    out.push_str(r#""/></svg>"#);
+}
 
 const GAP_SHAFT: &str = r#"<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>"#;
 const GAP_UP: &str = r#"<div class="gap"><div class="arr v"><div class="tile arrow-up"></div><div class="shaft"></div></div></div>"#;
@@ -436,6 +448,8 @@ pub fn render_state_to_board_html(state: &BoardState) -> String {
     }
 
     let corridors = CorridorPlan::compute(state);
+    let pro_pairs = state.pro_pairs();
+    let svc_violations = state.rmo_svc_violations();
     let mut out = String::with_capacity(slices * 2048);
 
     out.push_str(r#"<main class="emd" style="--slices: "#);
@@ -507,7 +521,44 @@ pub fn render_state_to_board_html(state: &BoardState) -> String {
                 .iter()
                 .filter(|c| c.slc == s && c.band == "uba" && c.lane == usr.lane)
             {
-                write_card_article(&mut out, c);
+                if c.kind == "pro"
+                    && let Some(pair) = pro_pairs
+                        .iter()
+                        .find(|p| p.left_pro_id == c.id || p.right_pro_id == c.id)
+                {
+                    let is_right = pair.right_pro_id == c.id;
+                    out.push_str(if is_right {
+                        r#"<div class="pro-dock pro-dock-right" data-pro-pair=""#
+                    } else {
+                        r#"<div class="pro-dock pro-dock-left" data-pro-pair=""#
+                    });
+                    push_esc(&mut out, &pair.left_pro_id);
+                    out.push(':');
+                    push_esc(&mut out, &pair.right_pro_id);
+                    out.push_str(r#"">"#);
+                    if !is_right {
+                        out.push_str(r#"<div class="pro-route-left"><div class="tile turn-br"></div><div class="arr h"><div class="shaft"></div><div class="tile arrow-right"></div></div></div>"#);
+                        out.push_str(r#"<article class="pro pro-half-left" id=""#);
+                        push_esc(&mut out, &c.id);
+                        out.push_str(r#""><h2>"#);
+                        push_esc(&mut out, &c.title);
+                        out.push_str("</h2>");
+                        write_pro_half_svg(&mut out, false);
+                        out.push_str("</article>");
+                    } else {
+                        out.push_str(r#"<article class="pro pro-half-right" id=""#);
+                        push_esc(&mut out, &c.id);
+                        out.push_str(r#""><h2>"#);
+                        push_esc(&mut out, &c.title);
+                        out.push_str("</h2>");
+                        write_pro_half_svg(&mut out, true);
+                        out.push_str("</article>");
+                        out.push_str(r#"<div class="pro-route-right"><div class="arr h"><div class="shaft"></div></div><div class="tile turn-bl"></div></div>"#);
+                    }
+                    out.push_str("</div>");
+                } else {
+                    write_card_article(&mut out, c);
+                }
             }
             match corridors.uba_gap_mode(state, s, u_idx) {
                 UbaGapMode::ArrowUpShaft => out.push_str(GAP_UP),
@@ -568,6 +619,15 @@ pub fn render_state_to_board_html(state: &BoardState) -> String {
                         r#"<div class="gap"></div>"#
                     });
                     write_card_article(&mut out, c);
+                    if c.kind == "rmo"
+                        && let Some(svcs) = svc_violations.get(&c.id)
+                    {
+                        out.push_str(r#"<p class="emd-svc-warn" title="RMOs may only project EVTs from one SVC; use a PRO to cross services: "#);
+                        push_esc(&mut out, &svcs.join(", "));
+                        out.push_str(r#"">⚠ Multi-SVC ("#);
+                        push_esc(&mut out, &svcs.join(" / "));
+                        out.push_str(")</p>");
+                    }
                     if idx == mba_cards.len() - 1 {
                         out.push_str(&maps_html);
                     }

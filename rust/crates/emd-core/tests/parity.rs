@@ -388,3 +388,119 @@ fn history_forking_nested_branches_store_and_v2_json_roundtrip() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn pro_unit_split_gear_and_single_svc_rmo_rules() {
+    let mut state = BoardState::default();
+    for ev in [
+        BoardEvent::BoardTitleSet {
+            title: "Cross-Service PRO".into(),
+        },
+        BoardEvent::ServiceAdded {
+            name: "Orders".into(),
+            lane: Some("orders".into()),
+        },
+        BoardEvent::ServiceAdded {
+            name: "Billing".into(),
+            lane: Some("billing".into()),
+        },
+        BoardEvent::WorkflowAdded {
+            goal: "Bill orders".into(),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".into()),
+            at: Some(1),
+            auto_placeholder: Some(true),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("pro".into()),
+            at: Some(2),
+            auto_placeholder: Some(true),
+        },
+    ] {
+        state.apply_event(&ev);
+    }
+
+    assert_eq!(state.slices, 3);
+    assert!(state.usrs.iter().any(|u| u.lane == "system"));
+    let pairs = state.pro_pairs();
+    assert_eq!(pairs.len(), 1);
+    let pair = &pairs[0];
+    assert_eq!((pair.left_slc, pair.right_slc), (2, 3));
+    assert!(state.is_pro_seam(3));
+
+    // Seam insertion guard prevents inserting between SLC2 and SLC3
+    state.apply_event(&BoardEvent::SliceAdded {
+        wfl_index: Some(0),
+        slice_type: Some("nav".into()),
+        at: Some(3),
+        auto_placeholder: Some(false),
+    });
+    assert_eq!(state.slices, 4);
+    assert_eq!(state.pro_pairs()[0].right_slc, 3);
+
+    // Move SLC3 EVT into Billing service and wire SLC1 Orders EVT -> SLC2 TODO RMO
+    let evt1_id = state
+        .cards
+        .iter()
+        .find(|c| c.slc == 1 && c.kind == "evt")
+        .unwrap()
+        .id
+        .clone();
+    let rmo2_id = state.pro_pairs()[0].rmo_id.clone();
+    let evt3_id = state
+        .cards
+        .iter()
+        .find(|c| c.slc == 3 && c.kind == "evt")
+        .unwrap()
+        .id
+        .clone();
+    state.apply_event(&BoardEvent::CardMovedLane {
+        card_id: evt3_id.clone(),
+        lane: "billing".into(),
+    });
+    state.apply_event(&BoardEvent::JoinAdded {
+        from_id: evt1_id.clone(),
+        to_id: rmo2_id.clone(),
+    });
+    // Hard single-SVC check allows Orders EVT and rejects Billing EVT on the Orders RMO
+    assert!(state.can_join_evt_to_rmo(&evt1_id, &rmo2_id).is_ok());
+    assert!(state.can_join_evt_to_rmo(&evt3_id, &rmo2_id).is_err());
+
+    // Synchronized rename & UBA lane move across both PRO halves
+    let lp_id = state.pro_pairs()[0].left_pro_id.clone();
+    let rp_id = state.pro_pairs()[0].right_pro_id.clone();
+    state.apply_event(&BoardEvent::CardRenamed {
+        card_id: lp_id.clone(),
+        title: "Order Biller".into(),
+    });
+    assert_eq!(state.card(&rp_id).unwrap().title, "Order Biller");
+    state.apply_event(&BoardEvent::CardMovedLane {
+        card_id: lp_id.clone(),
+        lane: "user".into(),
+    });
+    assert_eq!(state.card(&rp_id).unwrap().lane, "user");
+
+    // Property trace crosses TODO RMO -> PRO -> COM -> EVT
+    let graph = emd_core::PropGraph::build(&state);
+    let rmo_idx = *state.card_by_id.get(&rmo2_id).unwrap();
+    let com_idx = *state.card_by_id.get(&state.pro_pairs()[0].com_id).unwrap();
+    let lp_idx = *state.card_by_id.get(&lp_id).unwrap();
+    let rp_idx = *state.card_by_id.get(&rp_id).unwrap();
+    let trace = graph.trace_site(&state, rmo_idx, "taskId", "T-1");
+    assert!(trace.active_cards.contains(com_idx));
+    assert!(trace.active_cards.contains(lp_idx));
+    assert!(trace.active_cards.contains(rp_idx));
+
+    // HTML output contains flush split-gear docks, and SVG export renders vector gear path
+    let html = emd_core::render_state_to_board_html(&state);
+    assert!(html.contains("pro-dock-left"));
+    assert!(html.contains("pro-dock-right"));
+    assert!(html.contains("pro-half-left"));
+    assert!(html.contains("pro-half-right"));
+    let svg = emd_core::export_svg(&state);
+    assert!(svg.contains("fill-rule=\"evenodd\""));
+    assert!(svg.contains("Order Biller"));
+}

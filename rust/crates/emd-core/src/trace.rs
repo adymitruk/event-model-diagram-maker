@@ -427,6 +427,7 @@ pub struct PropGraph {
     sites_by_card: Vec<Vec<PropSite>>,
     map_seeds: HashMap<usize, Vec<(usize, String, String)>>,
     map_joins: HashMap<usize, Vec<usize>>,
+    pro_bridges: Vec<(usize, usize, usize, usize)>,
 }
 
 impl PropGraph {
@@ -715,6 +716,38 @@ impl PropGraph {
             }
         }
 
+        // 2b. Two-slice PRO units (TODO RMO -> PRO -> COM by matching property + value)
+        let mut pro_bridges = Vec::new();
+        for pair in state.pro_pairs() {
+            let (Some(&rmo_idx), Some(&com_idx), Some(&lp_idx), Some(&rp_idx)) = (
+                state.card_by_id.get(&pair.rmo_id),
+                state.card_by_id.get(&pair.com_id),
+                state.card_by_id.get(&pair.left_pro_id),
+                state.card_by_id.get(&pair.right_pro_id),
+            ) else {
+                continue;
+            };
+            pro_bridges.push((rmo_idx, com_idx, lp_idx, rp_idx));
+            let rmo_sites = &sites_by_card[rmo_idx];
+            let com_sites = &sites_by_card[com_idx];
+            for rs in rmo_sites {
+                for cs in com_sites {
+                    if rs.prop == cs.prop && rs.value == cs.value {
+                        link_sites(
+                            rmo_idx,
+                            &rs.prop,
+                            &rs.value,
+                            com_idx,
+                            &cs.prop,
+                            &cs.value,
+                            None,
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+
         // 3. SCR → SCR carried query/session state (same non-empty name + value across screens)
         let mut scr_by_prop_val: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
         for (scr_idx, card) in state.cards.iter().enumerate() {
@@ -755,6 +788,7 @@ impl PropGraph {
             sites_by_card,
             map_seeds,
             map_joins,
+            pro_bridges,
         }
     }
 
@@ -843,6 +877,16 @@ impl PropGraph {
                         queue.push_back(edge.target.clone());
                     }
                 }
+            }
+        }
+
+        for &(rmo_idx, com_idx, lp_idx, rp_idx) in &self.pro_bridges {
+            if (res.active_cards.contains(rmo_idx) && res.active_cards.contains(com_idx))
+                || res.active_cards.contains(lp_idx)
+                || res.active_cards.contains(rp_idx)
+            {
+                res.active_cards.set(lp_idx);
+                res.active_cards.set(rp_idx);
             }
         }
 

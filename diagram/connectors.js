@@ -198,6 +198,30 @@
     const joins = local.concat(localUpper).concat(cross);
     // Shared across drawJoins re-entries (replay / one-shot listeners).
     emd._joins = joins;
+
+    // Legacy board guard: flag any MBA RMO wired to EVTs from multiple LBA SVCs.
+    emd.querySelectorAll('.cell.mba > article.rmo').forEach((rmo) => {
+      const lanes = new Set();
+      joins.forEach((j) => {
+        if (j.toEl !== rmo || !j.fromEl || !j.fromEl.classList.contains('evt')) return;
+        const lba = j.fromEl.closest('.cell.lba[data-lane]');
+        const lane = lba ? lba.dataset.lane || '' : '';
+        if (lane) lanes.add(lane);
+      });
+      let warn = rmo.nextElementSibling;
+      while (warn && !warn.classList.contains('emd-svc-warn')) warn = null;
+      if (lanes.size > 1) {
+        if (!warn) {
+          warn = document.createElement('p');
+          warn.className = 'emd-svc-warn';
+          warn.title = 'RMOs may only project EVTs from one SVC; use a PRO to cross services';
+          rmo.after(warn);
+        }
+        warn.textContent = '⚠ Multi-SVC (' + [...lanes].join(' / ') + ')';
+      } else if (warn) {
+        warn.remove();
+      }
+    });
     if (emd._rmoReplay && emd._rmoReplay.index >= 0 && typeof emd._restoreReplayHighlight === 'function') {
       // Join ids were renumbered — repaint connectors for the current replay step.
       queueMicrotask(() => emd._restoreReplayHighlight());
@@ -2080,6 +2104,22 @@
             });
           });
         });
+        // Same-slice PRO TODO RMO -> PRO COM (two-slice PRO unit) by matching property + value.
+        const proDockLeft = emd.querySelector(`.cell.uba[data-slc="${si}"] .pro-dock-left`);
+        if (proDockLeft && host.classList.contains('rmo')) {
+          const nextCom = emd.querySelector(`.cell.mba[data-slc="${si + 1}"] > .com`);
+          if (nextCom) {
+            const comNames = new Set(propNamesOn(nextCom));
+            propNamesOn(host).forEach((name) => {
+              if (!comNames.has(name)) return;
+              propSitesOn(host, name).forEach((rs) => {
+                propSitesOn(nextCom, name, rs.value).forEach((cs) => {
+                  linkSites(host, name, rs.value, nextCom, name, cs.value, joinId, null);
+                });
+              });
+            });
+          }
+        }
       });
 
       // SCR → SCR: same name + value carried in session / query state across screens
@@ -2232,6 +2272,29 @@
       });
       maps.forEach(markEndpoint);
       if (start.row) start.row.classList.add('prop-hot');
+      // Light split-gear PRO halves + dock shafts when tracing crosses RMO TODO -> COM.
+      emd.querySelectorAll('.pro-dock-left[data-pro-pair]').forEach((leftDock) => {
+        const ls = sliceOf(leftDock);
+        const rmo = emd.querySelector(`.cell.mba[data-slc="${ls}"] > .rmo`);
+        const com = emd.querySelector(`.cell.mba[data-slc="${ls + 1}"] > .com`);
+        if (rmo && com && cards.has(rmo) && cards.has(com)) {
+          const lp = leftDock.querySelector('article.pro');
+          const rpDock = emd.querySelector(`.cell.uba[data-slc="${ls + 1}"] .pro-dock-right`);
+          const rp = rpDock ? rpDock.querySelector('article.pro') : null;
+          markEndpoint(lp);
+          markEndpoint(rp);
+          const extraIds = new Set();
+          localUpper.forEach((u) => {
+            if (u.cellSi === ls || u.cellSi === ls + 1) extraIds.add(String(u.id));
+          });
+          if (extraIds.size) {
+            emd.querySelectorAll('[data-join-ids]').forEach((el) => {
+              const ids = el.dataset.joinIds.split(',');
+              if (ids.some((id) => extraIds.has(id))) el.classList.add('path-hot');
+            });
+          }
+        }
+      });
     }
 
     function joinsForMap(mapEl) {
@@ -2278,6 +2341,21 @@
       if (!endsOnly) {
         joins.forEach((j) => {
           if (!idSet.has(String(j.id))) return;
+          if (j.band === 'upper' && j.cellSi != null) {
+            const pairSlice =
+              emd.querySelector(`.cell.uba[data-slc="${j.cellSi}"] .pro-dock-left`)
+                ? j.cellSi
+                : emd.querySelector(`.cell.uba[data-slc="${j.cellSi}"] .pro-dock-right`)
+                  ? j.cellSi - 1
+                  : null;
+            if (pairSlice != null) {
+              localUpper.forEach((u) => {
+                if (u.cellSi === pairSlice || u.cellSi === pairSlice + 1) {
+                  paintIds.add(String(u.id));
+                }
+              });
+            }
+          }
           if (j.band !== 'lower' || j.cellSi == null) return;
           if (!j.fromEl || !j.fromEl.classList.contains('com')) return;
           const upper = localUpper.find((u) => u.cellSi === j.cellSi);
@@ -2303,19 +2381,33 @@
           markEndpoint(j.toEl);
           // Connector hover: path tiles + the two ends only (no SCR / MAP fan-out).
           if (endsOnly) return;
-          // Same-slice write: keep SCR(s) above the COM lit.
+          // Same-slice write: keep SCR / PRO above the COM lit.
           if (!skipScr && j.cellSi != null) {
             emd
-              .querySelectorAll(`.cell.uba[data-slc="${j.cellSi}"] .scr`)
-              .forEach(markEndpoint);
+              .querySelectorAll(`.cell.uba[data-slc="${j.cellSi}"] .scr, .cell.uba[data-slc="${j.cellSi}"] .pro`)
+              .forEach((uEl) => {
+                markEndpoint(uEl);
+                const dock = uEl.closest('.pro-dock[data-pro-pair]');
+                if (dock) {
+                  const pairVal = dock.getAttribute('data-pro-pair');
+                  emd.querySelectorAll(`.pro-dock[data-pro-pair="${pairVal}"] .pro`).forEach(markEndpoint);
+                }
+              });
           }
-          // Projection into RMO: keep reader SCR(s) + MAP lit (SCR optional for replay).
+          // Projection into RMO: keep reader SCR(s) / PRO(s) + MAP lit.
           if (j.toEl && j.toEl.classList.contains('rmo')) {
             if (!skipScr) {
               const si = sliceOf(j.toEl);
               emd
-                .querySelectorAll(`.cell.uba[data-slc="${si}"] .scr`)
-                .forEach(markEndpoint);
+                .querySelectorAll(`.cell.uba[data-slc="${si}"] .scr, .cell.uba[data-slc="${si}"] .pro`)
+                .forEach((uEl) => {
+                  markEndpoint(uEl);
+                  const dock = uEl.closest('.pro-dock[data-pro-pair]');
+                  if (dock) {
+                    const pairVal = dock.getAttribute('data-pro-pair');
+                    emd.querySelectorAll(`.pro-dock[data-pro-pair="${pairVal}"] .pro`).forEach(markEndpoint);
+                  }
+                });
             }
             const map = j.toEl.parentElement
               ? j.toEl.parentElement.querySelector(':scope > .map')
@@ -2748,11 +2840,12 @@
         });
         tagCorridorPieces(pieces, [j.id]);
       });
-      // Upper local SCR↔COM/RMO: UBA pass-through shafts + MBA top gap only.
+      // Upper local SCR↔COM/RMO: UBA pass-through shafts + dock shafts/tiles + MBA top gap.
       localUpper.forEach((j) => {
         const si = j.cellSi;
         const pieces = piecesFromGaps([
           ...emd.querySelectorAll(`.cell.uba[data-slc="${si}"] .gap`),
+          ...emd.querySelectorAll(`.cell.uba[data-slc="${si}"] .pro-dock`),
         ]);
         const mba = emd.querySelector(`.cell.mba[data-slc="${si}"]`);
         if (mba) {
@@ -2866,11 +2959,26 @@
     }
 
     function relatedJoinsFor(el) {
+      if (el.classList.contains('pro')) {
+        const dock = el.closest('.pro-dock[data-pro-pair]');
+        if (dock) {
+          const si = sliceOf(el);
+          const leftSlc = dock.classList.contains('pro-dock-left') ? si : si - 1;
+          const rightSlc = leftSlc + 1;
+          const rmo = emd.querySelector(`.cell.mba[data-slc="${leftSlc}"] > .rmo`);
+          const com = emd.querySelector(`.cell.mba[data-slc="${rightSlc}"] > .com`);
+          const list = [];
+          if (rmo) list.push(...joins.filter((j) => j.toEl === rmo));
+          if (com) list.push(...joins.filter((j) => j.fromEl === com));
+          list.push(...localUpper.filter((j) => j.cellSi === leftSlc || j.cellSi === rightSlc));
+          return [...new Set(list)];
+        }
+      }
       const direct = joins.filter(
         (j) => j.fromId === el.id || j.toId === el.id
       );
       if (direct.length) return direct;
-      if (el.classList.contains('scr')) {
+      if (el.classList.contains('scr') || el.classList.contains('pro')) {
         const si = sliceOf(el);
         const localsAt = local.filter((j) => j.cellSi === si);
         if (localsAt.length) return localsAt;
@@ -2889,6 +2997,11 @@
       }
       emd.classList.add('path-focus');
       markEndpoint(el);
+      const dock = el.closest('.pro-dock[data-pro-pair]');
+      if (dock) {
+        const pairVal = dock.getAttribute('data-pro-pair');
+        emd.querySelectorAll(`.pro-dock[data-pro-pair="${pairVal}"] .pro`).forEach(markEndpoint);
+      }
     }
 
     // Card / property hover — a property value isolates that example through
@@ -2897,7 +3010,7 @@
     // elsewhere, the padlock, or Escape to release. MBA RMO time replaying is
     // separate (replay control on the title — see bindRmoReplayControls).
     emd
-      .querySelectorAll('article.scr, article.com, article.rmo, article.evt, article.err')
+      .querySelectorAll('article.scr, article.pro, article.com, article.rmo, article.evt, article.err')
       .forEach((el) => {
         if (el._joinHover) {
           el.removeEventListener('mouseover', el._joinHover.over);

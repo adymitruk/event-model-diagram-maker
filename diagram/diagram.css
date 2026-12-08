@@ -171,6 +171,7 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
 .emd.path-focus .lba .arr .shaft:not(.path-hot),
 .emd.path-focus .gwt .arr .shaft:not(.path-hot),
 .emd.path-focus .uba .arr .tile:not(.path-hot),
+.emd.path-focus .uba .tile:not(.path-hot),
 .emd.path-focus .mba .arr .tile:not(.path-hot),
 .emd.path-focus .lba .arr .tile:not(.path-hot),
 .emd.path-focus .gwt .arr .tile:not(.path-hot) {
@@ -188,6 +189,7 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
 .lba .arr .shaft.path-hot,
 .gwt .arr .shaft.path-hot,
 .uba .arr .tile.path-hot,
+.uba .tile.path-hot,
 .mba .arr .tile.path-hot,
 .lba .arr .tile.path-hot,
 .gwt .arr .tile.path-hot {
@@ -2026,6 +2028,141 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
 :root[data-theme-resolved="dark"] .rail-band .h-run .shaft,
 :root[data-theme-resolved="dark"] .pro .gear {
   filter: invert(0.88);
+}
+
+/* Flush 2-slice split-gear PRO dock */
+.cell.uba:has(> .pro-dock) {
+  overflow: visible;
+}
+.pro-dock {
+  --gear: calc(2.75rem * var(--scale));
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  min-height: calc(5.2rem * var(--scale));
+  width: calc(100% + 0.8rem);
+  margin: 0 -0.4rem;
+  padding-top: calc(1.9rem * var(--scale));
+  box-sizing: border-box;
+}
+.board > .uba[data-slc="1"] .pro-dock-left {
+  width: calc(100% + 0.8rem + var(--lane-label-clearance));
+  margin-left: calc(-0.4rem - var(--lane-label-clearance));
+}
+.pro-dock-left {
+  justify-content: flex-end;
+}
+.pro-dock-right {
+  justify-content: flex-start;
+}
+.pro-dock .pro-half-left,
+.pro-dock .pro-half-right {
+  position: relative;
+  margin: 0;
+  flex: 0 0 auto;
+  width: calc(var(--gear) / 2);
+  height: var(--gear);
+  gap: 0;
+  display: block;
+  overflow: visible;
+  cursor: pointer;
+}
+.pro-dock .pro-half-left > .gear-half,
+.pro-dock .pro-half-right > .gear-half {
+  display: block;
+  width: calc(var(--gear) / 2);
+  height: var(--gear);
+  margin: 0;
+}
+.pro-half-left > h2 {
+  position: absolute;
+  bottom: calc(100% + 0.35rem);
+  right: 0;
+  transform: translateX(50%);
+  white-space: nowrap;
+  margin: 0;
+  z-index: 4;
+  pointer-events: auto;
+}
+.pro-half-right > h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  opacity: 0;
+  pointer-events: none;
+}
+.pro-route-left {
+  position: absolute;
+  left: calc(50% - var(--tile) / 2);
+  right: calc(var(--gear) / 2);
+  bottom: calc((var(--gear) - var(--tile)) / 2);
+  height: var(--tile);
+  display: flex;
+  align-items: center;
+}
+.pro-route-left > .tile.turn-br,
+.pro-route-right > .tile.turn-bl {
+  flex: 0 0 auto;
+  position: relative;
+  overflow: visible;
+}
+.pro-route-left > .tile.turn-br::after,
+.pro-route-right > .tile.turn-bl::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(100% - 1px);
+  width: 2px;
+  height: calc((var(--gear) - var(--tile)) / 2 + 2px);
+  background: #1c1c1c;
+}
+.pro-route-left > .arr.h {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: var(--tile);
+  margin: 0;
+  height: var(--tile);
+  align-items: center;
+}
+.pro-route-right {
+  position: absolute;
+  left: calc(var(--gear) / 2);
+  right: calc(50% - var(--tile) / 2);
+  bottom: calc((var(--gear) - var(--tile)) / 2);
+  height: var(--tile);
+  display: flex;
+  align-items: center;
+}
+.pro-route-right > .arr.h {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 4px;
+  margin: 0;
+  height: var(--tile);
+  align-items: center;
+}
+.emd-svc-warn {
+  margin: 0.25rem auto 0;
+  padding: 0.16rem 0.45rem;
+  border-radius: 4px;
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  font-size: 0.72rem;
+  font-weight: 700;
+  max-width: fit-content;
+}
+:root[data-theme-resolved="dark"] .emd-svc-warn {
+  background: #3f2d0d;
+  border-color: #d97706;
+  color: #fcd34d;
+}
+.emd-edit-join.is-disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
 }
 
 body.emd-header-open .emd {

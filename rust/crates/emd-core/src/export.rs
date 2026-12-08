@@ -367,12 +367,26 @@ fn build_export_model(state: &BoardState) -> ExportModel {
         hdr_h: i32,
         has_body: bool,
         colors: CardColors,
+        pair_left_slc: Option<usize>,
+        pair_right_slc: Option<usize>,
+        pair_left_id: Option<String>,
     }
+
+    let pro_pairs = state.pro_pairs();
+    let hidden_left_pro_ids: HashSet<String> =
+        pro_pairs.iter().map(|p| p.left_pro_id.clone()).collect();
+    let right_pro_pair: HashMap<String, &crate::state::ProPair> = pro_pairs
+        .iter()
+        .map(|p| (p.right_pro_id.clone(), p))
+        .collect();
 
     let mut sized = Vec::with_capacity(state.cards.len());
     let mut col_widths = vec![210i32; slice_count + 1];
 
     for c in &state.cards {
+        if hidden_left_pro_ids.contains(&c.id) {
+            continue;
+        }
         let lines = card_body_lines(c);
         let max_chars = lines
             .iter()
@@ -381,13 +395,21 @@ fn build_export_model(state: &BoardState) -> ExportModel {
             .unwrap_or(0)
             .max(c.title.chars().count())
             .max(14);
-        let w = ((max_chars as f32 * 7.6 + 32.0).round() as i32).clamp(190, 360);
-        let has_body = !lines.is_empty();
-        let h = if has_body {
-            hdr_h + 14 + (lines.len() as i32) * 18
+        let pair_opt = right_pro_pair.get(&c.id).copied();
+        let (w, h) = if pair_opt.is_some() {
+            (136, 78)
+        } else if c.kind == "pro" {
+            (136, 72)
         } else {
-            54
+            let w = ((max_chars as f32 * 7.6 + 32.0).round() as i32).clamp(190, 360);
+            let h = if !lines.is_empty() {
+                hdr_h + 14 + (lines.len() as i32) * 18
+            } else {
+                54
+            };
+            (w, h)
         };
+        let has_body = !lines.is_empty();
         if c.slc >= 1 && c.slc <= slice_count {
             col_widths[c.slc] = col_widths[c.slc].max(w);
         }
@@ -404,6 +426,9 @@ fn build_export_model(state: &BoardState) -> ExportModel {
             hdr_h: if has_body { hdr_h } else { h },
             has_body,
             colors: palette_for(&c.kind),
+            pair_left_slc: pair_opt.map(|p| p.left_slc),
+            pair_right_slc: pair_opt.map(|p| p.right_slc),
+            pair_left_id: pair_opt.map(|p| p.left_pro_id.clone()),
         });
     }
 
@@ -499,14 +524,24 @@ fn build_export_model(state: &BoardState) -> ExportModel {
 
     let mut placed_y: HashMap<String, i32> = HashMap::new();
     let mut cards = Vec::with_capacity(sized.len());
+    let mut left_pro_aliases: Vec<(String, usize)> = Vec::new();
     for c in sized {
         let b_key = band_key_of(&c);
         let cell_key = format!("{b_key}:{}", c.slc);
         let stack = *placed_y.get(&cell_key).unwrap_or(&0);
         placed_y.insert(cell_key, stack + c.h + 14);
         let slc_idx = c.slc.clamp(1, slice_count);
-        let x = col_x[slc_idx] + (col_widths[slc_idx] - c.w) / 2;
+        let x = if let (Some(ls), Some(rs)) = (c.pair_left_slc, c.pair_right_slc) {
+            let seam_x = (col_x[ls] + col_widths[ls] + col_x[rs]) / 2;
+            seam_x - c.w / 2
+        } else {
+            col_x[slc_idx] + (col_widths[slc_idx] - c.w) / 2
+        };
         let y = row_y.get(&b_key).copied().unwrap_or(cur_y) + stack;
+        let out_idx = cards.len();
+        if let Some(lid) = c.pair_left_id {
+            left_pro_aliases.push((lid, out_idx));
+        }
         cards.push(ExportCard {
             id: c.id,
             kind: c.kind,
@@ -590,31 +625,44 @@ fn build_export_model(state: &BoardState) -> ExportModel {
         })
         .collect();
 
-    let card_idx_by_id: HashMap<&str, usize> = cards
+    let mut card_idx_by_id: HashMap<&str, usize> = cards
         .iter()
         .enumerate()
         .map(|(i, c)| (c.id.as_str(), i))
         .collect();
+    for (lid, idx) in &left_pro_aliases {
+        card_idx_by_id.insert(lid.as_str(), *idx);
+    }
     let mut flows = Vec::new();
     let mut seen_edges: HashSet<(String, String)> = HashSet::new();
     let mut push_flow = |from_id: &str, to_id: &str, label: String| {
-        if from_id == to_id
-            || !card_idx_by_id.contains_key(from_id)
-            || !card_idx_by_id.contains_key(to_id)
-        {
+        if from_id == to_id {
             return;
         }
-        let key = (from_id.to_string(), to_id.to_string());
+        let (Some(&fi), Some(&ti)) = (
+            card_idx_by_id.get(from_id),
+            card_idx_by_id.get(to_id),
+        ) else {
+            return;
+        };
+        let norm_from = cards[fi].id.clone();
+        let norm_to = cards[ti].id.clone();
+        let key = (norm_from.clone(), norm_to.clone());
         if !seen_edges.insert(key) {
             return;
         }
         flows.push(ExportFlow {
             id: format!("edge-{}", flows.len() + 1),
-            from_id: from_id.to_string(),
-            to_id: to_id.to_string(),
+            from_id: norm_from,
+            to_id: norm_to,
             label,
         });
     };
+
+    for pair in &pro_pairs {
+        push_flow(&pair.rmo_id, &pair.right_pro_id, String::new());
+        push_flow(&pair.right_pro_id, &pair.com_id, String::new());
+    }
 
     for s in 1..=slice_count {
         if let Some(com) = cards.iter().find(|c| c.slc == s && c.band == "mba" && c.kind == "com") {
@@ -1698,15 +1746,16 @@ pub fn export_svg(state: &BoardState) -> String {
     for c in &m.cards {
         if c.kind == "pro" {
             let cx = c.x + c.w / 2;
-            let cy = c.y + c.h / 2;
+            let cy = c.y + c.h / 2 + 10;
+            let gx = cx - 24;
+            let gy = cy - 24;
             parts.push(format!(
-                "  <rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.5\"/>",
-                c.x, c.y, c.w, c.h, c.h / 2, c.colors.fill, c.colors.stroke
+                "  <text x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"12.5\" font-weight=\"700\" fill=\"#111827\">{}</text>",
+                c.y + 14,
+                esc_xml(&c.title)
             ));
             parts.push(format!(
-                "  <text x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"700\" fill=\"#111827\">{}</text>",
-                cy + 4,
-                esc_xml(&c.title)
+                "  <g transform=\"translate({gx},{gy})\"><path fill=\"#334155\" fill-rule=\"evenodd\" d=\"M39.10 20.51 L44.74 20.71 L44.74 27.29 L39.10 27.49 L37.14 32.21 L40.99 36.34 L36.34 40.99 L32.21 37.14 L27.49 39.10 L27.29 44.74 L20.71 44.74 L20.51 39.10 L15.79 37.14 L11.66 40.99 L7.01 36.34 L10.86 32.21 L8.90 27.49 L3.26 27.29 L3.26 20.71 L8.90 20.51 L10.86 15.79 L7.01 11.66 L11.66 7.01 L15.79 10.86 L20.51 8.90 L20.71 3.26 L27.29 3.26 L27.49 8.90 L32.21 10.86 L36.34 7.01 L40.99 11.66 L37.14 15.79 Z M24 17 A7 7 0 1 0 24 31 A7 7 0 1 0 24 17 Z\"/><line x1=\"24\" y1=\"2\" x2=\"24\" y2=\"46\" stroke=\"#ffffff\" stroke-opacity=\"0.45\" stroke-width=\"1\"/></g>",
             ));
             continue;
         }

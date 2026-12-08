@@ -181,16 +181,12 @@ The EMD writes a button as `button <label> → <command or screen>`. Draw `<labe
 
 ## Processor
 
-A processor sits in the same row as a screen. It is a gear icon and its name. The name sits above the gear. It shows no properties and no other data.
-
-When a read-model slice has a processor and the next slice is that same processor issuing a command, draw the gear only in the command slice. Leave the read-model slice's user cell empty.
+A processor sits in a UBA row (any USR lane or `System (Automation)` by default). Visually it is a **split gear** spanning two adjacent locked slices (`SLC N` = TODO RMO slice, `SLC N+1` = COM slice): the left half sits flush on the right edge of `SLC N` (`article.pro.pro-half-left`) and the right half sits flush on the left edge of `SLC N+1` (`article.pro.pro-half-right`) so the two halves physically meet at the seam into one complete gear, with the name centered above the seam and no properties. Legacy single-slice `.gear-dock` boards remain supported for backward compatibility.
 
 ```html
-<article class="pro" id="pro-bike-lister">
+<article class="pro pro-half-left" id="pro-bike-lister">
   <h2>Bike Lister</h2>
-  <svg class="gear" viewBox="0 0 24 24" aria-hidden="true">
-    <path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.39 1.04.7 1.63.94l.36 2.54c.05.24.26.42.49.42h3.8c.23 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.55 1.63-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/>
-  </svg>
+  <svg class="gear gear-half gear-half-left" viewBox="0 0 24 48" aria-hidden="true">…</svg>
 </article>
 ```
 
@@ -320,7 +316,7 @@ Inside a command slice, put a down arrow into the command (mba `.gap` above the 
 
 Inside a read-model slice, leave the mba **lower** `.gap` empty — JS draws the join `arrow-up` under the RMO. Put an up arrow from the read model to the screen when that screen is drawn in the same slice: in the UBA `.gap` under the SCR, `arrow-up` then shaft (`tile` on top, shaft below). That head is separate from the join’s `arrow-up`. Empty `uba` cells the shaft crosses stay shaft-only (no second head). When the reader is a processor in the next slice, use the gear-dock path instead — no UBA `arrow-up` into a screen.
 
-**Processor in the next slice.** Leave the RMO column’s uba as a `.gear-dock.split`: `turn-br` on the card midline + `.arr.h` stretching to the right cell border (`margin-right` bridges the border). In the command column, `.gear-dock` (not `.split`) with an absolute inbound `.arr.h` that ends at the gear, then `arrow-right`, then the `pro`. CSS scopes the absolute run to `.gear-dock:not(.split) > .arr.h` so it does not collapse the split dock’s outbound shaft. Add `.arr.v.fill` under the split dock down to the RMO.
+**Processor in the next slice.** Use the flush split-gear dock across both columns (`SLC N` TODO RMO + `SLC N+1` COM): on `SLC N`, `.pro-dock.pro-dock-left` puts `.pro-route-left` (`turn-br` on midline + horizontal `.arr.h` + `arrow-right`) leading into `.pro-half-left` flush against the right edge, with `.gap > .arr.v > .shaft` below; on `SLC N+1`, `.pro-dock.pro-dock-right` puts `.pro-half-right` flush against the left edge leading into `.pro-route-right` (`arr.h` + `turn-bl` on midline), with `.gap > .arr.v > .shaft` below down to the COM. Legacy `.gear-dock` / `.gear-dock.split` CSS remains supported for older boards.
 
 Between slices, the joins section of the EMD says which event connects to which read model. Use it only for that. Do not draw the match, the shared id, or the join symbol. A mapping on that arrow is a note below the RMO (or below the COM when the map is on `COM → EVT`), with the mapping's name and its inputs and outputs, and no `MAP` in front.
 
@@ -828,25 +824,28 @@ The rail samples below show an older hand-drawn join. Do not copy them into a bo
 </div>
 ```
 
-### Gear dock (RMO column → processor in next column)
+### Split-gear dock (RMO TODO slice → PRO COM slice)
 
 ```html
-<!-- RMO column uba: turn on midline, run to the right border -->
-<div class="gear-dock split">
-  <div class="tile turn-br"></div>
-  <div class="arr h"><div class="shaft"></div></div>
-</div>
-<div class="arr v fill"><div class="shaft"></div></div>
-
-<!-- command column uba: run ends at the gear, not the wide title -->
-<div class="gear-dock">
-  <div class="arr h">
-    <div class="shaft"></div>
-    <div class="tile arrow-right"></div>
+<!-- RMO TODO slice (SLC N) uba: turn-br on midline -> arrow-right into flush left half-gear -->
+<div class="pro-dock pro-dock-left" data-pro-pair="pro-session-resetter:pro-session-resetter-2">
+  <div class="pro-route-left">
+    <div class="tile turn-br"></div>
+    <div class="arr h"><div class="shaft"></div><div class="tile arrow-right"></div></div>
   </div>
-  <article class="pro" id="pro-session-resetter">…</article>
-  <div class="balance" aria-hidden="true"></div>
+  <article class="pro pro-half-left" id="pro-session-resetter">…</article>
 </div>
+<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>
+
+<!-- COM slice (SLC N+1) uba: flush right half-gear -> turn-bl down to COM -->
+<div class="pro-dock pro-dock-right" data-pro-pair="pro-session-resetter:pro-session-resetter-2">
+  <article class="pro pro-half-right" id="pro-session-resetter-2">…</article>
+  <div class="pro-route-right">
+    <div class="arr h"><div class="shaft"></div></div>
+    <div class="tile turn-bl"></div>
+  </div>
+</div>
+<div class="gap"><div class="arr v"><div class="shaft"></div></div></div>
 ```
 
 ## CSS

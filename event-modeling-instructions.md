@@ -18,7 +18,7 @@ Terms built from the basic terms:
 
 Terms built from those:
   - SCR: a screen - a UI that a USR will interact with in order to view the data of an RMO or to issue a COM. A SCR shows what that person **sees and uses**: labels, titles, names, amounts, choices, messages. Do **not** put technical join keys on a SCR (`attendeeId`, `topicId`, `eventId`, opaque tokens, …) — those belong on COMs, EVTs, and RMOs for wiring. Exception: an identifier people actually use as themselves (an invoice number, order number, confirmation code they read or quote). When an RMO row supplies such an id to a SCR (e.g. `topicId` on Topic Ballot), treat it as **client-side hidden data** held with that screen: it is not drawn on the wire, and a later COM on that same SCR may take it (Cast Vote carries `topicId` from the row whose Vote was pressed). Session / query / hidden field is the same idea.
-  - PRO: a processor - it's an automation instead of a USR doing something manually. It works from an RMO that lists its tasks, which has TODO in its name, and it issues COMs. A PRO is always expressed as two SLCs beside one another: an RMO slice in which it reads its TODO RMO, immediately followed by a COM slice in which it issues the COM for that task.
+  - PRO: a processor - an automation standing in for a USR. It works from a TODO RMO (`RMO ... TODO`) and issues COMs. A PRO is **always one locked 2-slice unit**: `SLC N` (the RMO slice reading its TODO RMO) immediately followed by `SLC N+1` (the COM slice issuing the COM that records an EVT or ERR). Visually, the PRO is a **split gear** whose left half sits flush at the right edge of `SLC N` and whose right half sits flush at the left edge of `SLC N+1`, meeting at the seam into one complete gear with its title centered above the seam (`RMO TODO -> PRO -> COM -> EVT`). Because an RMO may only project EVTs from one SVC, a PRO unit is the **only** way information flows from one SVC to another (its TODO RMO reads EVTs from SVC A, and its COM records a new EVT in SVC B). A PRO sits in any UBA SWL — either the lane of the USR who waits on it, or a dedicated `System (Automation)` lane when no specific USR is specified.
   - MAP: a mapping - a named dependency that shows which input properties one or more output properties come from, written as `MAP <name>: <inputs> → <outputs>` (e.g., `MAP Full Name: firstName, lastName → name`). A MAP sits on an arrow where data changes shape between two items. It can sit in two places: on COM → EVT (the COM carries the inputs and the EVT records the outputs), or on EVT → RMO (the EVTs carry the inputs and the RMO shows the outputs). A SCR or PRO never maps; it only passes data on to the COM as it is. A MAP shows one of three things: a new property appears from a combination of source properties (`MAP Rental Total: days, dailyRate → total`), new properties appear from a single source property that is split (`MAP Name Parts: name → firstName, lastName`), or a property is used to adjust another property, which keeps its name (`MAP Discounted Total: discount, total → total`). In every case the MAP is what accounts for the data on both sides: it is the source of each output property, which exists nowhere before the head of the arrow, and it is the destination of each input, which would otherwise look unused. A MAP shows only the data path, never the particular data and never the calculation or transformation: it names properties, not values. The example values are read from the items at either end of the arrow (the COM or EVTs at the tail, the EVT or RMO at the head), and how one becomes the other is left to the implementer, since an EMD holds no implementation. A MAP records nothing and holds no state; the same inputs always give the same outputs, and each output is traced back to its inputs.
   - ERR: an error - marks the failure of a COM. It is not an EVT, so it records nothing. It sits in the LBA of the SLC whose COM failed, in the SWL of the SVC that would have changed, and it sends control back to the SCR or PRO that issued the COM. It names the recorded facts the COM was checked against. A SLC holds an EVT or an ERR, never both.
 
@@ -57,7 +57,7 @@ The goal is an EMD that tells the story of a system as a timeline: who does what
 
 5. **Fill COM slices**
    - A state change is a COM slice: one item in each band.
-   - UBA: place a SCR when a USR makes the change, or a PRO when an automation does. Put a SCR in the UBA SWL of the USR who uses it, and a PRO in the UBA SWL of the USR who waits on its result (see UBA).
+   - UBA: place a SCR when a USR makes the change, or the right half of a PRO when an automation does (the left half of the PRO sits on the preceding TODO RMO slice). Put a SCR in the UBA SWL of the USR who uses it, and a PRO in the UBA SWL of the USR who waits on its result (or `System (Automation)` by default — see PRO and UBA).
    - MBA: place the COM. Adding a COM automatically adds a paired EVT in the LBA of the same SLC (replaced by an ERR when modeling a failed COM).
    - LBA: place the EVT in the LBA SWL of the SVC whose state changed. Describe the EVT in past tense (e.g., "Prescription Created", "Medication Dispensed") so it clearly represents what happened and which part of the workflow it belongs to.
    - Keep the COM and its EVT in 3NF: record the facts the COM established, keyed by the id the COM generated or acted on, and refer to other entities by their id only (e.g., bikeId, customerId, topicId). Do not copy that entity's other properties onto the COM or EVT (e.g., a topic title when topicId is already there) — those already live on the entity's own earlier EVT. The RMO that needs their properties joins the EVTs by that id (see step 6). A COM also never carries a property that is already recorded on an EVT in the SWL it records in (e.g., the email address a receipt is sent to), since the system looks that up from the history by id. On the SCR, show the **human** values (title, name, kind, slot, …), not the technical ids the COM uses to join — unless that id is something people treat as a label (invoice number). Ids the RMO already projected for that screen stay as client-side hidden data and may feed the COM; mark only the visible fields the person fills or reads with `com-data` / `rmo-data`, and mark the **pressed** action button that issues the COM with `com-data`. When the person acts on an RMO view (Vote on Topic Ballot, Rent on Bike Catalog), the COM-slice SCR keeps the **same layout** as the RMO-slice SCR — same columns and rows — and shows which control was pressed rather than shrinking to a one-row stub.
@@ -74,10 +74,10 @@ The goal is an EMD that tells the story of a system as a timeline: who does what
    - Add an RMO to the MBA when a SCR or PRO needs data from the system without changing it. Its data is projected only from EVTs in **earlier** SLCs (to the left). If a later COM records new EVTs that should appear on that view, either place another RMO slice **after** those EVTs, or let later SCRs carry the new values by session/query until a later RMO projects them — do not draw an arrow from a future EVT back into this RMO.
    - An RMO joins the EVTs it projects by their shared ids (e.g., EVT Bike Rented and EVT Customer Registered by customerId) to show the properties of several entities together, such as an invoice with the customer's name. The EVTs stay in 3NF; the RMO does the lookup and is free to repeat those properties — denormalization is the point of a read model (anti-DRY for the view). An EVT that will be joined must carry the other entity's id (e.g., attendeeId on EVT Topic Suggested, topicId on EVT Session Scheduled), never that entity's other properties (e.g., the attendee's name or the topic's title). **Lookup rule:** when an RMO projects any EVT that refers to another entity by id, that RMO must keep a **lookup** collection from the entity's own EVT(s) — keyed by that id, holding the descriptions the view needs (name, title, kind, …). Build the lookup as those EVTs arrive, including entities that never appear on a later joined row (a topic with no votes, or never scheduled, still sits in the Agenda lookups). The main collection then carries the foreign id and may also show the looked-up fields on each row for the denormalized view. **When a separate lookup is not needed:** if the RMO's main collection is already projected from that entity's own EVT (the one that first recorded the descriptions), those rows *are* the subscription — do not add a second lookups table for the same facts. Example: RMO Agenda Builder builds topic rows from EVT Topic Suggested (`topicId`, `title`, `kind`) and only joins EVT Topic Voted by `topicId` to bump `voteCount`; no lookups table. RMO Agenda, by contrast, builds session rows from EVT Session Scheduled (3NF: `topicId` but no title/kind), so it must keep lookups from EVT Topic Suggested — including topics that never get scheduled.
    - When the RMO shows a value in a different shape than the EVTs recorded it (e.g., a total from a rate and a count, or a display name from a model), put a MAP on the arrows from the EVTs to the RMO. The EVTs carry the inputs; the RMO shows the outputs. The RMO derives the outputs on every read, so nothing is recorded. Also put a MAP there when an EVT property is only used to produce or adjust something the RMO shows and never appears on the RMO as itself (e.g., dailyRate on EVT Bike Listed feeds total on RMO Rental Confirmation); the MAP is what shows that property is used.
-   - The UBA is optional. Place a SCR in the UBA SWL of the USR who views it, when they view it to decide what to do next or to confirm a previous COM they initiated. Place a PRO in the UBA SWL of the USR who waits on it, when it reads its tasks. When several USRs share the same RMO view (Topic Ballot, Agenda), put that SCR in **each** of those USRs' UBA SWLs in that slice — same wire layout in every lane (see Agenda on SLC23, Topic Ballot on SLC15).
-   - A PRO needs a TODO RMO to keep track of its tasks, so a PRO is always expressed as two SLCs beside one another: the RMO slice in which it reads its TODO RMO, immediately followed by the COM slice in which it issues the COM for that task. Nothing sits between them. A PRO never appears in a lone RMO slice or a lone COM slice; if it handles more than one kind of task, each is its own adjacent pair.
-   - An RMO may only project EVTs that live in the same LBA SWL, so it must not depend on EVTs from other SWLs.
-   - If an RMO needs information from an EVT in another SWL, channel it: add a RMO TODO, a PRO that works from it, and a COM issued by that PRO that records a new EVT in the SWL of the RMO that needs the information. The EVT carries the needed data across, and the RMO then projects it from its own SWL. This also allows the TODO RMO and COM issued by the PRO to filter and/or change the data for the purpose of being used in the final RMO. The channel EVT is the one copy of that entity in the receiving SWL, keyed by its id; later EVTs in that SWL refer to it by that id and the RMO joins them, so the data is not copied again. A SCR may pass a foreign id into a COM that records in another SWL (session / query / hidden field), but the person sees the denormalized label on the SCR, not that technical id; other properties of that entity still cross only via the channel.
+   - The UBA is optional. Place a SCR in the UBA SWL of the USR who views it, when they view it to decide what to do next or to confirm a previous COM they initiated. Place a PRO in the UBA SWL of the USR who waits on it (or `System (Automation)` by default), when it reads its tasks. When several USRs share the same RMO view (Topic Ballot, Agenda), put that SCR in **each** of those USRs' UBA SWLs in that slice — same wire layout in every lane (see Agenda on SLC23, Topic Ballot on SLC15).
+   - A PRO needs a TODO RMO to keep track of its tasks, so a PRO is **always one locked 2-slice unit**: the RMO slice (`SLC N`) in which it reads its TODO RMO, immediately followed by the COM slice (`SLC N+1`) in which it issues the COM for that task (`RMO TODO -> PRO -> COM -> EVT` or `ERR`). Nothing may be inserted between them, renaming or moving UBA lane updates both halves together, and deleting either half removes the entire PRO unit. A PRO never appears in a lone RMO slice or a lone COM slice; if it handles more than one kind of task, each is its own adjacent 2-slice unit.
+   - **Single-SVC RMO rule & cross-service flow:** An RMO may **only** project EVTs that live in a **single LBA SWL (SVC)**, so it must never depend on EVTs from multiple SVCs.
+   - **Channeling across SVCs via PRO:** A PRO unit is the **only** way information flows from one SVC to another: place a TODO RMO reading EVTs from SVC A (`SLC N`), wire it across the split-gear PRO to a COM (`SLC N+1`) that records a new EVT in SVC B (`LBA: SVC B`), and let RMOs in SVC B project that channel EVT. This also allows the TODO RMO and COM issued by the PRO to filter and/or change the data for the purpose of being used in the final RMO. The channel EVT is the one copy of that entity in the receiving SWL, keyed by its id; later EVTs in that SWL refer to it by that id and the RMO joins them, so the data is not copied again. A SCR may pass a foreign id into a COM that records in another SWL (session / query / hidden field), but the person sees the denormalized label on the SCR, not that technical id; other properties of that entity still cross only via the channel.
    - When the receiving RMO needs the data in a different shape (combined, split, renamed or reformatted), put a MAP on the arrow from the PRO's COM to the new EVT. The PRO passes the raw inputs from its TODO RMO to the COM unchanged, and the EVT records the MAP's outputs, so the receiving SWL only ever holds the shape it needs. Name the MAP and write its inputs and outputs so the dependency can be traced; the implementer decides how the outputs are produced.
    - Choose the MAP position by where the output is needed. On EVT → RMO when only that RMO needs the output and it may change later, since nothing is recorded. On COM → EVT when the output must become a fact that other SWLs or later RMOs rely on, since the EVT then records it and it can never change.
 
@@ -111,8 +111,8 @@ The goal is an EMD that tells the story of a system as a timeline: who does what
 10. **Review for Completeness**
    - Check that no data is unaccounted for, in both directions. A SCR can't show something that never made it to the system via an EVT, and an EVT should not record something that no SCR or PRO ever uses. The two property checks below trace each direction.
    - Check that every COM leads to an EVT or an ERR (never both in one SLC), and every RMO traces back only to EVTs in **earlier** SLCs. Reject any EVT→RMO or RMO→SCR whose source column is to the right of its destination. A NAV slice has neither COM nor RMO.
-   - Check that every PRO is expressed as two SLCs beside one another: an RMO slice reading its TODO RMO, immediately followed by a COM slice issuing the COM for that task, with no SLC between them.
-   - Check that every SCR and PRO sits in a USR's UBA SWL, and every EVT sits in a SVC's LBA SWL. Every ERR sits in the LBA of its own SLC, in the SWL of the SVC its COM would have changed.
+   - Check that every PRO is one locked 2-slice unit (`SLC N` TODO RMO immediately followed by `SLC N+1` COM -> EVT/ERR), with the same PRO name and UBA lane on both halves, no slice between them, and its TODO RMO feeding only from a single SVC.
+   - Check that every SCR and PRO sits in a USR's (or `System (Automation)`'s) UBA SWL, and every EVT sits in a SVC's LBA SWL. Every ERR sits in the LBA of its own SLC, in the SWL of the SVC its COM would have changed.
    - Check that no SLC shows an alternative outcome. Each SLC records one thing that happened; there is no "or" or branching in an EMD.
    - Check that every property on a SCR, COM, RMO and EVT has a known source, and trace it back along the arrows (SCR/PRO → COM → EVT, and EVT → RMO → SCR/PRO) to the SCR input, COM-generated value or MAP output that created it.
    - Check that every SCR field is something a person would see or enter. Technical join keys stay off the wire (`attendeeId`, `topicId`, …) unless they are user-facing identifiers (invoice number, order number, confirmation code). Visible captions are UX wording or omitted when self-evident — never raw catalog names like `title` or `message`. A COM may still list those keys among its properties when session or query state supplies them.
@@ -1008,35 +1008,41 @@ The ERR message is a `p.label` on this screen whose visible text is only the mes
 
 ### Processor pair
 
-A PRO is two adjacent slices. The RMO slice holds the gear dock that runs into the next column. The COM slice holds the gear and the PRO. Draw the gear only in the COM slice.
+A PRO is **one locked 2-slice unit** (`SLC N` = TODO RMO slice, `SLC N+1` = COM slice). In HTML, both cells sit in the same UBA lane and host flush half-gears at the shared seam (`.pro-dock-left` + `article.pro.pro-half-left` on the right edge of `SLC N`, meeting `.pro-dock-right` + `article.pro.pro-half-right` on the left edge of `SLC N+1` into one complete gear with its title centered above the seam). Legacy `.gear-dock` boards are still supported, while all newly emitted/compiled boards use the flush split-gear dock:
 
 ```html
-<!-- RMO slice, that user's cell -->
-<div class="cell uba" data-slc="4" data-lane="sam">
-  <div class="gear-dock split">
-    <div class="tile turn-br"></div>
-    <div class="arr h"><div class="shaft"></div></div>
+<!-- RMO slice (SLC N), that UBA lane -->
+<div class="cell uba" data-slc="4" data-lane="system">
+  <div class="pro-dock pro-dock-left" data-pro-pair="pro-bike-lister:pro-bike-lister-2">
+    <div class="pro-route-left">
+      <div class="tile turn-br"></div>
+      <div class="arr h"><div class="shaft"></div><div class="tile arrow-right"></div></div>
+    </div>
+    <article class="pro pro-half-left" id="pro-bike-lister">
+      <h2>Bike Lister</h2>
+      <svg class="gear gear-half gear-half-left" viewBox="0 0 24 48" aria-hidden="true">…</svg>
+    </article>
   </div>
-  <div class="arr v fill"><div class="shaft"></div></div>
+  <div class="gap"><div class="arr v"><div class="shaft"></div></div></div>
 </div>
 
-<!-- COM slice, same user -->
-<div class="cell uba" data-slc="5" data-lane="sam">
-  <div class="gear-dock">
-    <div class="arr h">
-      <div class="shaft"></div>
-      <div class="tile arrow-right"></div>
+<!-- COM slice (SLC N+1), same UBA lane -->
+<div class="cell uba" data-slc="5" data-lane="system">
+  <div class="pro-dock pro-dock-right" data-pro-pair="pro-bike-lister:pro-bike-lister-2">
+    <article class="pro pro-half-right" id="pro-bike-lister-2">
+      <h2>Bike Lister</h2>
+      <svg class="gear gear-half gear-half-right" viewBox="0 0 24 48" viewBox-note="24 0 24 48" aria-hidden="true">…</svg>
+    </article>
+    <div class="pro-route-right">
+      <div class="arr h"><div class="shaft"></div></div>
+      <div class="tile turn-bl"></div>
     </div>
-    <article class="pro" id="pro-bike-lister">…</article>
-    <div class="balance" aria-hidden="true"></div>
   </div>
-  <div class="gap">
-    <div class="arr v"><div class="shaft"></div></div>
-  </div>
+  <div class="gap"><div class="arr v"><div class="shaft"></div></div></div>
 </div>
 ```
 
-The COM slice then continues like any COM slice (arrow into the COM, arrow into the EVT). User rows below the dock still carry a shaft. There is no `arrow-up` into a screen on the RMO slice of a processor pair.
+Note: `gear-half-right` uses `viewBox="24 0 24 48"` (showing the right half of the 48×48 8-tooth gear). Do **not** add an `arrow-up` in the RMO slice's UBA gap below `.pro-dock-left`: the arrow enters the left half-gear horizontally at `.pro-route-left`, and exits down from `.pro-route-right` into the COM slice (`SLC N+1`). User rows below either half carry vertical pass-through shafts.
 
 ### Cards
 
@@ -1331,16 +1337,16 @@ The same screen on several users is a separate `article.scr` in each of those la
 
 ### Processor card
 
+Each half of a 2-slice PRO pair renders a half-gear SVG (`viewBox="0 0 24 48"` on left, `viewBox="24 0 24 48"` on right) inside `.pro-dock-left` / `.pro-dock-right`; standalone legacy PRO cards render the full `viewBox="0 0 24 24"` gear SVG:
+
 ```html
-<article class="pro" id="pro-bike-lister">
+<article class="pro pro-half-left" id="pro-bike-lister">
   <h2>Bike Lister</h2>
-  <svg class="gear" viewBox="0 0 24 24" aria-hidden="true">
-    <path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.39 1.04.7 1.63.94l.36 2.54c.05.24.26.42.49.42h3.8c.23 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.55 1.63-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/>
-  </svg>
+  <svg class="gear gear-half gear-half-left" viewBox="0 0 24 48" aria-hidden="true">…</svg>
 </article>
 ```
 
-The name sits above the gear. The card shows no properties. It lives in the COM slice's gear dock, in the UBA of the USR who waits on it.
+The name sits centered above the combined gear seam (right half's duplicate `h2` is visually hidden while kept in DOM for semantics/AST). The card shows no properties and lives in the UBA lane of the waiting USR or `System (Automation)`.
 
 ### EMD GWT
 
