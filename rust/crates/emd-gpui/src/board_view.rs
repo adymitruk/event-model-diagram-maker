@@ -3316,12 +3316,19 @@ impl EmdBoardView {
                     }),
                 );
 
+        let max_digits = self.log.len().max(1).to_string().len();
         let history_btn = Self::toolbar_btn(
             ("hud-history", 2),
             format!("🕒 {}/{}", self.cursor, self.log.len()),
             self.history_open,
         )
         .px(px(7.0))
+        .when(self.history_open, |d| {
+            d.w(px((44.0 + max_digits as f32 * 14.0).max(80.0)))
+                .flex()
+                .items_center()
+                .justify_center()
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -3397,8 +3404,8 @@ impl EmdBoardView {
             } else {
                 describe_event(&self.log.events()[self.cursor - 1])
             };
-            let short_desc: String = if full_desc.chars().count() > 36 {
-                let prefix: String = full_desc.chars().take(35).collect();
+            let short_desc: String = if full_desc.chars().count() > 30 {
+                let prefix: String = full_desc.chars().take(29).collect();
                 format!("{prefix}…")
             } else {
                 full_desc
@@ -3457,7 +3464,9 @@ impl EmdBoardView {
                         .child(
                             div()
                                 .id("hud-history-dropdown")
+                                .w(px(270.0))
                                 .h(px(28.0))
+                                .flex_shrink(0.0)
                                 .px(px(8.0))
                                 .rounded(px(6.0))
                                 .border_1()
@@ -3475,6 +3484,7 @@ impl EmdBoardView {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(6.0))
+                                .overflow_hidden()
                                 .cursor_pointer()
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -3486,6 +3496,7 @@ impl EmdBoardView {
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink(0.0)
                                         .text_size(px(11.0))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
                                         .text_color(rgb(0x1d4ed8))
@@ -3493,6 +3504,9 @@ impl EmdBoardView {
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
                                         .text_size(px(11.5))
                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                                         .text_color(text_primary())
@@ -3500,6 +3514,7 @@ impl EmdBoardView {
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink(0.0)
                                         .text_size(px(10.5))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
                                         .text_color(if self.history_list_open {
