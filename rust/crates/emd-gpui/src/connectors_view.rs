@@ -479,3 +479,95 @@ pub fn paint_pin_icon(pinned: bool, color: Hsla) -> AnyElement {
     .h(px(16.0))
     .into_any_element()
 }
+
+fn paint_circle(
+    window: &mut Window,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    color: Hsla,
+) {
+    let segs = 20usize;
+    let mut pts = Vec::with_capacity(segs);
+    for i in 0..segs {
+        let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        pts.push(Point::new(px(cx + radius * a.cos()), px(cy + radius * a.sin())));
+    }
+    let mut pb = PathBuilder::fill();
+    pb.add_polygon(&pts, true);
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// Paints a responsive horizontal history scrubber track filling all available width.
+pub fn paint_flex_scrub_canvas(
+    frac: f32,
+    cursor: usize,
+    max_c: usize,
+    show_ticks: bool,
+    bounds_cell: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+) -> AnyElement {
+    let track_bg: Hsla = gpui_kit::rgb(0xe2e8f0).into();
+    let fill_bg: Hsla = gpui_kit::rgb(0x2563eb).into();
+    let tick_done: Hsla = gpui_kit::rgb(0x93c5fd).into();
+    let tick_todo: Hsla = gpui_kit::rgb(0xcbd5e1).into();
+    let ring_col = gpui_kit::hsla(0.0, 0.0, 0.0, 0.16);
+    let white: Hsla = gpui_kit::rgb(0xffffff).into();
+
+    canvas(
+        move |bounds: Bounds<Pixels>, _window, _cx| {
+            bounds_cell.set((f32::from(bounds.origin.x), f32::from(bounds.size.width)));
+        },
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let x0 = f32::from(bounds.origin.x);
+            let w = f32::from(bounds.size.width);
+            let cy = (f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5).round();
+            let pad = 6.0f32;
+            let usable = (w - pad * 2.0).max(1.0);
+            let start_x = x0 + pad;
+            let knob_x = start_x + usable * frac.clamp(0.0, 1.0);
+
+            window.paint_quad(fill(
+                Bounds {
+                    origin: Point::new(px(start_x), px(cy - 3.0)),
+                    size: size(px(usable), px(6.0)),
+                },
+                track_bg,
+            ));
+            paint_circle(window, start_x, cy, 3.0, track_bg);
+            paint_circle(window, start_x + usable, cy, 3.0, track_bg);
+
+            let fill_w = (knob_x - start_x).max(0.0);
+            if fill_w > 0.5 {
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: Point::new(px(start_x), px(cy - 3.0)),
+                        size: size(px(fill_w), px(6.0)),
+                    },
+                    fill_bg,
+                ));
+                paint_circle(window, start_x, cy, 3.0, fill_bg);
+            }
+
+            if show_ticks && max_c > 1 && max_c <= 40 {
+                for step in 0..=max_c {
+                    let tx = start_x + usable * (step as f32 / max_c as f32);
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: Point::new(px(tx - 0.5), px(cy + 5.0)),
+                            size: size(px(1.0), px(4.0)),
+                        },
+                        if step <= cursor { tick_done } else { tick_todo },
+                    ));
+                }
+            }
+
+            paint_circle(window, knob_x, cy, 6.8, ring_col);
+            paint_circle(window, knob_x, cy, 6.0, white);
+            paint_circle(window, knob_x, cy, 4.2, fill_bg);
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
