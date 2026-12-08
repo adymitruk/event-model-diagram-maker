@@ -1,8 +1,8 @@
 use crate::card_editor::{CardEditorAction, CardEditorState, render_card_editor_popover};
 use crate::connectors_view::{
-    HighlightFilter, PortShaft, paint_band_canvas, paint_burger_icon, paint_flex_scrub_canvas,
-    paint_pin_icon, paint_ports_gap_fixed, paint_ports_gap_flex, paint_vertical_riser,
-    paint_wfl_arrow,
+    HighlightFilter, PortShaft, paint_band_canvas, paint_burger_icon, paint_export_icon,
+    paint_flex_scrub_canvas, paint_pin_icon, paint_ports_gap_fixed, paint_ports_gap_flex,
+    paint_vertical_riser, paint_wfl_arrow,
 };
 use crate::popovers::{
     AstAction, AstViewerState, ExportAction, SettingsAction, SettingsViewData,
@@ -181,7 +181,9 @@ pub struct EmdBoardView {
     header_open: bool,
     header_pinned: bool,
     header_dismissed_top: bool,
+    last_window_mouse_x: f32,
     last_window_mouse_y: f32,
+    hud_tooltip: Option<String>,
     export_toast: Option<String>,
     active_replay: Option<ActiveReplay>,
     lock_target: Option<FocusTarget>,
@@ -287,7 +289,9 @@ impl EmdBoardView {
             header_open: false,
             header_pinned: false,
             header_dismissed_top: false,
+            last_window_mouse_x: 0.0,
             last_window_mouse_y: 0.0,
+            hud_tooltip: None,
             export_toast: None,
             active_replay: None,
             lock_target: None,
@@ -1083,11 +1087,31 @@ impl EmdBoardView {
         cx.notify();
     }
 
+    fn has_menu_dialog_open(&self) -> bool {
+        self.settings_open
+            || self.ast_open
+            || self.export_open
+            || self.help_open
+            || self.history_list_open
+            || self.history_heads_open
+            || self.card_editor.is_some()
+            || self.connect_picker_card_id.is_some()
+    }
+
+    fn clear_hover_state(&mut self) {
+        self.hover_target = None;
+        self.hover_card_raw = None;
+        self.hover_gen = self.hover_gen.wrapping_add(1);
+    }
+
     fn schedule_hover(&mut self, target: Option<FocusTarget>, cx: &mut Context<Self>) {
-        if self.editing || self.active_replay.is_some() || self.lock_target.is_some() {
-            if self.hover_target.is_some() {
-                self.hover_target = None;
-                self.hover_gen = self.hover_gen.wrapping_add(1);
+        if self.editing
+            || self.active_replay.is_some()
+            || self.lock_target.is_some()
+            || self.has_menu_dialog_open()
+        {
+            if self.hover_target.is_some() || self.hover_card_raw.is_some() {
+                self.clear_hover_state();
                 cx.notify();
             }
             return;
@@ -1111,6 +1135,7 @@ impl EmdBoardView {
                     && !this.editing
                     && this.active_replay.is_none()
                     && this.lock_target.is_none()
+                    && !this.has_menu_dialog_open()
                 {
                     this.hover_target = target;
                     cx.notify();
@@ -1311,7 +1336,11 @@ impl EmdBoardView {
         cx: &mut Context<Self>,
     ) {
         self.hover_pointer = (pos_x, pos_y);
-        if self.editing || self.active_replay.is_some() || !self.hover_connectors {
+        if self.editing
+            || self.active_replay.is_some()
+            || !self.hover_connectors
+            || self.has_menu_dialog_open()
+        {
             return;
         }
         let board_x = pos_x + self.scroll_x;
@@ -1887,7 +1916,12 @@ impl EmdBoardView {
             );
         }
 
-        if let Some(target) = self.lock_target.as_ref().or(self.hover_target.as_ref()) {
+        let active_hover = if self.has_menu_dialog_open() {
+            None
+        } else {
+            self.hover_target.as_ref()
+        };
+        if let Some(target) = self.lock_target.as_ref().or(active_hover) {
             match target {
                 FocusTarget::Card { card_idx } => {
                     let (active_cards, active_joins) = self.focus_card_highlight(*card_idx);
@@ -2049,7 +2083,7 @@ impl EmdBoardView {
             .opacity(opacity)
             .overflow_hidden()
             .on_hover(cx.listener(move |this, hovered, _window, cx| {
-                if this.active_replay.is_some() {
+                if this.active_replay.is_some() || this.has_menu_dialog_open() {
                     return;
                 }
                 if *hovered {
@@ -2206,6 +2240,7 @@ impl EmdBoardView {
                                     this.history_list_open = false;
                                     this.history_heads_open = false;
                                     this.settings_open = false;
+                                    this.clear_hover_state();
                                 }
                                 cx.notify();
                             }),
@@ -2284,6 +2319,7 @@ impl EmdBoardView {
                                     this.help_open = false;
                                     this.ast_open = false;
                                     this.export_open = false;
+                                    this.clear_hover_state();
                                     cx.notify();
                                 }
                             }),
@@ -3564,7 +3600,26 @@ impl EmdBoardView {
             && self.last_window_mouse_y > HEADER_BAR_H
         {
             self.header_open = false;
+            self.hud_tooltip = None;
         }
+    }
+
+    fn with_hud_tooltip(
+        el: gpui_kit::Stateful<gpui_kit::Div>,
+        tip: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        el.on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+            if *hovered {
+                if this.hud_tooltip.as_deref() != Some(tip) {
+                    this.hud_tooltip = Some(tip.to_string());
+                    cx.notify();
+                }
+            } else if this.hud_tooltip.as_deref() == Some(tip) {
+                this.hud_tooltip = None;
+                cx.notify();
+            }
+        }))
     }
 
     fn toolbar_btn(
@@ -3605,38 +3660,43 @@ impl EmdBoardView {
         let pin_active = self.header_pinned;
         let pin_color = if pin_active { wfl_blue() } else { text_muted() };
         let burger_active_color = wfl_blue();
-        let burger_btn = div()
-            .id("hud-burger-expanded")
-            .w(px(30.0))
-            .h(px(28.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(wfl_blue())
-            .bg(accent_bg())
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.header_open = false;
-                    this.header_pinned = false;
-                    this.header_dismissed_top = true;
-                    this.settings_open = false;
-                    this.history_open = false;
-                    this.history_list_open = false;
-                    this.history_heads_open = false;
-                    this.help_open = false;
-                    this.ast_open = false;
-                    this.export_open = false;
-                    cx.notify();
-                }),
-            )
-            .child(paint_burger_icon(burger_active_color));
+        let burger_btn = Self::with_hud_tooltip(
+            div()
+                .id("hud-burger-expanded")
+                .w(px(30.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(wfl_blue())
+                .bg(accent_bg())
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.header_open = false;
+                        this.header_pinned = false;
+                        this.header_dismissed_top = true;
+                        this.settings_open = false;
+                        this.history_open = false;
+                        this.history_list_open = false;
+                        this.history_heads_open = false;
+                        this.help_open = false;
+                        this.ast_open = false;
+                        this.export_open = false;
+                        this.hud_tooltip = None;
+                        cx.notify();
+                    }),
+                )
+                .child(paint_burger_icon(burger_active_color)),
+            "Collapse menu",
+            cx,
+        );
 
-        let settings_btn =
+        let settings_btn = Self::with_hud_tooltip(
             Self::toolbar_btn(("hud-settings", 1), "⚙".to_string(), self.settings_open)
                 .px(px(7.0))
                 .on_mouse_down(
@@ -3650,71 +3710,92 @@ impl EmdBoardView {
                         this.help_open = false;
                         this.ast_open = false;
                         this.export_open = false;
+                        this.hud_tooltip = None;
+                        if this.settings_open {
+                            this.clear_hover_state();
+                        }
                         cx.notify();
                     }),
-                );
-
-        let max_digits = self.active_log().len().max(1).to_string().len();
-        let history_btn = Self::toolbar_btn(
-            ("hud-history", 2),
-            format!("🕒 {}/{}", self.cursor, self.active_log().len()),
-            self.history_open,
-        )
-        .px(px(7.0))
-        .when(self.history_open, |d| {
-            d.w(px((44.0 + max_digits as f32 * 14.0).max(80.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.history_open = !this.history_open;
-                this.history_list_open = false;
-                this.history_heads_open = false;
-                this.settings_open = false;
-                this.help_open = false;
-                this.ast_open = false;
-                this.export_open = false;
-                cx.notify();
-            }),
+                ),
+            "Settings",
+            cx,
         );
 
-        let pin_btn = div()
-            .id("hud-header-pin")
-            .w(px(30.0))
-            .h(px(28.0))
-            .flex_shrink(0.0)
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(if pin_active {
-                wfl_blue()
-            } else {
-                border_subtle()
+        let max_digits = self.active_log().len().max(1).to_string().len();
+        let history_btn = Self::with_hud_tooltip(
+            Self::toolbar_btn(
+                ("hud-history", 2),
+                format!("🕒 {}/{}", self.cursor, self.active_log().len()),
+                self.history_open,
+            )
+            .px(px(7.0))
+            .when(self.history_open, |d| {
+                d.w(px((44.0 + max_digits as f32 * 14.0).max(80.0)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
             })
-            .bg(if pin_active {
-                accent_bg()
-            } else {
-                surface_bg()
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
-                    this.header_pinned = !this.header_pinned;
-                    if this.header_pinned {
-                        this.header_open = true;
-                    }
+                    this.history_open = !this.history_open;
+                    this.history_list_open = false;
+                    this.history_heads_open = false;
+                    this.settings_open = false;
+                    this.help_open = false;
+                    this.ast_open = false;
+                    this.export_open = false;
+                    this.hud_tooltip = None;
                     cx.notify();
                 }),
-            )
-            .child(paint_pin_icon(pin_active, pin_color));
+            ),
+            "Event history & branches",
+            cx,
+        );
+
+        let pin_btn = Self::with_hud_tooltip(
+            div()
+                .id("hud-header-pin")
+                .w(px(30.0))
+                .h(px(28.0))
+                .flex_shrink(0.0)
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if pin_active {
+                    wfl_blue()
+                } else {
+                    border_subtle()
+                })
+                .bg(if pin_active {
+                    accent_bg()
+                } else {
+                    surface_bg()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.header_pinned = !this.header_pinned;
+                        if this.header_pinned {
+                            this.header_open = true;
+                        }
+                        this.hud_tooltip = None;
+                        cx.notify();
+                    }),
+                )
+                .child(paint_pin_icon(pin_active, pin_color)),
+            if pin_active {
+                "Unpin toolbar"
+            } else {
+                "Pin toolbar"
+            },
+            cx,
+        );
 
         let mut bar = div()
             .id("emd-header-bar")
@@ -3732,8 +3813,13 @@ impl EmdBoardView {
             .gap(px(6.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                if !*hovered && !this.header_pinned && !this.has_header_popover_open() {
-                    this.header_open = false;
+                if !*hovered {
+                    if this.hud_tooltip.is_some() {
+                        this.hud_tooltip = None;
+                    }
+                    if !this.header_pinned && !this.has_header_popover_open() {
+                        this.header_open = false;
+                    }
                     cx.notify();
                 }
             }));
@@ -3761,118 +3847,135 @@ impl EmdBoardView {
                 active_head.name.clone()
             };
 
-            let hist_edit_btn = Self::toolbar_btn(
-                ("hud-hist-edit", 8),
-                if self.editing {
-                    "✓".to_string()
-                } else {
-                    "✎".to_string()
-                },
-                self.editing,
-            )
-            .w(px(30.0))
-            .h(px(28.0))
-            .px(px(0.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.focus_handle.focus(window, cx);
-                    this.editing = !this.editing;
-                    if !this.editing {
-                        this.commit_inline_edit(cx);
-                        this.card_editor = None;
-                        this.connect_picker_card_id = None;
+            let hist_edit_btn = Self::with_hud_tooltip(
+                Self::toolbar_btn(
+                    ("hud-hist-edit", 8),
+                    if self.editing {
+                        "✓".to_string()
                     } else {
-                        this.lock_target = None;
-                        this.hover_target = None;
-                        this.active_replay = None;
-                    }
-                    cx.notify();
-                }),
-            );
-
-            let head_picker_btn = div()
-                .id("hud-history-heads")
-                .w(px(152.0))
+                        "✎".to_string()
+                    },
+                    self.editing,
+                )
+                .w(px(30.0))
                 .h(px(28.0))
-                .flex_shrink(0.0)
-                .px(px(7.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(if self.history_heads_open || is_fork {
-                    wfl_blue()
-                } else {
-                    border_subtle()
-                })
-                .bg(if self.history_heads_open || is_fork {
-                    accent_bg()
-                } else {
-                    surface_elevated()
-                })
+                .px(px(0.0))
                 .flex()
-                .flex_row()
                 .items_center()
-                .gap(px(4.0))
-                .overflow_hidden()
-                .cursor_pointer()
+                .justify_center()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.focus_handle.focus(window, cx);
-                        this.history_heads_open = !this.history_heads_open;
-                        this.history_list_open = false;
+                        this.editing = !this.editing;
+                        this.hud_tooltip = None;
+                        if !this.editing {
+                            this.commit_inline_edit(cx);
+                            this.card_editor = None;
+                            this.connect_picker_card_id = None;
+                        } else {
+                            this.lock_target = None;
+                            this.clear_hover_state();
+                            this.active_replay = None;
+                        }
                         cx.notify();
                     }),
-                )
-                .child(
-                    div()
-                        .flex_shrink(0.0)
-                        .text_size(px(11.0))
-                        .font_weight(gpui_kit::FontWeight::BOLD)
-                        .text_color(if is_fork || self.history_heads_open {
-                            wfl_blue()
-                        } else {
-                            text_muted()
-                        })
-                        .child("⎇"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .text_size(px(11.5))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(text_primary())
-                        .child(short_head_name),
-                )
-                .when(head_count > 1, |d| {
-                    d.child(
+                ),
+                if self.editing {
+                    "Exit edit mode"
+                } else {
+                    "Edit board"
+                },
+                cx,
+            );
+
+            let head_picker_btn = Self::with_hud_tooltip(
+                div()
+                    .id("hud-history-heads")
+                    .w(px(152.0))
+                    .h(px(28.0))
+                    .flex_shrink(0.0)
+                    .px(px(7.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(if self.history_heads_open || is_fork {
+                        wfl_blue()
+                    } else {
+                        border_subtle()
+                    })
+                    .bg(if self.history_heads_open || is_fork {
+                        accent_bg()
+                    } else {
+                        surface_elevated()
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            this.history_heads_open = !this.history_heads_open;
+                            this.history_list_open = false;
+                            this.hud_tooltip = None;
+                            if this.history_heads_open {
+                                this.clear_hover_state();
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(
                         div()
                             .flex_shrink(0.0)
-                            .text_size(px(10.0))
+                            .text_size(px(11.0))
                             .font_weight(gpui_kit::FontWeight::BOLD)
-                            .text_color(accent_fg())
-                            .child(format!("({head_count})")),
+                            .text_color(if is_fork || self.history_heads_open {
+                                wfl_blue()
+                            } else {
+                                text_muted()
+                            })
+                            .child("⎇"),
                     )
-                })
-                .child(
-                    div()
-                        .flex_shrink(0.0)
-                        .text_size(px(10.5))
-                        .font_weight(gpui_kit::FontWeight::BOLD)
-                        .text_color(if self.history_heads_open {
-                            wfl_blue()
-                        } else {
-                            text_muted()
-                        })
-                        .child(if self.history_heads_open { "▴" } else { "▾" }),
-                );
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .text_size(px(11.5))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(text_primary())
+                            .child(short_head_name),
+                    )
+                    .when(head_count > 1, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink(0.0)
+                                .text_size(px(10.0))
+                                .font_weight(gpui_kit::FontWeight::BOLD)
+                                .text_color(accent_fg())
+                                .child(format!("({head_count})")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_shrink(0.0)
+                            .text_size(px(10.5))
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .text_color(if self.history_heads_open {
+                                wfl_blue()
+                            } else {
+                                text_muted()
+                            })
+                            .child(if self.history_heads_open { "▴" } else { "▾" }),
+                    ),
+                "Switch or fork history head",
+                cx,
+            );
 
             bar = bar
                 .child(
@@ -3887,7 +3990,7 @@ impl EmdBoardView {
                         .child(history_btn)
                         .child(hist_edit_btn)
                         .child(head_picker_btn)
-                        .child(
+                        .child(Self::with_hud_tooltip(
                             Self::toolbar_btn(("hud-hist-prev", 6), "◀".to_string(), false)
                                 .px(px(6.0))
                                 .on_mouse_down(
@@ -3898,7 +4001,9 @@ impl EmdBoardView {
                                         this.scrub_to(this.cursor.saturating_sub(1), cx);
                                     }),
                                 ),
-                        ),
+                            "Previous event",
+                            cx,
+                        )),
                 )
                 .child(self.render_flex_scrub_track(
                     "hdr-scrub-track",
@@ -3914,7 +4019,7 @@ impl EmdBoardView {
                         .flex_row()
                         .items_center()
                         .gap(px(5.0))
-                        .child(
+                        .child(Self::with_hud_tooltip(
                             Self::toolbar_btn(("hud-hist-next", 7), "▶".to_string(), false)
                                 .px(px(6.0))
                                 .on_mouse_down(
@@ -3925,8 +4030,10 @@ impl EmdBoardView {
                                         this.scrub_to(this.cursor + 1, cx);
                                     }),
                                 ),
-                        )
-                        .child(
+                            "Next event",
+                            cx,
+                        ))
+                        .child(Self::with_hud_tooltip(
                             div()
                                 .id("hud-history-dropdown")
                                 .w(px(270.0))
@@ -3957,6 +4064,10 @@ impl EmdBoardView {
                                         cx.stop_propagation();
                                         this.history_list_open = !this.history_list_open;
                                         this.history_heads_open = false;
+                                        this.hud_tooltip = None;
+                                        if this.history_list_open {
+                                            this.clear_hover_state();
+                                        }
                                         cx.notify();
                                     }),
                                 )
@@ -3990,10 +4101,17 @@ impl EmdBoardView {
                                         })
                                         .child(if self.history_list_open { "▴" } else { "▾" }),
                                 ),
-                        )
+                            "Inspect nearby events",
+                            cx,
+                        ))
                         .child(pin_btn),
                 );
         } else {
+            let export_icon_col = if self.export_open {
+                wfl_blue()
+            } else {
+                text_primary()
+            };
             bar = bar
                 .justify_between()
                 .child(
@@ -4005,7 +4123,7 @@ impl EmdBoardView {
                         .child(burger_btn)
                         .child(settings_btn)
                         .child(history_btn)
-                        .child(
+                        .child(Self::with_hud_tooltip(
                             Self::toolbar_btn(
                                 ("hud-edit", 3),
                                 if self.editing {
@@ -4022,20 +4140,27 @@ impl EmdBoardView {
                                     cx.stop_propagation();
                                     this.focus_handle.focus(window, cx);
                                     this.editing = !this.editing;
+                                    this.hud_tooltip = None;
                                     if !this.editing {
                                         this.commit_inline_edit(cx);
                                         this.card_editor = None;
                                         this.connect_picker_card_id = None;
                                     } else {
                                         this.lock_target = None;
-                                        this.hover_target = None;
+                                        this.clear_hover_state();
                                         this.active_replay = None;
                                     }
                                     cx.notify();
                                 }),
                             ),
-                        )
-                        .child(
+                            if self.editing {
+                                "Exit edit mode"
+                            } else {
+                                "Edit board"
+                            },
+                            cx,
+                        ))
+                        .child(Self::with_hud_tooltip(
                             Self::toolbar_btn(("hud-ast", 4), "AST".to_string(), self.ast_open)
                                 .px(px(7.0))
                                 .on_mouse_down(
@@ -4049,33 +4174,61 @@ impl EmdBoardView {
                                         this.history_heads_open = false;
                                         this.help_open = false;
                                         this.export_open = false;
+                                        this.hud_tooltip = None;
+                                        if this.ast_open {
+                                            this.clear_hover_state();
+                                        }
                                         cx.notify();
                                     }),
                                 ),
-                        )
-                        .child(
-                            Self::toolbar_btn(
-                                ("hud-export", 9),
-                                "↗ Export".to_string(),
-                                self.export_open,
-                            )
-                            .px(px(7.0))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.export_open = !this.export_open;
-                                    this.settings_open = false;
-                                    this.history_open = false;
-                                    this.history_list_open = false;
-                                    this.history_heads_open = false;
-                                    this.ast_open = false;
-                                    this.help_open = false;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
+                            "View EMD Markdown (AST)",
+                            cx,
+                        ))
+                        .child(Self::with_hud_tooltip(
+                            div()
+                                .id("hud-export")
+                                .w(px(30.0))
+                                .h(px(28.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(if self.export_open {
+                                    wfl_blue()
+                                } else {
+                                    border_subtle()
+                                })
+                                .bg(if self.export_open {
+                                    accent_bg()
+                                } else {
+                                    surface_bg()
+                                })
+                                .shadow_sm()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.export_open = !this.export_open;
+                                        this.settings_open = false;
+                                        this.history_open = false;
+                                        this.history_list_open = false;
+                                        this.history_heads_open = false;
+                                        this.ast_open = false;
+                                        this.help_open = false;
+                                        this.hud_tooltip = None;
+                                        if this.export_open {
+                                            this.clear_hover_state();
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(paint_export_icon(export_icon_col)),
+                            "Export & copy to Lucidchart, Google Drawings, Miro…",
+                            cx,
+                        ))
+                        .child(Self::with_hud_tooltip(
                             Self::toolbar_btn(("hud-help", 5), "?".to_string(), self.help_open)
                                 .px(px(7.0))
                                 .on_mouse_down(
@@ -4089,10 +4242,16 @@ impl EmdBoardView {
                                         this.history_heads_open = false;
                                         this.ast_open = false;
                                         this.export_open = false;
+                                        this.hud_tooltip = None;
+                                        if this.help_open {
+                                            this.clear_hover_state();
+                                        }
                                         cx.notify();
                                     }),
                                 ),
-                        )
+                            "About & shortcuts",
+                            cx,
+                        ))
                         .child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(border_subtle()))
                         .child(
                             div()
@@ -4133,32 +4292,37 @@ impl EmdBoardView {
         let btn = Self::toolbar_btn;
 
         if !self.header_visible() {
-            let burger = div()
-                .id("hud-burger-collapsed")
-                .absolute()
-                .left(px(8.0))
-                .top(px(8.0))
-                .w(px(30.0))
-                .h(px(28.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(border_subtle())
-                .bg(surface_bg())
-                .shadow_sm()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.header_open = true;
-                        this.header_dismissed_top = false;
-                        cx.notify();
-                    }),
-                )
-                .child(paint_burger_icon(text_primary()));
+            let burger = Self::with_hud_tooltip(
+                div()
+                    .id("hud-burger-collapsed")
+                    .absolute()
+                    .left(px(8.0))
+                    .top(px(8.0))
+                    .w(px(30.0))
+                    .h(px(28.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(border_subtle())
+                    .bg(surface_bg())
+                    .shadow_sm()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.header_open = true;
+                            this.header_dismissed_top = false;
+                            this.hud_tooltip = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(paint_burger_icon(text_primary())),
+                "Open menu",
+                cx,
+            );
             out.push(burger.into_any_element());
         }
 
@@ -4957,6 +5121,32 @@ impl EmdBoardView {
             );
         out.push(status.into_any_element());
 
+        if let Some(tip) = &self.hud_tooltip {
+            let tip_x = (self.last_window_mouse_x - 24.0)
+                .clamp(8.0, (self.viewport_w - 260.0).max(8.0));
+            header_popovers.push(
+                deferred(
+                    div()
+                        .absolute()
+                        .left(px(tip_x))
+                        .top(px(44.0))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(popover_border())
+                        .bg(surface_bg())
+                        .shadow_md()
+                        .text_size(px(11.0))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(text_primary())
+                        .child(tip.clone()),
+                )
+                .with_priority(30)
+                .into_any_element(),
+            );
+        }
+
         (out, header_popovers)
     }
 }
@@ -5147,6 +5337,7 @@ impl Render for EmdBoardView {
             && self.lock_target.is_none()
             && !self.editing
             && self.active_replay.is_none()
+            && !self.has_menu_dialog_open()
             && let Some(FocusTarget::Connector {
                 join_idxs,
                 is_horizontal: true,
@@ -5411,6 +5602,7 @@ impl Render for EmdBoardView {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
                 let win_x = f32::from(ev.position.x);
                 let win_y = f32::from(ev.position.y);
+                this.last_window_mouse_x = win_x;
                 this.last_window_mouse_y = win_y;
                 this.hover_pointer = (win_x, win_y - this.header_offset_y());
                 if win_y > HEADER_BAR_H {
@@ -5430,6 +5622,7 @@ impl Render for EmdBoardView {
                     && win_y > HEADER_BAR_H
                 {
                     this.header_open = false;
+                    this.hud_tooltip = None;
                     cx.notify();
                 }
                 if this.ast_open && this.ast_state.selecting {
@@ -5528,8 +5721,8 @@ impl Render for EmdBoardView {
                     this.history_dragging = None;
                     this.lock_target = None;
                     this.lock_instances.clear();
-                    this.hover_target = None;
-                    this.hover_gen = this.hover_gen.wrapping_add(1);
+                    this.clear_hover_state();
+                    this.hud_tooltip = None;
                     this.active_replay = None;
                     this.history_open = false;
                     this.history_list_open = false;
@@ -5682,8 +5875,8 @@ impl Render for EmdBoardView {
                         this.active_replay = None;
                         this.lock_target = None;
                         this.lock_instances.clear();
-                        this.hover_target = None;
-                        this.hover_gen = this.hover_gen.wrapping_add(1);
+                        this.clear_hover_state();
+                        this.hud_tooltip = None;
                         this.history_open = false;
                         this.history_list_open = false;
                         this.history_heads_open = false;

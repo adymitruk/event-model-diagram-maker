@@ -482,6 +482,46 @@ pub fn paint_pin_icon(pinned: bool, color: Hsla) -> AnyElement {
     .into_any_element()
 }
 
+/// Paints a 16×16 export/share tray with an upward-right arrow.
+pub fn paint_export_icon(color: Hsla) -> AnyElement {
+    canvas(
+        |_bounds, _window, _cx| {},
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let x0 = f32::from(bounds.origin.x);
+            let y0 = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            let cx = x0 + w * 0.5;
+            let cy = y0 + h * 0.5;
+
+            // Open box / tray on left-bottom
+            let mut tray = PathBuilder::stroke(px(1.6));
+            tray.move_to(Point::new(px(cx - 1.5), px(cy - 4.5)));
+            tray.line_to(Point::new(px(cx - 5.5), px(cy - 4.5)));
+            tray.line_to(Point::new(px(cx - 5.5), px(cy + 5.5)));
+            tray.line_to(Point::new(px(cx + 4.5), px(cy + 5.5)));
+            tray.line_to(Point::new(px(cx + 4.5), px(cy + 1.5)));
+            if let Ok(path) = tray.build() {
+                window.paint_path(path, color);
+            }
+
+            // Diagonal share arrow up-right
+            let mut arrow = PathBuilder::stroke(px(1.7));
+            arrow.move_to(Point::new(px(cx - 1.0), px(cy + 1.0)));
+            arrow.line_to(Point::new(px(cx + 5.5), px(cy - 5.5)));
+            arrow.move_to(Point::new(px(cx + 1.5), px(cy - 5.5)));
+            arrow.line_to(Point::new(px(cx + 5.5), px(cy - 5.5)));
+            arrow.line_to(Point::new(px(cx + 5.5), px(cy - 1.5)));
+            if let Ok(path) = arrow.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(16.0))
+    .h(px(16.0))
+    .into_any_element()
+}
+
 fn paint_circle(
     window: &mut Window,
     cx: f32,

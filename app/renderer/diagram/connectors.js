@@ -1259,7 +1259,7 @@
         rmoEl._rmoReplayBound = true;
         ensureRmoReplayBtn(rmoEl);
         rmoEl.addEventListener('mouseenter', () => {
-          if (!rmoEmdGwtTimeline(rmoEl)) return;
+          if (hasMenuDialogOpen() || !rmoEmdGwtTimeline(rmoEl)) return;
           setRmoReplayBtnVisible(rmoEl, true);
         });
         rmoEl.addEventListener('mouseleave', (e) => {
@@ -1356,9 +1356,24 @@
       }, ms);
     }
 
+    function hasMenuDialogOpen() {
+      return !!document.querySelector('.emd-popover.is-open');
+    }
+
+    function suspendHoverForDialog() {
+      cancelHoverShow();
+      cancelHoverClear();
+      emd._hoverClearPending = false;
+      clearConnectionHighlight();
+      hideClippedEndCues();
+      emd.querySelectorAll('.emd-rmo-replay-btn.is-visible').forEach((btn) => {
+        btn.classList.remove('is-visible');
+      });
+    }
+
     function scheduleHoverHighlight(fn) {
-      // History simulator owns the path — ignore board hover until it closes.
-      if (emd._rmoReplay) return;
+      // History simulator or an open menu dialog owns focus — ignore board hover until it closes.
+      if (emd._rmoReplay || hasMenuDialogOpen()) return;
       cancelHoverShow();
       // Content slides under the pointer while scrolling — skip work until idle.
       if (emd._scrolling) return;
@@ -1374,7 +1389,7 @@
       }
       hoverShowTimer = setTimeout(() => {
         hoverShowTimer = null;
-        if (focusLock() || emd._scrolling) return;
+        if (focusLock() || emd._scrolling || hasMenuDialogOpen()) return;
         fn();
       }, ms);
     }
@@ -1434,6 +1449,12 @@
         (e) => {
           emd._hoverPointer.x = e.clientX;
           emd._hoverPointer.y = e.clientY;
+          if (hasMenuDialogOpen()) {
+            if (emd._clipCueActive && typeof emd._hideClippedEndCues === 'function') {
+              emd._hideClippedEndCues();
+            }
+            return;
+          }
           if (
             emd._clipCueActive &&
             typeof emd._updateClippedEndCues === 'function'
@@ -2659,7 +2680,7 @@
         el.removeEventListener('click', el._joinHover.click);
       }
       const enter = () => {
-        if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay || !hoverOn('connectors')) return;
+        if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay || hasMenuDialogOpen() || !hoverOn('connectors')) return;
         const ids = joinIdsForConnector(el);
         scheduleHoverHighlight(() => {
           highlightByJoinIds(ids, { connectorHover: true });
@@ -2884,7 +2905,7 @@
           el.removeEventListener('click', el._joinHover.click);
         }
         const over = (e) => {
-          if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay) return;
+          if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay || hasMenuDialogOpen()) return;
           const propEl = propTargetFromEvent(el, e.target);
           if (propEl && hoverOn('values')) {
             scheduleHoverHighlight(() => highlightPropTrace(propEl));
@@ -2954,7 +2975,7 @@
         el.removeEventListener('click', el._joinHover.click);
       }
       const enter = () => {
-        if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay || !hoverOn('values')) return;
+        if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay || hasMenuDialogOpen() || !hoverOn('values')) return;
         scheduleHoverHighlight(() => highlightMap(el));
       };
       const leave = () => {
@@ -2989,6 +3010,11 @@
         unlockFocus();
         if (typeof emd._hideClippedEndCues === 'function') {
           emd._hideClippedEndCues();
+        }
+      });
+      window.addEventListener('emd:dialog-change', () => {
+        if (hasMenuDialogOpen()) {
+          suspendHoverForDialog();
         }
       });
     }

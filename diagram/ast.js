@@ -1099,6 +1099,9 @@
     if (hdrBtn && typeof hdrBtn.setAttribute === "function") {
       hdrBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
     }
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
+      window.dispatchEvent(new Event("emd:dialog-change"));
+    }
     return isOpen;
   }
 

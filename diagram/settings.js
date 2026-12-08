@@ -211,6 +211,7 @@
 
   function closePanels(root) {
     const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+    const hadOpen = !!scope.querySelector('.emd-popover.is-open');
     scope.querySelectorAll('.emd-popover.is-open').forEach((el) => {
       el.classList.remove('is-open');
     });
@@ -219,6 +220,7 @@
     });
     if (scope === document) {
       applyHeaderClasses();
+      if (hadOpen) window.dispatchEvent(new Event('emd:dialog-change'));
     }
   }
 
@@ -229,6 +231,7 @@
       headerOpen = true;
       panel.classList.add('is-open');
       btn.setAttribute('aria-expanded', 'true');
+      window.dispatchEvent(new Event('emd:dialog-change'));
     }
     applyHeaderClasses();
   }
@@ -463,7 +466,7 @@
     corner.classList.add('emd-corner');
     corner.innerHTML =
       '<div class="emd-corner-tools">' +
-      '<button type="button" class="emd-corner-btn emd-burger-btn" id="emd-burger-btn" aria-expanded="false" aria-controls="emd-header-bar" title="Open toolbar (or hover top edge)">' +
+      '<button type="button" class="emd-corner-btn emd-burger-btn" id="emd-burger-btn" aria-expanded="false" aria-controls="emd-header-bar" data-tooltip="Open menu" title="Open menu">' +
       BURGER_SVG +
       '<span class="visually-hidden">Menu</span>' +
       '</button>' +
@@ -483,17 +486,17 @@
       headerBar.innerHTML =
         '<div id="emd-header-normal" class="emd-header-normal">' +
           '<div id="emd-header-tools" class="emd-header-tools">' +
-            '<button type="button" class="emd-corner-btn emd-burger-expanded" id="emd-header-burger" title="Collapse header">' + BURGER_SVG + '</button>' +
-            '<button type="button" class="emd-corner-btn" id="emd-settings-btn" aria-expanded="false" aria-controls="emd-settings-pop" title="Settings">' +
+            '<button type="button" class="emd-corner-btn emd-burger-expanded" id="emd-header-burger" data-tooltip="Collapse menu" title="Collapse menu">' + BURGER_SVG + '</button>' +
+            '<button type="button" class="emd-corner-btn" id="emd-settings-btn" aria-expanded="false" aria-controls="emd-settings-pop" data-tooltip="Settings" title="Settings">' +
             GEAR_SVG +
             '<span class="visually-hidden">Settings</span>' +
             '</button>' +
-            '<button type="button" class="emd-corner-btn emd-tool-pill" id="emd-header-ast-btn" aria-expanded="false" aria-controls="emd-ast-pop" title="View EMD Markdown AST">AST</button>' +
-            '<button type="button" class="emd-corner-btn" id="emd-help-btn" aria-expanded="false" aria-controls="emd-help-pop" title="About this board">?</button>' +
+            '<button type="button" class="emd-corner-btn emd-tool-pill" id="emd-header-ast-btn" aria-expanded="false" aria-controls="emd-ast-pop" data-tooltip="View EMD Markdown (AST)" title="View EMD Markdown (AST)">AST</button>' +
+            '<button type="button" class="emd-corner-btn" id="emd-help-btn" aria-expanded="false" aria-controls="emd-help-pop" data-tooltip="About this board" title="About this board">?</button>' +
           '</div>' +
           '<span class="emd-header-sep" aria-hidden="true"></span>' +
           '<span id="emd-header-title" class="emd-header-title"></span>' +
-          '<button type="button" class="emd-corner-btn emd-header-pin" id="emd-header-pin" aria-pressed="false" title="Pin / unpin toolbar">' + PIN_SVG + '</button>' +
+          '<button type="button" class="emd-corner-btn emd-header-pin" id="emd-header-pin" aria-pressed="false" data-tooltip="Pin / unpin toolbar" title="Pin / unpin toolbar">' + PIN_SVG + '</button>' +
         '</div>' +
         '<div id="emd-header-history-slot" class="emd-header-history-slot" hidden></div>';
 
