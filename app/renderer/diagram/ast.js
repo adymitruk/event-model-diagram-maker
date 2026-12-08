@@ -1026,6 +1026,14 @@
     return r ? analyzeBoard(r).joins : [];
   }
 
+  function syncCopySelectionBtn() {
+    const ta = document.getElementById("emd-ast-text");
+    const btn = document.getElementById("emd-ast-copy-sel");
+    if (!ta || !btn) return;
+    const hasSel = (ta.selectionEnd || 0) > (ta.selectionStart || 0);
+    btn.hidden = !hasSel;
+  }
+
   function ensureAstViewer() {
     if (typeof document === "undefined" || !document.body) return null;
     let viewer = document.getElementById("emd-ast-pop");
@@ -1034,40 +1042,56 @@
     viewer.id = "emd-ast-pop";
     viewer.className = "emd-popover emd-ast-pop";
     viewer.setAttribute("role", "dialog");
-    viewer.setAttribute("aria-label", "EMD Markdown AST");
+    viewer.setAttribute("aria-label", "EMD AST Markdown");
     viewer.innerHTML =
       '<div class="emd-ast-head">' +
-        '<h2>EMD.md (AST)</h2>' +
+        '<div class="emd-ast-title-wrap">' +
+          '<h2 id="emd-ast-title">EMD AST Markdown</h2>' +
+          '<div class="emd-ast-sub">Scroll · Drag or double-click to select · Ctrl+C copies · Read-only</div>' +
+        '</div>' +
         '<div class="emd-ast-actions">' +
-          '<button type="button" data-ast="copy-sel">Copy Selection</button>' +
-          '<button type="button" data-ast="copy-all">Copy All</button>' +
-          '<button type="button" class="is-primary" data-ast="download">Download EMD.md</button>' +
+          '<button type="button" id="emd-ast-copy-sel" data-ast="copy-sel" hidden>Copy Selection</button>' +
+          '<button type="button" class="is-primary" data-ast="copy-all">Copy All</button>' +
+          '<button type="button" data-ast="download">Save EMD.md</button>' +
           '<button type="button" data-ast="close" aria-label="Close">×</button>' +
         '</div>' +
       '</div>' +
-      '<textarea id="emd-ast-text" class="emd-ast-text" readonly spellcheck="false" wrap="off"></textarea>';
+      '<div class="emd-ast-body">' +
+        '<pre id="emd-ast-gutter" class="emd-ast-gutter" aria-hidden="true"></pre>' +
+        '<textarea id="emd-ast-text" class="emd-ast-text" readonly spellcheck="false" wrap="off"></textarea>' +
+      '</div>';
     document.body.appendChild(viewer);
+    const ta = viewer.querySelector("#emd-ast-text");
+    const gutter = viewer.querySelector("#emd-ast-gutter");
+    if (ta && gutter && typeof ta.addEventListener === "function") {
+      ta.addEventListener("scroll", () => {
+        gutter.scrollTop = ta.scrollTop;
+      });
+      ["select", "mouseup", "keyup", "input"].forEach((ev) => {
+        ta.addEventListener(ev, syncCopySelectionBtn);
+      });
+    }
     if (typeof viewer.addEventListener === "function") {
       viewer.addEventListener("click", (e) => {
         e.stopPropagation();
         const actBtn = e.target.closest("[data-ast]");
         if (!actBtn) return;
-        const ta = document.getElementById("emd-ast-text");
+        const area = document.getElementById("emd-ast-text");
         const act = actBtn.dataset.ast;
         if (act === "close") {
           setAstOpen(false);
         } else if (act === "download") {
           downloadAst();
-        } else if (act === "copy-all" && ta) {
-          navigator.clipboard?.writeText(ta.value).catch(() => {});
-          window.emdSettings?.showToast?.("Copied EMD.md to clipboard");
-        } else if (act === "copy-sel" && ta) {
-          const s = ta.selectionStart || 0;
-          const end = ta.selectionEnd || 0;
-          const text = end > s ? ta.value.slice(s, end) : ta.value;
+        } else if (act === "copy-all" && area) {
+          navigator.clipboard?.writeText(area.value).catch(() => {});
+          window.emdSettings?.showToast?.("Copied AST markdown");
+        } else if (act === "copy-sel" && area) {
+          const s = area.selectionStart || 0;
+          const end = area.selectionEnd || 0;
+          const text = end > s ? area.value.slice(s, end) : area.value;
           navigator.clipboard?.writeText(text).catch(() => {});
           window.emdSettings?.showToast?.(
-            end > s ? "Copied selection to clipboard" : "Copied EMD.md to clipboard"
+            end > s ? "Copied selection" : "Copied AST markdown"
           );
         }
       });
@@ -1087,11 +1111,23 @@
         b.setAttribute("aria-expanded", "false");
       });
       const ta = document.getElementById("emd-ast-text");
+      const gutter = document.getElementById("emd-ast-gutter");
+      const titleEl = document.getElementById("emd-ast-title");
+      const md = getAst() || "";
+      const lineCount = md ? md.split("\n").length : 0;
+      if (titleEl) {
+        titleEl.textContent = "EMD AST Markdown (" + lineCount + " lines)";
+      }
+      if (gutter) {
+        gutter.textContent = Array.from({ length: lineCount }, (_, i) => String(i + 1)).join("\n");
+        gutter.scrollTop = 0;
+      }
       if (ta) {
-        ta.value = getAst() || "";
+        ta.value = md;
         ta.scrollTop = 0;
         ta.scrollLeft = 0;
       }
+      syncCopySelectionBtn();
       window.emdSettings?.setHeaderOpen?.(true);
     }
     viewer.classList.toggle("is-open", isOpen);
@@ -1184,16 +1220,6 @@
   }
 
   if (typeof document !== "undefined") {
-    const style = document.createElement("style");
-    style.textContent =
-      ".emd-settings-actions { margin: 0.85rem 0 0; display: flex; gap: 0.4rem; }" +
-      ".emd-settings-action {" +
-      "  flex: 1; font: 600 0.8rem/1.2 system-ui, sans-serif; padding: 0.4rem 0.55rem;" +
-      "  border: 1px solid #c8c8c8; border-radius: 4px; background: #fff; cursor: pointer;" +
-      "}" +
-      ".emd-settings-action:hover { background: #f3f3f3; }";
-    if (document.head) document.head.appendChild(style);
-
     whenSettings((pop) => {
       ensureButton(pop);
       ensureAstViewer();

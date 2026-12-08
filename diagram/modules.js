@@ -251,7 +251,8 @@
   const style = document.createElement("style");
   style.textContent =
     "#emd-modules-fieldset { margin-top: 0.85rem; }" +
-    ".emd-modules-empty { margin: 0.35rem 0 0; font-size: 0.85rem; color: #444; }";
+    ".emd-modules-empty { margin: 0.35rem 0 0; font-size: 0.85rem; color: #444; }" +
+    ':root[data-theme-resolved="dark"] .emd-modules-empty { color: #94a3b8; }';
   document.head.appendChild(style);
 
   whenSettings(() => {

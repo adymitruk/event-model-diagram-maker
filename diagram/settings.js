@@ -593,7 +593,7 @@
         '<li><strong>Settings (gear)</strong> — theme (System / Light / Dark), scale, fade, connector tile size, hover delay (0–5s), hover toggles, and modules. <strong>AST</strong> opens the read-only Markdown AST viewer with copy and download; <strong>↗ Export</strong> copies native payloads for Lucidchart, Google Drawings, Miro, draw.io, Excalidraw, Mermaid, and SVG.</li>' +
         '</ul>' +
         '<h3>MCP actions</h3>' +
-        '<p style="margin:0 0 0.35rem;font-size:0.8rem;color:#555">Tools exposed by <code>modules/mcp</code> (live bridge via <code>window.emd</code> or offline on <code>.emd.html</code> files).</p>' +
+        '<p class="emd-help-note">Tools exposed by <code>modules/mcp</code> (live bridge via <code>window.emd</code> or offline on <code>.emd.html</code> files).</p>' +
         '<ul class="emd-help-mcp">' +
         '<li><code>export_ast</code> — return / download <code>EMD.md</code> for the current board</li>' +
         '<li><code>set_view_prefs</code> — scale, fade, tile size, hover delay, highlight toggles, theme</li>' +
@@ -659,8 +659,25 @@
         headerOpen = true;
         if (window.emdAst && typeof window.emdAst.toggleViewer === 'function') {
           window.emdAst.toggleViewer(astBtn);
-        } else if (window.emdAst) {
-          window.emdAst.download();
+        } else {
+          const openLoaded = () => {
+            if (window.emdAst && typeof window.emdAst.toggleViewer === 'function') {
+              window.emdAst.toggleViewer(astBtn);
+            }
+          };
+          const existing = document.querySelector('script[data-emd-ast], script[src*="ast.js"]');
+          if (existing) {
+            existing.addEventListener('load', openLoaded, { once: true });
+          } else {
+            const ref = document.querySelector('script[src*="settings.js"]')?.src;
+            if (ref) {
+              const s = document.createElement('script');
+              s.src = new URL('ast.js?v=ast2', ref).href;
+              s.dataset.emdAst = '1';
+              s.addEventListener('load', openLoaded, { once: true });
+              document.head.appendChild(s);
+            }
+          }
         }
         applyHeaderClasses();
       });
@@ -819,25 +836,25 @@
     if (!src) return;
     if (!window.emdBuilder && !document.querySelector('script[data-emd-builder], script[src*="builder.js"]')) {
       const builderScript = document.createElement('script');
-      builderScript.src = new URL('builder.js', src).href;
+      builderScript.src = new URL('builder.js?v=ast2', src).href;
       builderScript.dataset.emdBuilder = '1';
       document.head.appendChild(builderScript);
     }
     if (!window.emdAst && !document.querySelector('script[data-emd-ast], script[src*="ast.js"]')) {
       const astScript = document.createElement('script');
-      astScript.src = new URL('ast.js', src).href;
+      astScript.src = new URL('ast.js?v=ast2', src).href;
       astScript.dataset.emdAst = '1';
       document.head.appendChild(astScript);
     }
     if (!window.emdCompile && !document.querySelector('script[data-emd-compile], script[src*="compile.js"]')) {
       const compileScript = document.createElement('script');
-      compileScript.src = new URL('compile.js', src).href;
+      compileScript.src = new URL('compile.js?v=ast2', src).href;
       compileScript.dataset.emdCompile = '1';
       document.head.appendChild(compileScript);
     }
     if (!window.emdModules && !document.querySelector('script[data-emd-modules], script[src*="modules.js"]')) {
       const modScript = document.createElement('script');
-      modScript.src = new URL('modules.js', src).href;
+      modScript.src = new URL('modules.js?v=ast2', src).href;
       modScript.dataset.emdModules = '1';
       document.head.appendChild(modScript);
     }
