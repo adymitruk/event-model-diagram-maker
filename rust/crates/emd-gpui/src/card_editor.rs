@@ -1,4 +1,7 @@
-use crate::theme::{border_subtle, card_colors, text_muted, text_primary};
+use crate::theme::{
+    accent_bg, accent_bg_soft, accent_border, accent_fg, border_subtle, card_colors,
+    popover_border, surface_bg, surface_elevated, text_muted, text_primary,
+};
 use emd_core::events::CollectionCell;
 use emd_core::state::Lane;
 use emd_core::{BoardEvent, Card, Collection, Prop, TableCell, WireNode};
@@ -596,11 +599,11 @@ pub fn render_card_editor_popover<V: Render + 'static>(
             .rounded(px(4.0))
             .border_1()
             .border_color(if is_foc {
-                rgb(0x2563eb)
+                accent_border()
             } else {
-                border_subtle().into()
+                border_subtle()
             })
-            .bg(if is_foc { rgb(0xf0f6ff) } else { rgb(0xffffff) })
+            .bg(if is_foc { accent_bg_soft() } else { surface_bg() })
             .text_size(px(11.0))
             .text_color(if val.is_empty() {
                 text_muted()
@@ -635,10 +638,10 @@ pub fn render_card_editor_popover<V: Render + 'static>(
             .rounded(px(4.0))
             .border_1()
             .border_color(border_subtle())
-            .bg(rgb(0xffffff))
+            .bg(surface_bg())
             .text_size(px(10.5))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-            .text_color(rgb(0x1d4ed8))
+            .text_color(accent_fg())
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -680,21 +683,21 @@ pub fn render_card_editor_popover<V: Render + 'static>(
                 .rounded(px(4.0))
                 .border_1()
                 .border_color(if active {
-                    rgb(0x2563eb)
+                    accent_border()
                 } else {
-                    border_subtle().into()
+                    border_subtle()
                 })
                 .bg(if active {
-                    rgb(0xe8f0ff)
+                    accent_bg()
                 } else {
-                    rgb(0xffffff)
+                    surface_bg()
                 })
                 .text_size(px(10.5))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(if active {
-                    rgb(0x1d4ed8)
+                    accent_fg()
                 } else {
-                    text_primary().into()
+                    text_primary()
                 })
                 .cursor_pointer()
                 .on_mouse_down(
@@ -883,7 +886,7 @@ pub fn render_card_editor_popover<V: Render + 'static>(
                     .rounded(px(4.0))
                     .border_1()
                     .border_color(border_subtle())
-                    .bg(rgb(0xf8fafc))
+                    .bg(surface_elevated())
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
@@ -943,8 +946,9 @@ pub fn render_card_editor_popover<V: Render + 'static>(
             .w(px(460.0))
             .rounded(px(8.0))
             .border_1()
-            .border_color(rgb(0x64748b))
-            .bg(rgb(0xffffff))
+            .border_color(popover_border())
+            .bg(surface_bg())
+            .text_color(text_primary())
             .shadow_lg()
             .overflow_hidden()
             .flex()

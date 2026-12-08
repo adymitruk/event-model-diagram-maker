@@ -1,9 +1,11 @@
-use crate::theme::connector_ink;
+use crate::theme::{
+    connector_ink, divider_color, surface_bg, surface_muted, text_muted, wfl_blue,
+};
 use emd_core::BitSet;
 use emd_layout::{ConnectorBand, ConnectorPrimitive, ElbowKind};
 use gpui_kit::{
     App, AnyElement, Bounds, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point,
-    Styled, Window, canvas, fill, px, size,
+    Styled, Window, canvas, fill, hsla, px, size,
 };
 
 #[inline]
@@ -508,12 +510,12 @@ pub fn paint_flex_scrub_canvas(
     show_ticks: bool,
     bounds_cell: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
 ) -> AnyElement {
-    let track_bg: Hsla = gpui_kit::rgb(0xe2e8f0).into();
-    let fill_bg: Hsla = gpui_kit::rgb(0x2563eb).into();
-    let tick_done: Hsla = gpui_kit::rgb(0x93c5fd).into();
-    let tick_todo: Hsla = gpui_kit::rgb(0xcbd5e1).into();
-    let ring_col = gpui_kit::hsla(0.0, 0.0, 0.0, 0.16);
-    let white: Hsla = gpui_kit::rgb(0xffffff).into();
+    let track_bg: Hsla = surface_muted();
+    let fill_bg: Hsla = wfl_blue();
+    let tick_done: Hsla = hsla(213.0 / 360.0, 0.85, 0.72, 1.0);
+    let tick_todo: Hsla = text_muted();
+    let ring_col = divider_color();
+    let thumb_ring: Hsla = surface_bg();
 
     canvas(
         move |bounds: Bounds<Pixels>, _window, _cx| {
@@ -564,7 +566,7 @@ pub fn paint_flex_scrub_canvas(
             }
 
             paint_circle(window, knob_x, cy, 6.8, ring_col);
-            paint_circle(window, knob_x, cy, 6.0, white);
+            paint_circle(window, knob_x, cy, 6.0, thumb_ring);
             paint_circle(window, knob_x, cy, 4.2, fill_bg);
         },
     )

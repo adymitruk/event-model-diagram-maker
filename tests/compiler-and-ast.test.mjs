@@ -19,7 +19,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const require = createRequire(import.meta.url);
-const { parseEmd, compileHtml } = require(path.join(repoRoot, "diagram", "compile.js"));
+const { parseEmd, compileHtml, emdToEvents } = require(path.join(repoRoot, "diagram", "compile.js"));
 
 test("compile.js compiles illustrations/EMD.md into a complete 5-slice board", () => {
   const md = fs.readFileSync(path.join(repoRoot, "projects", "illustrations", "EMD.md"), "utf8");
@@ -168,4 +168,36 @@ test("diagram/ast.js clones root before stripping edit chrome and exposes window
   assert.equal(typeof win.emd.listServices, "function");
   assert.equal(typeof win.emd.listCards, "function");
   assert.equal(typeof win.emd.listJoins, "function");
+});
+
+test("compile.js emits JoinAdded progressively right after each target RMO/SCR/PRO is added", () => {
+  const md = fs.readFileSync(
+    path.join(repoRoot, "projects", "unconference-organizer", "EMD.md"),
+    "utf8"
+  );
+  const events = emdToEvents(md);
+  const joinIndicesByTarget = new Map();
+  const cardAddedIdx = new Map();
+
+  events.forEach((ev, idx) => {
+    if (ev.type === "CardAdded") {
+      cardAddedIdx.set(ev.id, idx);
+    } else if (ev.type === "JoinAdded") {
+      assert.ok(cardAddedIdx.has(ev.fromId), `JoinAdded missing source before idx ${idx}`);
+      assert.ok(cardAddedIdx.has(ev.toId), `JoinAdded missing target before idx ${idx}`);
+      if (!joinIndicesByTarget.has(ev.toId)) joinIndicesByTarget.set(ev.toId, []);
+      joinIndicesByTarget.get(ev.toId).push(idx);
+    }
+  });
+
+  // Every RMO's feeding joins must immediately follow that RMO's CardAdded event (before any CardPropsSet/SliceAdded).
+  events.forEach((ev, idx) => {
+    if (ev.type === "CardAdded" && ev.kind === "rmo") {
+      const js = joinIndicesByTarget.get(ev.id) || [];
+      assert.ok(js.length > 0, `expected feeding joins for RMO ${ev.id}`);
+      js.forEach((jIdx, offset) => {
+        assert.equal(jIdx, idx + 1 + offset, `RMO ${ev.id} JoinAdded at ${jIdx} expected right after ${idx}`);
+      });
+    }
+  });
 });

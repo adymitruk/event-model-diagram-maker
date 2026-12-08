@@ -1,5 +1,6 @@
 use crate::theme::{
-    border_subtle, evt_bg, evt_hdr, prop_hot_bg, text_muted, text_primary,
+    border_subtle, evt_bg, evt_hdr, popover_border, prop_hot_bg, surface_bg, surface_elevated,
+    table_hdr_fill, table_row_alt, table_rule_color, text_muted, text_primary,
 };
 use emd_core::{Collection, GwtCard, Prop, RmoFamilyReplay};
 use emd_layout::{Rect, RmoTapeLayout, collection_col_widths};
@@ -7,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    StatefulInteractiveElement, Styled, Window, canvas, deferred, div, hsla, px, rgb,
+    StatefulInteractiveElement, Styled, Window, canvas, deferred, div, px, rgb,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -310,7 +311,7 @@ where
 {
     let sm = (10.5 * scale).clamp(8.0, 16.0);
     let cap_sz = (11.0 * scale).clamp(8.5, 16.5);
-    let rule = hsla(0.0, 0.0, 0.11, 0.22);
+    let rule = table_rule_color();
     let col_widths = collection_col_widths(col, scale);
     let n_cols = col_widths.len();
     let trace_active = hot_sites.is_some();
@@ -332,7 +333,7 @@ where
         .border_1()
         .border_color(rule)
         .rounded(px(2.0))
-        .bg(hsla(0.0, 0.0, 1.0, 0.22))
+        .bg(table_row_alt())
         .overflow_hidden();
 
     if !col.headers.is_empty() && n_cols > 0 {
@@ -340,7 +341,7 @@ where
             div()
                 .flex()
                 .flex_row()
-                .bg(hsla(0.0, 0.0, 0.11, 0.06))
+                .bg(table_hdr_fill())
                 .children((0..n_cols).map(|ci| {
                     let h = col.headers.get(ci).cloned().unwrap_or_default();
                     let w = col_widths[ci];
@@ -503,13 +504,13 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
                 .w_full()
                 .min_h(px((34.0 * s).max(26.0)))
                 .rounded(px(4.0))
-                .bg(rgb(0xf3f6f4))
+                .bg(surface_elevated())
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(px((12.0 * s).clamp(9.5, 17.0)))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(rgb(0x444444))
+                .text_color(text_muted())
                 .child("Start")
                 .into_any_element()
         } else if let Some(ev) = &step.evt_card {
@@ -606,9 +607,9 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
         .top(px(-replay.scroll_y))
         .w(px(tape_w))
         .p(px(5.0 * s))
-        .bg(rgb(0xffffff))
+        .bg(surface_bg())
         .border_1()
-        .border_color(rgb(0xc8c8c8))
+        .border_color(popover_border())
         .rounded(px(6.0))
         .shadow_lg()
         .flex()

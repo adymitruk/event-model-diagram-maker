@@ -1,11 +1,12 @@
 use crate::theme::{
-    com_data_fill, err_data_fill, prop_hot_bg, rmo_data_fill, scr_bg, wire_ink,
+    com_data_fill, err_data_fill, prop_hot_bg, rmo_data_fill, scr_bg, text_muted, wire_btn_bg,
+    wire_ink, wire_tbl_hdr_bg, wire_tbl_rule,
 };
 use emd_core::{TableCell, WireNode};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, Stateful, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    Render, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use std::collections::HashSet;
 
@@ -328,7 +329,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                 .gap(px(4.0 * scale))
                 .p(px(5.0 * scale))
                 .border_1()
-                .border_color(if is_area { rgb(0x7c8798).into() } else { wire_ink() })
+                .border_color(if is_area { text_muted() } else { wire_ink() })
                 .rounded(px(4.0 * scale))
                 .bg(scr_bg())
                 .child(
@@ -393,7 +394,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                 .bg(data_fill(data_class).unwrap_or_else(scr_bg))
                 .child(value.clone());
             if value.is_empty() {
-                box_el = box_el.text_color(rgb(0x9ca3af)).child(" ");
+                box_el = box_el.text_color(text_muted()).child(" ");
             }
             wrap.child(box_el).into_any_element()
         }
@@ -468,7 +469,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
             .border_1()
             .border_color(ink)
             .rounded(px(4.0 * scale))
-            .bg(data_fill(data_class).unwrap_or_else(|| rgb(0xf9fafb).into()))
+            .bg(data_fill(data_class).unwrap_or_else(wire_btn_bg))
             .text_size(px(sm_font))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .child(if text.is_empty() {
@@ -491,7 +492,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                 let hdr_row = div()
                     .flex()
                     .flex_row()
-                    .bg(rgb(0xf3f4f6))
+                    .bg(wire_tbl_hdr_bg())
                     .border_b_1()
                     .border_color(ink)
                     .children(headers.iter().map(|h| {
@@ -511,7 +512,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                     .flex()
                     .flex_row()
                     .border_b_1()
-                    .border_color(rgb(0xe5e7eb))
+                    .border_color(wire_tbl_rule())
                     .children(r.iter().map(|cell| {
                         let txt = table_cell_text(cell);
                         let mut td = div()
@@ -629,7 +630,7 @@ where
                 .gap(px(4.0 * scale))
                 .p(px(5.0 * scale))
                 .border_1()
-                .border_color(if is_area { rgb(0x7c8798).into() } else { wire_ink() })
+                .border_color(if is_area { text_muted() } else { wire_ink() })
                 .rounded(px(4.0 * scale))
                 .bg(scr_bg())
                 .child(
@@ -714,7 +715,7 @@ where
                     .unwrap_or_else(scr_bg))
                 .child(value.clone());
             if value.is_empty() {
-                box_el = box_el.text_color(rgb(0x9ca3af)).child(" ");
+                box_el = box_el.text_color(text_muted()).child(" ");
             }
             let ctrl = ctx.apply_prop(box_el, prop_name, value.trim().to_string());
             wrap.child(ctrl).into_any_element()
@@ -831,7 +832,7 @@ where
                 .border_1()
                 .border_color(ink)
                 .rounded(px(4.0 * scale))
-                .bg(data_fill(data_class).unwrap_or_else(|| rgb(0xf9fafb).into()))
+                .bg(data_fill(data_class).unwrap_or_else(wire_btn_bg))
                 .text_size(px(sm_font))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .child(if text.is_empty() {
@@ -856,7 +857,7 @@ where
                 let hdr_row = div()
                     .flex()
                     .flex_row()
-                    .bg(rgb(0xf3f4f6))
+                    .bg(wire_tbl_hdr_bg())
                     .border_b_1()
                     .border_color(ink)
                     .children(headers.iter().map(|h| {
@@ -901,7 +902,7 @@ where
                     .flex()
                     .flex_row()
                     .border_b_1()
-                    .border_color(rgb(0xe5e7eb))
+                    .border_color(wire_tbl_rule())
                     .children(cells);
                 tbl = tbl.child(r_el);
             }

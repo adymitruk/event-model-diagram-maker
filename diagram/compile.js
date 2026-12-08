@@ -1028,6 +1028,7 @@
     const joins = [];
     const joinSeen = new Set();
     const feedingEvtsByRmo = new Map();
+    const joinsByTarget = new Map();
     ast.arrows.forEach((a) => {
       const from = findPlaced(a.fromSlc, a.fromKind, a.fromTitle);
       const to = findPlaced(a.toSlc, a.toKind, a.toTitle, a.toUsr);
@@ -1035,13 +1036,30 @@
       const pair = from.id + ":" + to.id;
       if (!joinSeen.has(pair)) {
         joinSeen.add(pair);
-        joins.push({ fromId: from.id, toId: to.id });
+        const j = { fromId: from.id, toId: to.id };
+        joins.push(j);
+        if (!joinsByTarget.has(to.id)) joinsByTarget.set(to.id, []);
+        joinsByTarget.get(to.id).push(j);
         if (from.kind === "evt" && to.kind === "rmo") {
           if (!feedingEvtsByRmo.has(to.id)) feedingEvtsByRmo.set(to.id, []);
           feedingEvtsByRmo.get(to.id).push(from);
         }
       }
     });
+
+    const addedCards = new Set();
+    const emittedJoins = new Set();
+    function emitReadyJoinsForTarget(targetId) {
+      const list = joinsByTarget.get(targetId);
+      if (!list) return;
+      list.forEach((j) => {
+        const key = j.fromId + ":" + j.toId;
+        if (!emittedJoins.has(key) && addedCards.has(j.fromId) && addedCards.has(j.toId)) {
+          emittedJoins.add(key);
+          events.push({ type: "JoinAdded", fromId: j.fromId, toId: j.toId });
+        }
+      });
+    }
 
     // Track cumulative RMO family snapshots and schedule/unassigned state for grid SCRs
     const lastFamilySnap = new Map(); // rmoTitle -> snap
@@ -1076,6 +1094,10 @@
           id: c.id,
           title: c.title,
         });
+        addedCards.add(c.id);
+        if (c.kind === "rmo") {
+          emitReadyJoinsForTarget(c.id);
+        }
 
         if (c.kind === "com") {
           const comInfo = (sp.coms || []).find((x) => x.title === c.title) || (sp.coms || [])[0];
@@ -1218,6 +1240,8 @@
             id: c.id,
             title: c.title,
           });
+          addedCards.add(c.id);
+          emitReadyJoinsForTarget(c.id);
           if (c.props && c.props.length) {
             events.push({ type: "CardPropsSet", cardId: c.id, props: c.props });
           }
@@ -1249,6 +1273,8 @@
             id: c.id,
             title: c.title,
           });
+          addedCards.add(c.id);
+          emitReadyJoinsForTarget(c.id);
           if (c.kind === "pro") return;
 
           let wire = null;
@@ -1442,8 +1468,14 @@
       });
     }
 
-    // Joins
-    joins.forEach((j) => events.push({ type: "JoinAdded", fromId: j.fromId, toId: j.toId }));
+    // Fallback for any remaining joins not already emitted progressively
+    joins.forEach((j) => {
+      const key = j.fromId + ":" + j.toId;
+      if (!emittedJoins.has(key)) {
+        emittedJoins.add(key);
+        events.push({ type: "JoinAdded", fromId: j.fromId, toId: j.toId });
+      }
+    });
 
     return events;
   }

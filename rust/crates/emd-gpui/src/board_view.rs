@@ -5,16 +5,19 @@ use crate::connectors_view::{
     paint_wfl_arrow,
 };
 use crate::popovers::{
-    SettingsAction, SettingsViewData, collect_clipped_cues, render_ast_popover,
-    render_clipped_end_cues, render_help_popover, render_settings_popover, render_unlock_bar,
+    AstAction, AstViewerState, SettingsAction, SettingsViewData, collect_clipped_cues,
+    render_ast_popover, render_clipped_end_cues, render_help_popover, render_settings_popover,
+    render_unlock_bar, word_bounds_at,
 };
 use crate::rmo_scrubber::{
     ActiveReplay, paint_clock_icon, render_card_data_body_interactive, render_rmo_scrubber,
     render_rmo_snapshot_body,
 };
 use crate::theme::{
-    board_bg, border_subtle, card_colors, map_bg, map_fg, prop_hot_border, text_muted,
-    text_primary, wfl_blue,
+    ThemeMode, accent_bg, accent_bg_soft, accent_border, accent_fg, board_bg, border_subtle,
+    card_colors, divider_color, err_bg, err_hdr, is_dark_mode, map_bg, map_fg, popover_border,
+    prop_hot_border, rmo_bg, rmo_hdr, set_dark_mode, surface_bg, surface_chrome, surface_elevated,
+    surface_glass, surface_muted, text_muted, text_primary, wfl_blue,
 };
 use crate::wireframe::render_wireframe_interactive;
 use emd_core::state::kebab;
@@ -142,6 +145,7 @@ pub struct EmdBoardView {
     viewport_w: f32,
     viewport_h: f32,
     focus_fade: f32,
+    theme_mode: ThemeMode,
     hover_connectors: bool,
     hover_values: bool,
     hover_cards: bool,
@@ -159,8 +163,10 @@ pub struct EmdBoardView {
     settings_open: bool,
     help_open: bool,
     ast_open: bool,
+    ast_state: AstViewerState,
     header_open: bool,
     header_pinned: bool,
+    header_dismissed_top: bool,
     last_window_mouse_y: f32,
     export_toast: Option<String>,
     active_replay: Option<ActiveReplay>,
@@ -242,6 +248,7 @@ impl EmdBoardView {
             viewport_w: 1280.0,
             viewport_h: 820.0,
             focus_fade: 0.2,
+            theme_mode: ThemeMode::System,
             hover_connectors: true,
             hover_values: true,
             hover_cards: true,
@@ -259,8 +266,10 @@ impl EmdBoardView {
             settings_open: false,
             help_open: false,
             ast_open: false,
+            ast_state: AstViewerState::default(),
             header_open: false,
             header_pinned: false,
+            header_dismissed_top: false,
             last_window_mouse_y: 0.0,
             export_toast: None,
             active_replay: None,
@@ -476,7 +485,7 @@ impl EmdBoardView {
                     .w(px(usable))
                     .h(px(6.0))
                     .rounded(px(99.0))
-                    .bg(rgb(0xe2e8f0)),
+                    .bg(surface_muted()),
             )
             .child(
                 div()
@@ -486,7 +495,7 @@ impl EmdBoardView {
                     .w(px(fill_w))
                     .h(px(6.0))
                     .rounded(px(99.0))
-                    .bg(rgb(0x2563eb)),
+                    .bg(accent_border()),
             )
             .when(show_ticks && max_c > 1 && max_c <= 40, |d| {
                 d.children((0..=max_c).map(|step| {
@@ -498,9 +507,9 @@ impl EmdBoardView {
                         .w(px(1.0))
                         .h(px(4.0))
                         .bg(if step <= self.cursor {
-                            rgb(0x93c5fd)
+                            accent_border()
                         } else {
-                            rgb(0xcbd5e1)
+                            text_muted()
                         })
                 }))
             })
@@ -512,9 +521,9 @@ impl EmdBoardView {
                     .w(px(12.0))
                     .h(px(12.0))
                     .rounded(px(99.0))
-                    .bg(rgb(0x2563eb))
+                    .bg(accent_border())
                     .border_2()
-                    .border_color(rgb(0xffffff))
+                    .border_color(surface_bg())
                     .shadow_sm(),
             )
             .child(
@@ -1301,6 +1310,10 @@ impl EmdBoardView {
                 self.settings_open = false;
                 self.start_inline_edit(EditTarget::BoardTitle, self.state.title.clone(), cx);
             }
+            SettingsAction::ThemeSet(mode) => {
+                self.theme_mode = mode;
+                cx.notify();
+            }
             SettingsAction::ScaleDelta(d) => {
                 self.config.scale = (self.config.scale + d).clamp(0.2, 3.0);
                 self.recompute_layout();
@@ -1367,6 +1380,73 @@ impl EmdBoardView {
                 self.export_file(ExportKind::EventsJson, cx);
                 #[cfg(target_arch = "wasm32")]
                 self.export_markdown_wasm_disabled();
+            }
+        }
+    }
+
+    fn handle_ast_action(&mut self, action: AstAction, cx: &mut Context<Self>) {
+        match action {
+            AstAction::Scroll { dx, dy } => {
+                let md = state_to_emd_markdown(&self.state);
+                let line_count = md.split('\n').count();
+                self.ast_state.scroll_x += dx;
+                self.ast_state.scroll_y += dy;
+                self.ast_state.clamp_scroll(line_count);
+                cx.notify();
+            }
+            AstAction::StartSelect {
+                win_x,
+                win_y,
+                click_count,
+                shift,
+            } => {
+                let md = state_to_emd_markdown(&self.state);
+                let (row, col) = self.ast_state.hit_test(win_x, win_y, &md);
+                if shift && self.ast_state.sel_anchor.is_some() {
+                    self.ast_state.sel_head = Some((row, col));
+                } else if click_count >= 3 {
+                    let line_len = md.split('\n').nth(row).map_or(0, str::len);
+                    self.ast_state.sel_anchor = Some((row, 0));
+                    self.ast_state.sel_head = Some((row, line_len));
+                    self.ast_state.selecting = false;
+                } else if click_count == 2 {
+                    let line = md.split('\n').nth(row).unwrap_or("");
+                    let (lo, hi) = word_bounds_at(line, col);
+                    self.ast_state.sel_anchor = Some((row, lo));
+                    self.ast_state.sel_head = Some((row, hi));
+                    self.ast_state.selecting = false;
+                } else {
+                    self.ast_state.sel_anchor = Some((row, col));
+                    self.ast_state.sel_head = Some((row, col));
+                    self.ast_state.selecting = true;
+                }
+                cx.notify();
+            }
+            AstAction::CopySelection => {
+                let md = state_to_emd_markdown(&self.state);
+                if let Some(sel) = self.ast_state.extract_selected_text(&md) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(sel));
+                    self.export_toast = Some("Copied selection to clipboard".to_string());
+                    cx.notify();
+                }
+            }
+            AstAction::CopyAll => {
+                let md = state_to_emd_markdown(&self.state);
+                cx.write_to_clipboard(ClipboardItem::new_string(md));
+                self.export_toast = Some("Copied EMD.md to clipboard".to_string());
+                cx.notify();
+            }
+            AstAction::ExportMarkdown => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.export_file(ExportKind::Markdown, cx);
+                #[cfg(target_arch = "wasm32")]
+                self.export_markdown_wasm_disabled();
+            }
+            AstAction::Close => {
+                self.ast_open = false;
+                self.ast_state.selecting = false;
+                self.maybe_collapse_header();
+                cx.notify();
             }
         }
     }
@@ -1803,9 +1883,9 @@ impl EmdBoardView {
                         d.px(px(4.0))
                             .py(px(1.0))
                             .rounded(px(3.0))
-                            .bg(rgb(0xffffff))
+                            .bg(surface_bg())
                             .border_1()
-                            .border_color(rgb(0x2563eb))
+                            .border_color(accent_border())
                     })
                     .when(self.editing, |d| {
                         let tgt = title_target.clone();
@@ -1862,18 +1942,18 @@ impl EmdBoardView {
                         .py(px(1.5))
                         .rounded(px(4.0))
                         .bg(if is_picker_target {
-                            rgb(0x2563eb)
+                            accent_border()
                         } else {
-                            rgb(0xffffff)
+                            surface_bg()
                         })
                         .border_1()
-                        .border_color(hsla(0.0, 0.0, 0.0, 0.16))
+                        .border_color(border_subtle())
                         .text_size(px(11.0))
                         .font_weight(gpui_kit::FontWeight::BOLD)
                         .text_color(if is_picker_target {
-                            rgb(0xffffff)
+                            rgb(0xffffff).into()
                         } else {
-                            text_primary().into()
+                            text_primary()
                         })
                         .cursor_pointer()
                         .on_mouse_down(
@@ -1906,7 +1986,7 @@ impl EmdBoardView {
                         .p(px(2.5))
                         .rounded(px(4.0))
                         .bg(if is_replaying {
-                            hsla(0.0, 0.0, 0.0, 0.10)
+                            surface_muted()
                         } else {
                             hsla(0.0, 0.0, 0.0, 0.0)
                         })
@@ -1923,7 +2003,7 @@ impl EmdBoardView {
                                 this.open_rmo_replay(card_idx, cx);
                             }),
                         )
-                        .child(paint_clock_icon(icon_sz, rgb(0x1a1a1a).into())),
+                        .child(paint_clock_icon(icon_sz, text_primary())),
                 )
             })
             .when(self.editing, |d| {
@@ -1939,18 +2019,18 @@ impl EmdBoardView {
                         .py(px(1.0))
                         .rounded(px(4.0))
                         .bg(if is_open {
-                            rgb(0x2563eb)
+                            accent_border()
                         } else {
-                            rgb(0xffffff)
+                            surface_bg()
                         })
                         .border_1()
-                        .border_color(hsla(0.0, 0.0, 0.0, 0.16))
+                        .border_color(border_subtle())
                         .text_size(px(10.5))
                         .font_weight(gpui_kit::FontWeight::BOLD)
                         .text_color(if is_open {
-                            rgb(0xffffff)
+                            rgb(0xffffff).into()
                         } else {
-                            text_primary().into()
+                            text_primary()
                         })
                         .cursor_pointer()
                         .on_mouse_down(
@@ -1980,9 +2060,9 @@ impl EmdBoardView {
                         .id(("del-card-btn", card_idx))
                         .px(px(5.0))
                         .rounded(px(99.0))
-                        .bg(hsla(0.0, 0.0, 1.0, 0.75))
+                        .bg(surface_glass())
                         .text_size(px(11.0))
-                        .text_color(rgb(0x991b1b))
+                        .text_color(err_hdr())
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -2208,9 +2288,9 @@ impl EmdBoardView {
                                 .id(("del-slc", s))
                                 .px(px(5.0))
                                 .rounded(px(4.0))
-                                .bg(rgb(0xfee2e2))
+                                .bg(err_bg())
                                 .text_size(px(10.5))
-                                .text_color(rgb(0x991b1b))
+                                .text_color(if is_dark_mode() { text_primary() } else { rgb(0x991b1b).into() })
                                 .cursor_pointer()
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -2424,7 +2504,7 @@ impl EmdBoardView {
                                 .rounded(px(6.0))
                                 .border_1()
                                 .border_color(border_subtle())
-                                .bg(rgb(0xf8fafc))
+                                .bg(surface_elevated())
                                 .flex()
                                 .flex_row()
                                 .flex_wrap()
@@ -2435,7 +2515,8 @@ impl EmdBoardView {
                                         .px(px(7.0))
                                         .py(px(3.0))
                                         .rounded(px(4.0))
-                                        .bg(rgb(0xe2e8f0))
+                                        .bg(surface_muted())
+                                        .text_color(text_primary())
                                         .text_size(px(11.0))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
                                         .cursor_pointer()
@@ -2839,8 +2920,8 @@ impl EmdBoardView {
                             .rounded(px(4.0))
                             .when(g.is_emd, |d| {
                                 d.border_1()
-                                    .border_color(rgb(0xa8c9b4))
-                                    .bg(hsla(0.38, 0.28, 0.96, 0.45))
+                                    .border_color(rmo_hdr())
+                                    .bg(rmo_bg())
                             })
                             .opacity(gwt_alpha)
                             .flex()
@@ -2853,7 +2934,7 @@ impl EmdBoardView {
                                         .mb(px(4.0))
                                         .text_size(px((10.5 * s_scale).clamp(8.5, 14.0)))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
-                                        .text_color(rgb(0x5a7a64))
+                                        .text_color(rmo_hdr())
                                         .child("EMD GWT"),
                                 )
                             })
@@ -2881,10 +2962,10 @@ impl EmdBoardView {
                                     .rounded(px(4.0))
                                     .border_1()
                                     .border_color(border_subtle())
-                                    .bg(rgb(0xf8fafc))
+                                    .bg(surface_elevated())
                                     .text_size(px(10.5))
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0x1d4ed8))
+                                    .text_color(accent_fg())
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -2982,14 +3063,14 @@ impl EmdBoardView {
                                         .id(("wfl-goal", w_idx))
                                         .px(px(5.0))
                                         .py(px(1.0))
-                                        .bg(rgb(0xffffff))
+                                        .bg(surface_bg())
                                         .text_size(px(12.5))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
                                         .text_color(text_primary())
                                         .when(w_draft.is_some(), |d| {
                                             d.rounded(px(4.0))
                                                 .border_1()
-                                                .border_color(rgb(0x2563eb))
+                                                .border_color(accent_border())
                                         })
                                         .when(self.editing, |d| {
                                             let tgt = w_target.clone();
@@ -3016,7 +3097,7 @@ impl EmdBoardView {
                                             .px(px(6.0))
                                             .py(px(1.0))
                                             .rounded(px(4.0))
-                                            .bg(rgb(0xeff6ff))
+                                            .bg(accent_bg_soft())
                                             .border_1()
                                             .border_color(wfl_blue())
                                             .text_size(px(11.0))
@@ -3056,7 +3137,7 @@ impl EmdBoardView {
                     .px(px(10.0))
                     .py(px(4.0))
                     .rounded(px(6.0))
-                    .bg(rgb(0x2563eb))
+                    .bg(accent_border())
                     .text_size(px(11.5))
                     .font_weight(gpui_kit::FontWeight::BOLD)
                     .text_color(rgb(0xffffff))
@@ -3082,9 +3163,9 @@ impl EmdBoardView {
                 .left_0()
                 .right_0()
                 .h(px(self.layout.config.wfl_h))
-                .bg(hsla(0.0, 0.0, 1.0, 0.94))
+                .bg(surface_chrome())
                 .border_b_1()
-                .border_color(hsla(0.0, 0.0, 0.0, 0.06))
+                .border_color(divider_color())
                 .children(wfl_items)
                 .into_any_element(),
         );
@@ -3101,7 +3182,7 @@ impl EmdBoardView {
                 .rounded(px(6.0))
                 .border_1()
                 .border_color(border_subtle())
-                .bg(hsla(0.0, 0.0, 1.0, 0.94))
+                .bg(surface_chrome())
                 .shadow_sm()
                 .text_size(px(11.5))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
@@ -3132,11 +3213,11 @@ impl EmdBoardView {
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(if draft.is_some() {
-                        rgb(0x2563eb).into()
+                        accent_border()
                     } else {
                         border_subtle()
                     })
-                    .bg(hsla(0.0, 0.0, 1.0, 0.94))
+                    .bg(surface_chrome())
                     .shadow_sm()
                     .text_size(px(11.5))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
@@ -3177,11 +3258,11 @@ impl EmdBoardView {
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(if draft.is_some() {
-                        rgb(0x2563eb).into()
+                        accent_border()
                     } else {
                         border_subtle()
                     })
-                    .bg(hsla(0.0, 0.0, 1.0, 0.94))
+                    .bg(surface_chrome())
                     .shadow_sm()
                     .text_size(px(11.5))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
@@ -3256,22 +3337,22 @@ impl EmdBoardView {
             .rounded(px(6.0))
             .border_1()
             .border_color(if active {
-                rgb(0x0055ff)
+                wfl_blue()
             } else {
-                border_subtle().into()
+                border_subtle()
             })
             .bg(if active {
-                rgb(0xe8f0ff)
+                accent_bg()
             } else {
-                rgb(0xffffff)
+                surface_bg()
             })
             .shadow_sm()
             .text_size(px(12.0))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .text_color(if active {
-                rgb(0x0055ff)
+                wfl_blue()
             } else {
-                text_primary().into()
+                text_primary()
             })
             .cursor_pointer()
             .child(label)
@@ -3280,20 +3361,16 @@ impl EmdBoardView {
     fn render_header_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let board_title = self.state.title.clone();
         let pin_active = self.header_pinned;
-        let pin_color = if pin_active {
-            hsla(220.0 / 360.0, 1.0, 0.50, 1.0)
-        } else {
-            hsla(215.0 / 360.0, 0.20, 0.35, 1.0)
-        };
-        let burger_active_color = hsla(220.0 / 360.0, 1.0, 0.50, 1.0);
+        let pin_color = if pin_active { wfl_blue() } else { text_muted() };
+        let burger_active_color = wfl_blue();
         let burger_btn = div()
             .id("hud-burger-expanded")
             .w(px(30.0))
             .h(px(28.0))
             .rounded(px(6.0))
             .border_1()
-            .border_color(rgb(0x0055ff))
-            .bg(rgb(0xe8f0ff))
+            .border_color(wfl_blue())
+            .bg(accent_bg())
             .flex()
             .items_center()
             .justify_center()
@@ -3304,6 +3381,7 @@ impl EmdBoardView {
                     cx.stop_propagation();
                     this.header_open = false;
                     this.header_pinned = false;
+                    this.header_dismissed_top = true;
                     this.settings_open = false;
                     this.history_open = false;
                     this.history_list_open = false;
@@ -3364,14 +3442,14 @@ impl EmdBoardView {
             .rounded(px(6.0))
             .border_1()
             .border_color(if pin_active {
-                rgb(0x0055ff)
+                wfl_blue()
             } else {
-                border_subtle().into()
+                border_subtle()
             })
             .bg(if pin_active {
-                rgb(0xe8f0ff)
+                accent_bg()
             } else {
-                rgb(0xffffff)
+                surface_bg()
             })
             .flex()
             .items_center()
@@ -3396,7 +3474,7 @@ impl EmdBoardView {
             .h(px(HEADER_BAR_H))
             .flex_shrink(0.0)
             .px(px(8.0))
-            .bg(rgb(0xffffff))
+            .bg(surface_bg())
             .border_b_1()
             .border_color(border_subtle())
             .shadow_sm()
@@ -3485,14 +3563,14 @@ impl EmdBoardView {
                                 .rounded(px(6.0))
                                 .border_1()
                                 .border_color(if self.history_list_open {
-                                    rgb(0x0055ff)
+                                    wfl_blue()
                                 } else {
-                                    border_subtle().into()
+                                    border_subtle()
                                 })
                                 .bg(if self.history_list_open {
-                                    rgb(0xe8f0ff)
+                                    accent_bg()
                                 } else {
-                                    rgb(0xf8fafc)
+                                    surface_elevated()
                                 })
                                 .flex()
                                 .flex_row()
@@ -3665,7 +3743,7 @@ impl EmdBoardView {
                 .rounded(px(6.0))
                 .border_1()
                 .border_color(border_subtle())
-                .bg(rgb(0xffffff))
+                .bg(surface_bg())
                 .shadow_sm()
                 .flex()
                 .items_center()
@@ -3676,10 +3754,11 @@ impl EmdBoardView {
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.header_open = true;
+                        this.header_dismissed_top = false;
                         cx.notify();
                     }),
                 )
-                .child(paint_burger_icon(text_primary().into()));
+                .child(paint_burger_icon(text_primary()));
             out.push(burger.into_any_element());
         }
 
@@ -3694,8 +3773,8 @@ impl EmdBoardView {
                         .py(px(6.0))
                         .rounded(px(6.0))
                         .border_1()
-                        .border_color(rgb(0x2563eb))
-                        .bg(rgb(0xffffff))
+                        .border_color(accent_border())
+                        .bg(surface_bg())
                         .shadow_md()
                         .text_size(px(12.0))
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
@@ -3740,7 +3819,7 @@ impl EmdBoardView {
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(border_subtle())
-                .bg(hsla(0.0, 0.0, 1.0, 0.96))
+                .bg(surface_chrome())
                 .shadow_md()
                 .flex()
                 .flex_row()
@@ -3753,7 +3832,7 @@ impl EmdBoardView {
                         .px(px(9.0))
                         .py(px(4.0))
                         .rounded(px(6.0))
-                        .bg(rgb(0x2563eb))
+                        .bg(accent_border())
                         .text_size(px(11.5))
                         .font_weight(gpui_kit::FontWeight::BOLD)
                         .text_color(rgb(0xffffff))
@@ -3827,7 +3906,7 @@ impl EmdBoardView {
                     .rounded(px(8.0))
                     .border_1()
                     .border_color(border_subtle())
-                    .bg(hsla(0.0, 0.0, 1.0, 0.96))
+                    .bg(surface_chrome())
                     .shadow_sm()
                     .flex()
                     .flex_col()
@@ -3906,12 +3985,12 @@ impl EmdBoardView {
                         .px(px(7.0))
                         .py(px(3.5))
                         .rounded(px(4.0))
-                        .bg(if is_cur { rgb(0xe8f0ff) } else { rgb(0xf8fafc) })
+                        .bg(if is_cur { accent_bg() } else { surface_elevated() })
                         .border_1()
                         .border_color(if is_cur {
-                            rgb(0x2563eb).into()
+                            accent_border()
                         } else {
-                            hsla(0.0, 0.0, 0.0, 0.06)
+                            divider_color()
                         })
                         .flex()
                         .flex_row()
@@ -3932,7 +4011,7 @@ impl EmdBoardView {
                                 .text_size(px(10.5))
                                 .font_weight(gpui_kit::FontWeight::BOLD)
                                 .text_color(if is_cur {
-                                    rgb(0x1d4ed8).into()
+                                    accent_fg()
                                 } else {
                                     text_muted()
                                 })
@@ -3963,8 +4042,9 @@ impl EmdBoardView {
                     .p(px(10.0))
                     .rounded(px(8.0))
                     .border_1()
-                    .border_color(rgb(0x94a3b8))
-                    .bg(rgb(0xffffff))
+                    .border_color(popover_border())
+                    .bg(surface_bg())
+                    .text_color(text_primary())
                     .shadow_lg()
                     .flex()
                     .flex_col()
@@ -4040,6 +4120,7 @@ impl EmdBoardView {
                 SettingsViewData {
                     title: self.state.title.clone(),
                     store_label: self.store_label.clone(),
+                    theme_mode: self.theme_mode,
                     scale: self.config.scale,
                     tile: self.config.tile,
                     focus_fade: self.focus_fade,
@@ -4079,24 +4160,13 @@ impl EmdBoardView {
             let md = state_to_emd_markdown(&self.state);
             header_popovers.push(render_ast_popover(
                 md,
+                &self.ast_state,
+                self.viewport_h + self.header_offset_y(),
                 native_export_enabled,
                 cx,
-                |this, _window, cx| {
-                    let md_copy = state_to_emd_markdown(&this.state);
-                    cx.write_to_clipboard(ClipboardItem::new_string(md_copy));
-                    this.export_toast = Some("Copied EMD.md to clipboard".to_string());
-                    cx.notify();
-                },
-                |this, _window, cx| {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    this.export_file(ExportKind::Markdown, cx);
-                    #[cfg(target_arch = "wasm32")]
-                    let _ = (this, cx);
-                },
-                |this, _window, cx| {
-                    this.ast_open = false;
-                    this.maybe_collapse_header();
-                    cx.notify();
+                |this, act, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.handle_ast_action(act, cx);
                 },
             ));
         }
@@ -4126,8 +4196,8 @@ impl EmdBoardView {
                         .py(px(6.0))
                         .rounded(px(6.0))
                         .border_1()
-                        .border_color(rgb(0x16a34a))
-                        .bg(rgb(0xf0fdf4))
+                        .border_color(rmo_hdr())
+                        .bg(rmo_bg())
                         .shadow_md()
                         .flex()
                         .flex_row()
@@ -4135,7 +4205,7 @@ impl EmdBoardView {
                         .gap(px(8.0))
                         .text_size(px(11.5))
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0x166534))
+                        .text_color(text_primary())
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -4169,7 +4239,7 @@ impl EmdBoardView {
             .rounded(px(8.0))
             .border_1()
             .border_color(border_subtle())
-            .bg(hsla(0.0, 0.0, 1.0, 0.96))
+            .bg(surface_chrome())
             .shadow_sm()
             .flex()
             .flex_row()
@@ -4262,6 +4332,17 @@ impl Focusable for EmdBoardView {
 
 impl Render for EmdBoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let system_dark = matches!(
+            window.appearance(),
+            gpui_kit::WindowAppearance::Dark | gpui_kit::WindowAppearance::VibrantDark
+        );
+        let dark = match self.theme_mode {
+            ThemeMode::System => system_dark,
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+        };
+        set_dark_mode(dark);
+
         let vp = window.viewport_size();
         self.viewport_w = f32::from(vp.width).max(320.0);
         self.viewport_h = (f32::from(vp.height) - self.header_offset_y()).max(200.0);
@@ -4517,7 +4598,7 @@ impl Render for EmdBoardView {
                 div()
                     .p(px(8.0))
                     .rounded(px(5.0))
-                    .bg(rgb(0xf8fafc))
+                    .bg(surface_elevated())
                     .text_size(px(11.5))
                     .text_color(text_muted())
                     .child(empty_hint)
@@ -4546,11 +4627,15 @@ impl Render for EmdBoardView {
                             .rounded(px(5.0))
                             .border_1()
                             .border_color(if checked {
-                                rgb(0x2563eb).into()
+                                accent_border()
                             } else {
                                 border_subtle()
                             })
-                            .bg(if checked { rgb(0xeff6ff) } else { rgb(0xf8fafc) })
+                            .bg(if checked {
+                                accent_bg_soft()
+                            } else {
+                                surface_elevated()
+                            })
                             .flex()
                             .flex_row()
                             .items_center()
@@ -4569,7 +4654,7 @@ impl Render for EmdBoardView {
                                     .text_size(px(12.5))
                                     .font_weight(gpui_kit::FontWeight::BOLD)
                                     .text_color(if checked {
-                                        rgb(0x1d4ed8).into()
+                                        accent_fg()
                                     } else {
                                         text_muted()
                                     })
@@ -4580,7 +4665,7 @@ impl Render for EmdBoardView {
                                     .px(px(4.0))
                                     .py(px(1.0))
                                     .rounded(px(3.0))
-                                    .bg(rgb(0xe2e8f0))
+                                    .bg(surface_muted())
                                     .text_size(px(10.0))
                                     .font_weight(gpui_kit::FontWeight::BOLD)
                                     .text_color(text_muted())
@@ -4621,8 +4706,9 @@ impl Render for EmdBoardView {
                         .p(px(10.0))
                         .rounded(px(8.0))
                         .border_1()
-                        .border_color(rgb(0x94a3b8))
-                        .bg(rgb(0xffffff))
+                        .border_color(popover_border())
+                        .bg(surface_bg())
+                        .text_color(text_primary())
                         .shadow_lg()
                         .flex()
                         .flex_col()
@@ -4647,7 +4733,7 @@ impl Render for EmdBoardView {
                                         .px(px(7.0))
                                         .py(px(2.0))
                                         .rounded(px(4.0))
-                                        .bg(rgb(0xe2e8f0))
+                                        .bg(surface_muted())
                                         .text_size(px(11.0))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
                                         .cursor_pointer()
@@ -4690,12 +4776,36 @@ impl Render for EmdBoardView {
                 let win_y = f32::from(ev.position.y);
                 this.last_window_mouse_y = win_y;
                 this.hover_pointer = (win_x, win_y - this.header_offset_y());
-                if this.header_open
+                if win_y > HEADER_BAR_H {
+                    this.header_dismissed_top = false;
+                }
+                if !this.header_visible()
+                    && !this.header_dismissed_top
+                    && !this.panning
+                    && this.active_replay.is_none()
+                    && win_y <= 8.0
+                {
+                    this.header_open = true;
+                    cx.notify();
+                } else if this.header_open
                     && !this.header_pinned
                     && !this.has_header_popover_open()
                     && win_y > HEADER_BAR_H
                 {
                     this.header_open = false;
+                    cx.notify();
+                }
+                if this.ast_open && this.ast_state.selecting {
+                    let md = state_to_emd_markdown(&this.state);
+                    let (_, vy, _, vh) = this.ast_state.viewport_rect.get();
+                    if win_y < vy + 8.0 {
+                        this.ast_state.scroll_y -= 16.0;
+                    } else if win_y > vy + vh - 8.0 {
+                        this.ast_state.scroll_y += 16.0;
+                    }
+                    this.ast_state.clamp_scroll(md.split('\n').count());
+                    let pos = this.ast_state.hit_test(win_x, win_y, &md);
+                    this.ast_state.sel_head = Some(pos);
                     cx.notify();
                 }
                 if this.panning {
@@ -4745,6 +4855,7 @@ impl Render for EmdBoardView {
                 cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
                     this.history_dragging = None;
                     this.panning = false;
+                    this.ast_state.selecting = false;
                     if let Some(ar) = &mut this.active_replay {
                         ar.dragging = false;
                     }
@@ -4788,6 +4899,7 @@ impl Render for EmdBoardView {
                     this.settings_open = false;
                     this.help_open = false;
                     this.ast_open = false;
+                    this.ast_state.selecting = false;
                     this.maybe_collapse_header();
                     cx.notify();
                 }),
@@ -4885,6 +4997,45 @@ impl Render for EmdBoardView {
                     }
                     return;
                 }
+                if this.ast_open && this.inline_edit.is_none() && this.card_editor.is_none() {
+                    let cmd = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+                    match key {
+                        "c" if cmd => {
+                            let md = state_to_emd_markdown(&this.state);
+                            if let Some(sel) = this.ast_state.extract_selected_text(&md) {
+                                cx.write_to_clipboard(ClipboardItem::new_string(sel));
+                                this.export_toast = Some("Copied selection to clipboard".to_string());
+                            } else {
+                                cx.write_to_clipboard(ClipboardItem::new_string(md));
+                                this.export_toast = Some("Copied EMD.md to clipboard".to_string());
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        "a" if cmd => {
+                            let md = state_to_emd_markdown(&this.state);
+                            this.ast_state.select_all(&md);
+                            cx.notify();
+                            return;
+                        }
+                        "up" | "down" | "pageup" | "pagedown" => {
+                            let md = state_to_emd_markdown(&this.state);
+                            let line_count = md.split('\n').count();
+                            let (_, _, _, vh) = this.ast_state.viewport_rect.get();
+                            let step = match key {
+                                "up" => -36.0,
+                                "down" => 36.0,
+                                "pageup" => -(vh * 0.8).max(90.0),
+                                _ => (vh * 0.8).max(90.0),
+                            };
+                            this.ast_state.scroll_y += step;
+                            this.ast_state.clamp_scroll(line_count);
+                            cx.notify();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 match key {
                     "escape" => {
                         this.connect_picker_card_id = None;
@@ -4899,6 +5050,7 @@ impl Render for EmdBoardView {
                         this.settings_open = false;
                         this.help_open = false;
                         this.ast_open = false;
+                        this.ast_state.selecting = false;
                         this.maybe_collapse_header();
                         cx.notify();
                     }

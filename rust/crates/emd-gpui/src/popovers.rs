@@ -1,11 +1,18 @@
-use crate::theme::{border_subtle, card_colors, map_bg, map_fg, text_muted, text_primary};
+use crate::theme::{
+    ThemeMode, accent_bg, accent_bg_soft, accent_border, accent_border_soft, accent_fg,
+    border_subtle, card_colors, divider_color, map_bg, map_fg, popover_border, selection_bg,
+    surface_bg, surface_elevated, text_muted, text_primary, wfl_blue,
+};
 use emd_core::BoardState;
 use emd_layout::BoardLayout;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    Styled, Window, deferred, div, hsla, px, rgb,
+    AnyElement, Bounds, Context, Font, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine,
+    Styled, TextAlign, TextRun, Window, canvas, deferred, div, fill, px, size,
 };
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 #[derive(Clone)]
 pub struct ClippedCueItem {
@@ -170,8 +177,8 @@ pub fn render_unlock_bar<V: Render + 'static>(
         .items_center()
         .rounded(px(6.0))
         .border_1()
-        .border_color(rgb(0x8ab4f8))
-        .bg(rgb(0xe8f0ff))
+        .border_color(accent_border_soft())
+        .bg(accent_bg())
         .shadow_sm()
         .overflow_hidden()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -182,10 +189,10 @@ pub fn render_unlock_bar<V: Render + 'static>(
                     .px(px(7.0))
                     .py(px(4.0))
                     .border_r_1()
-                    .border_color(rgb(0xbcd3fa))
+                    .border_color(accent_border_soft())
                     .text_size(px(13.0))
-                    .font_weight(gpui_kit::FontWeight::BOLD)
-                    .text_color(rgb(0x0055ff))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(wfl_blue())
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -203,8 +210,8 @@ pub fn render_unlock_bar<V: Render + 'static>(
                 .px(px(8.0))
                 .py(px(4.0))
                 .text_size(px(12.0))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(rgb(0x0044cc))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(accent_fg())
                 .cursor_pointer()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -222,10 +229,10 @@ pub fn render_unlock_bar<V: Render + 'static>(
                     .px(px(7.0))
                     .py(px(4.0))
                     .border_l_1()
-                    .border_color(rgb(0xbcd3fa))
+                    .border_color(accent_border_soft())
                     .text_size(px(13.0))
-                    .font_weight(gpui_kit::FontWeight::BOLD)
-                    .text_color(rgb(0x0055ff))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(wfl_blue())
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -282,8 +289,9 @@ pub fn render_help_popover<V: Render + 'static>(
             .p(px(12.0))
             .rounded(px(8.0))
             .border_1()
-            .border_color(rgb(0x94a3b8))
-            .bg(rgb(0xffffff))
+            .border_color(popover_border())
+            .bg(surface_bg())
+            .text_color(text_primary())
             .shadow_lg()
             .flex()
             .flex_col()
@@ -358,7 +366,7 @@ pub fn render_help_popover<V: Render + 'static>(
                                     .py(px(2.0))
                                     .rounded(px(3.0))
                                     .border_1()
-                                    .border_color(rgb(0xe8d56a))
+                                    .border_color(map_fg())
                                     .bg(map_bg())
                                     .flex()
                                     .justify_center()
@@ -397,16 +405,369 @@ pub fn render_help_popover<V: Render + 'static>(
     .into_any_element()
 }
 
+pub const AST_GUTTER_W: f32 = 42.0;
+pub const AST_PAD_X: f32 = 8.0;
+pub const AST_PAD_Y: f32 = 6.0;
+pub const AST_LINE_H: f32 = 18.0;
+pub const AST_FONT_SIZE: f32 = 11.5;
+
+#[derive(Clone)]
+pub struct AstViewerState {
+    pub scroll_y: f32,
+    pub scroll_x: f32,
+    pub sel_anchor: Option<(usize, usize)>,
+    pub sel_head: Option<(usize, usize)>,
+    pub selecting: bool,
+    pub max_line_px: Rc<Cell<f32>>,
+    pub viewport_rect: Rc<Cell<(f32, f32, f32, f32)>>,
+    pub shaped_lines: Rc<RefCell<Vec<(usize, ShapedLine)>>>,
+}
+
+impl Default for AstViewerState {
+    fn default() -> Self {
+        Self {
+            scroll_y: 0.0,
+            scroll_x: 0.0,
+            sel_anchor: None,
+            sel_head: None,
+            selecting: false,
+            max_line_px: Rc::new(Cell::new(0.0)),
+            viewport_rect: Rc::new(Cell::new((0.0, 0.0, 560.0, 360.0))),
+            shaped_lines: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+}
+
+fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut b = idx.min(s.len());
+    while b > 0 && !s.is_char_boundary(b) {
+        b -= 1;
+    }
+    b
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+pub fn word_bounds_at(line: &str, byte: usize) -> (usize, usize) {
+    let len = line.len();
+    if len == 0 {
+        return (0, 0);
+    }
+    let bytes = line.as_bytes();
+    let mut idx = clamp_char_boundary(line, byte);
+    if idx == len {
+        idx = idx.saturating_sub(1);
+    }
+    if !is_word_byte(bytes[idx]) {
+        return (idx, (idx + 1).min(len));
+    }
+    let mut start = idx;
+    while start > 0 && is_word_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < len && is_word_byte(bytes[end]) {
+        end += 1;
+    }
+    (clamp_char_boundary(line, start), clamp_char_boundary(line, end))
+}
+
+impl AstViewerState {
+    pub fn clamp_scroll(&mut self, line_count: usize) {
+        let (_, _, vw, vh) = self.viewport_rect.get();
+        let content_h = (line_count as f32) * AST_LINE_H + AST_PAD_Y * 2.0;
+        let max_y = (content_h - vh).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, max_y);
+
+        let content_w = self.max_line_px.get() + AST_GUTTER_W + AST_PAD_X * 2.0 + 16.0;
+        let max_x = (content_w - vw).max(0.0);
+        self.scroll_x = self.scroll_x.clamp(0.0, max_x);
+    }
+
+    pub fn ordered_selection(&self) -> Option<((usize, usize), (usize, usize))> {
+        let a = self.sel_anchor?;
+        let b = self.sel_head?;
+        if a <= b { Some((a, b)) } else { Some((b, a)) }
+    }
+
+    pub fn has_non_empty_selection(&self) -> bool {
+        matches!(self.ordered_selection(), Some((a, b)) if a != b)
+    }
+
+    pub fn select_all(&mut self, markdown: &str) {
+        let lines: Vec<&str> = markdown.split('\n').collect();
+        if lines.is_empty() {
+            self.sel_anchor = None;
+            self.sel_head = None;
+            return;
+        }
+        let last_row = lines.len() - 1;
+        let last_col = lines[last_row].len();
+        self.sel_anchor = Some((0, 0));
+        self.sel_head = Some((last_row, last_col));
+    }
+
+    pub fn extract_selected_text(&self, markdown: &str) -> Option<String> {
+        let ((s_row, s_col), (e_row, e_col)) = self.ordered_selection()?;
+        if (s_row, s_col) == (e_row, e_col) {
+            return None;
+        }
+        let lines: Vec<&str> = markdown.split('\n').collect();
+        if s_row >= lines.len() {
+            return None;
+        }
+        let e_row = e_row.min(lines.len() - 1);
+        if s_row == e_row {
+            let line = lines[s_row];
+            let a = clamp_char_boundary(line, s_col);
+            let b = clamp_char_boundary(line, e_col);
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            return Some(line[lo..hi].to_string());
+        }
+        let mut out = String::new();
+        let first = lines[s_row];
+        out.push_str(&first[clamp_char_boundary(first, s_col)..]);
+        for row in (s_row + 1)..e_row {
+            out.push('\n');
+            out.push_str(lines[row]);
+        }
+        out.push('\n');
+        let last = lines[e_row];
+        out.push_str(&last[..clamp_char_boundary(last, e_col)]);
+        Some(out)
+    }
+
+    pub fn hit_test(&self, win_x: f32, win_y: f32, markdown: &str) -> (usize, usize) {
+        let (vx, vy, _vw, _vh) = self.viewport_rect.get();
+        let lines: Vec<&str> = markdown.split('\n').collect();
+        if lines.is_empty() {
+            return (0, 0);
+        }
+        let row_f = (win_y - vy - AST_PAD_Y + self.scroll_y) / AST_LINE_H;
+        let row = (row_f.floor() as isize).clamp(0, lines.len() as isize - 1) as usize;
+        let local_x = (win_x - (vx + AST_GUTTER_W + AST_PAD_X - self.scroll_x)).max(0.0);
+        let shaped_ref = self.shaped_lines.borrow();
+        let col = if let Some((_, shaped)) = shaped_ref.iter().find(|(idx, _)| *idx == row) {
+            clamp_char_boundary(lines[row], shaped.closest_index_for_x(px(local_x)))
+        } else {
+            let char_approx = (local_x / 6.9).round().max(0.0) as usize;
+            let byte = lines[row]
+                .char_indices()
+                .nth(char_approx)
+                .map(|(i, _)| i)
+                .unwrap_or(lines[row].len());
+            clamp_char_boundary(lines[row], byte)
+        };
+        (row, col)
+    }
+}
+
+pub enum AstAction {
+    Scroll { dx: f32, dy: f32 },
+    StartSelect { win_x: f32, win_y: f32, click_count: usize, shift: bool },
+    CopySelection,
+    CopyAll,
+    ExportMarkdown,
+    Close,
+}
+
 pub fn render_ast_popover<V: Render + 'static>(
     markdown: String,
+    ast: &AstViewerState,
+    viewport_h: f32,
     native_export_enabled: bool,
     cx: &mut Context<V>,
-    on_copy: impl Fn(&mut V, &mut Window, &mut Context<V>) + Copy + 'static,
-    on_export_md: impl Fn(&mut V, &mut Window, &mut Context<V>) + Copy + 'static,
-    on_close: impl Fn(&mut V, &mut Window, &mut Context<V>) + Copy + 'static,
+    on_action: impl Fn(&mut V, AstAction, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
-    let preview: String = markdown.lines().take(28).collect::<Vec<_>>().join("\n");
-    let line_count = markdown.lines().count();
+    let lines: Vec<String> = markdown.split('\n').map(ToOwned::to_owned).collect();
+    let line_count = lines.len();
+    let has_sel = ast.has_non_empty_selection();
+    let vp_h = (viewport_h - 150.0).clamp(240.0, 540.0);
+    let scroll_y = ast.scroll_y;
+    let scroll_x = ast.scroll_x;
+    let selection = ast.ordered_selection();
+    let viewport_rect_cell = ast.viewport_rect.clone();
+    let shaped_cache = ast.shaped_lines.clone();
+    let max_line_cell = ast.max_line_px.clone();
+
+    let fg_text = text_primary();
+    let fg_muted = text_muted();
+    let gutter_bg = surface_elevated();
+    let rule_col = border_subtle();
+    let sel_bg = selection_bg();
+    let thumb_col = popover_border();
+
+    let code_canvas = canvas(
+        move |bounds: Bounds<Pixels>, window: &mut Window, _cx| {
+            let vx = f32::from(bounds.origin.x);
+            let vy = f32::from(bounds.origin.y);
+            let vw = f32::from(bounds.size.width).max(1.0);
+            let vh = f32::from(bounds.size.height).max(1.0);
+            viewport_rect_cell.set((vx, vy, vw, vh));
+
+            let base_font = window.text_style().font();
+            let mono_font = Font {
+                family: "monospace".into(),
+                ..base_font
+            };
+
+            let first = ((scroll_y - AST_PAD_Y) / AST_LINE_H).floor().max(0.0) as usize;
+            let last = (((scroll_y + vh - AST_PAD_Y) / AST_LINE_H).ceil().max(0.0) as usize)
+                .min(lines.len().saturating_sub(1));
+
+            let mut max_w = max_line_cell.get();
+            let mut shaped_vis = Vec::with_capacity(last.saturating_sub(first) + 1);
+            let mut shaped_nums = Vec::with_capacity(last.saturating_sub(first) + 1);
+
+            if !lines.is_empty() && first <= last {
+                for row in first..=last {
+                    let line_str = &lines[row];
+                    let run = TextRun {
+                        len: line_str.len(),
+                        font: mono_font.clone(),
+                        color: fg_text,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = window.text_system().shape_line(
+                        line_str.clone().into(),
+                        px(AST_FONT_SIZE),
+                        &[run],
+                        None,
+                    );
+                    max_w = max_w.max(f32::from(shaped.width));
+                    shaped_vis.push((row, shaped));
+
+                    let num_s = format!("{:>4}", row + 1);
+                    let num_run = TextRun {
+                        len: num_s.len(),
+                        font: mono_font.clone(),
+                        color: fg_muted,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let num_shaped = window.text_system().shape_line(
+                        num_s.into(),
+                        px(10.5),
+                        &[num_run],
+                        None,
+                    );
+                    shaped_nums.push((row, num_shaped));
+                }
+            }
+            max_line_cell.set(max_w);
+            *shaped_cache.borrow_mut() = shaped_vis.clone();
+            (shaped_vis, shaped_nums)
+        },
+        move |bounds: Bounds<Pixels>, (shaped_vis, shaped_nums), window: &mut Window, cx| {
+            let vx = f32::from(bounds.origin.x);
+            let vy = f32::from(bounds.origin.y);
+            let vw = f32::from(bounds.size.width);
+            let vh = f32::from(bounds.size.height);
+
+            let code_x = vx + AST_GUTTER_W + AST_PAD_X - scroll_x;
+
+            // Selection highlights behind text
+            if let Some(((s_row, s_col), (e_row, e_col))) = selection
+                && (s_row, s_col) != (e_row, e_col)
+            {
+                for (row, shaped) in &shaped_vis {
+                    if *row < s_row || *row > e_row {
+                        continue;
+                    }
+                    let y = vy + AST_PAD_Y + (*row as f32) * AST_LINE_H - scroll_y;
+                    let start_x = if *row == s_row {
+                        code_x + f32::from(shaped.x_for_index(s_col))
+                    } else {
+                        code_x
+                    };
+                    let end_x = if *row == e_row {
+                        code_x + f32::from(shaped.x_for_index(e_col))
+                    } else {
+                        code_x + f32::from(shaped.width).max(6.0) + 6.0
+                    };
+                    let clamped_x0 = start_x.max(vx + AST_GUTTER_W + 1.0);
+                    let clamped_x1 = end_x.min(vx + vw - 6.0);
+                    if clamped_x1 > clamped_x0 {
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: Point::new(px(clamped_x0), px(y)),
+                                size: size(px(clamped_x1 - clamped_x0), px(AST_LINE_H)),
+                            },
+                            sel_bg,
+                        ));
+                    }
+                }
+            }
+
+            // Code lines first so any horizontally-scrolled overflow gets covered by the opaque gutter
+            for (row, shaped) in &shaped_vis {
+                let y = vy + AST_PAD_Y + (*row as f32) * AST_LINE_H - scroll_y;
+                if y + AST_LINE_H < vy || y > vy + vh {
+                    continue;
+                }
+                let _ = shaped.paint(
+                    Point::new(px(code_x), px(y)),
+                    px(AST_LINE_H),
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+
+            // Opaque gutter background + separator + line numbers on top
+            window.paint_quad(fill(
+                Bounds {
+                    origin: Point::new(px(vx), px(vy)),
+                    size: size(px(AST_GUTTER_W), px(vh)),
+                },
+                gutter_bg,
+            ));
+            window.paint_quad(fill(
+                Bounds {
+                    origin: Point::new(px(vx + AST_GUTTER_W), px(vy)),
+                    size: size(px(1.0), px(vh)),
+                },
+                rule_col,
+            ));
+            for (row, num_shaped) in &shaped_nums {
+                let y = vy + AST_PAD_Y + (*row as f32) * AST_LINE_H - scroll_y;
+                if y + AST_LINE_H < vy || y > vy + vh {
+                    continue;
+                }
+                let _ = num_shaped.paint(
+                    Point::new(px(vx + 4.0), px(y + 1.0)),
+                    px(AST_LINE_H),
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+
+            // Vertical scrollbar thumb
+            let total_h = (line_count as f32) * AST_LINE_H + AST_PAD_Y * 2.0;
+            if total_h > vh + 1.0 {
+                let track_h = (vh - 8.0).max(20.0);
+                let thumb_h = ((vh / total_h) * track_h).clamp(24.0, track_h);
+                let frac = (scroll_y / (total_h - vh)).clamp(0.0, 1.0);
+                let thumb_y = vy + 4.0 + frac * (track_h - thumb_h);
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: Point::new(px(vx + vw - 6.0), px(thumb_y)),
+                        size: size(px(4.0), px(thumb_h)),
+                    },
+                    thumb_col,
+                ));
+            }
+        },
+    )
+    .size_full();
 
     deferred(
         div()
@@ -414,12 +775,13 @@ pub fn render_ast_popover<V: Render + 'static>(
             .absolute()
             .left(px(10.0))
             .top(px(42.0))
-            .w(px(520.0))
+            .w(px(620.0))
             .p(px(12.0))
             .rounded(px(8.0))
             .border_1()
-            .border_color(rgb(0x94a3b8))
-            .bg(rgb(0xffffff))
+            .border_color(popover_border())
+            .bg(surface_bg())
+            .text_color(text_primary())
             .shadow_lg()
             .flex()
             .flex_col()
@@ -433,15 +795,50 @@ pub fn render_ast_popover<V: Render + 'static>(
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(13.0))
-                            .font_weight(gpui_kit::FontWeight::BOLD)
-                            .child(format!("EMD AST Markdown ({line_count} lines)")),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(format!("EMD AST Markdown ({line_count} lines)")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(text_muted())
+                                    .child("Scroll · Drag or double-click to select · Ctrl+C copies · Read-only"),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .gap(px(4.0))
+                            .when(has_sel, |d| {
+                                d.child(
+                                    div()
+                                        .id("ast-copy-sel")
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .border_1()
+                                        .border_color(accent_border())
+                                        .bg(accent_bg())
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(accent_fg())
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                on_action(this, AstAction::CopySelection, window, cx);
+                                            }),
+                                        )
+                                        .child("Copy Selection"),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("ast-copy")
@@ -449,20 +846,20 @@ pub fn render_ast_popover<V: Render + 'static>(
                                     .py(px(3.0))
                                     .rounded(px(4.0))
                                     .border_1()
-                                    .border_color(rgb(0x2563eb))
-                                    .bg(rgb(0xe8f0ff))
+                                    .border_color(accent_border())
+                                    .bg(accent_bg())
                                     .text_size(px(11.0))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0x1d4ed8))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(accent_fg())
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
-                                            on_copy(this, window, cx);
+                                            on_action(this, AstAction::CopyAll, window, cx);
                                         }),
                                     )
-                                    .child("Copy EMD.md"),
+                                    .child("Copy All"),
                             )
                             .when(native_export_enabled, |d| {
                                 d.child(
@@ -473,15 +870,15 @@ pub fn render_ast_popover<V: Render + 'static>(
                                         .rounded(px(4.0))
                                         .border_1()
                                         .border_color(border_subtle())
-                                        .bg(rgb(0xffffff))
+                                        .bg(surface_bg())
                                         .text_size(px(11.0))
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
-                                                on_export_md(this, window, cx);
+                                                on_action(this, AstAction::ExportMarkdown, window, cx);
                                             }),
                                         )
                                         .child("Save EMD.md"),
@@ -495,13 +892,14 @@ pub fn render_ast_popover<V: Render + 'static>(
                                     .rounded(px(4.0))
                                     .border_1()
                                     .border_color(border_subtle())
+                                    .bg(surface_bg())
                                     .text_size(px(11.0))
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
-                                            on_close(this, window, cx);
+                                            on_action(this, AstAction::Close, window, cx);
                                         }),
                                     )
                                     .child("×"),
@@ -510,14 +908,46 @@ pub fn render_ast_popover<V: Render + 'static>(
             )
             .child(
                 div()
-                    .p(px(8.0))
+                    .id("ast-code-viewport")
+                    .relative()
+                    .w_full()
+                    .h(px(vp_h))
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(border_subtle())
-                    .bg(rgb(0xf8fafc))
-                    .text_size(px(10.5))
-                    .text_color(text_primary())
-                    .child(preview),
+                    .bg(surface_bg())
+                    .overflow_hidden()
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            on_action(
+                                this,
+                                AstAction::StartSelect {
+                                    win_x: f32::from(ev.position.x),
+                                    win_y: f32::from(ev.position.y),
+                                    click_count: ev.click_count,
+                                    shift: ev.modifiers.shift,
+                                },
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
+                        cx.stop_propagation();
+                        let (mut dx, mut dy) = match ev.delta {
+                            ScrollDelta::Pixels(p) => (-f32::from(p.x), -f32::from(p.y)),
+                            ScrollDelta::Lines(l) => (-l.x * 28.0, -l.y * 54.0),
+                        };
+                        if ev.modifiers.shift && dx.abs() < 0.01 {
+                            dx = dy;
+                            dy = 0.0;
+                        }
+                        on_action(this, AstAction::Scroll { dx, dy }, window, cx);
+                    }))
+                    .child(code_canvas),
             ),
     )
     .with_priority(22)
@@ -527,6 +957,7 @@ pub fn render_ast_popover<V: Render + 'static>(
 pub struct SettingsViewData {
     pub title: String,
     pub store_label: String,
+    pub theme_mode: ThemeMode,
     pub scale: f32,
     pub tile: f32,
     pub focus_fade: f32,
@@ -541,6 +972,7 @@ pub struct SettingsViewData {
 #[derive(Clone, Copy)]
 pub enum SettingsAction {
     EditBoardTitle,
+    ThemeSet(ThemeMode),
     ScaleDelta(f32),
     ScaleSet(f32),
     TileDelta(f32),
@@ -574,21 +1006,21 @@ pub fn render_settings_popover<V: Render + 'static>(
             .rounded(px(4.0))
             .border_1()
             .border_color(if active {
-                rgb(0x2563eb)
+                accent_border()
             } else {
-                border_subtle().into()
+                border_subtle()
             })
             .bg(if active {
-                rgb(0xe8f0ff)
+                accent_bg()
             } else {
-                rgb(0xffffff)
+                surface_bg()
             })
             .text_size(px(10.5))
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(if active {
-                rgb(0x1d4ed8)
+                accent_fg()
             } else {
-                text_primary().into()
+                text_primary()
             })
             .cursor_pointer()
             .on_mouse_down(
@@ -613,14 +1045,14 @@ pub fn render_settings_popover<V: Render + 'static>(
             .rounded(px(4.0))
             .border_1()
             .border_color(if on {
-                rgb(0x8ab4f8)
+                accent_border_soft()
             } else {
-                border_subtle().into()
+                border_subtle()
             })
             .bg(if on {
-                rgb(0xf0f6ff)
+                accent_bg_soft()
             } else {
-                rgb(0xffffff)
+                surface_bg()
             })
             .flex()
             .flex_row()
@@ -647,6 +1079,20 @@ pub fn render_settings_popover<V: Render + 'static>(
         SettingsAction::EditBoardTitle,
         cx,
     );
+    let theme_btns: Vec<AnyElement> = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mode)| {
+            small_btn(
+                ("set-theme", i),
+                mode.label().into(),
+                data.theme_mode == mode,
+                SettingsAction::ThemeSet(mode),
+                cx,
+            )
+            .into_any_element()
+        })
+        .collect();
     let b_s_dn = small_btn(("scale-dn", 1), "−".into(), false, SettingsAction::ScaleDelta(-0.1), cx);
     let b_s_100 = small_btn(("scale-100", 1), "100%".into(), (data.scale - 1.0).abs() < 0.04, SettingsAction::ScaleSet(1.0), cx);
     let b_s_up = small_btn(("scale-up", 1), "+".into(), false, SettingsAction::ScaleDelta(0.1), cx);
@@ -707,8 +1153,9 @@ pub fn render_settings_popover<V: Render + 'static>(
             .p(px(10.0))
             .rounded(px(8.0))
             .border_1()
-            .border_color(rgb(0x94a3b8))
-            .bg(rgb(0xffffff))
+            .border_color(popover_border())
+            .bg(surface_bg())
+            .text_color(text_primary())
             .shadow_lg()
             .flex()
             .flex_col()
@@ -733,6 +1180,15 @@ pub fn render_settings_popover<V: Render + 'static>(
                     .text_size(px(10.5))
                     .text_color(text_muted())
                     .child(format!("Store: {}", data.store_label)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_size(px(11.5)).child("Theme"))
+                    .child(div().flex().flex_row().gap(px(4.0)).children(theme_btns)),
             )
             .child(
                 div()
@@ -771,7 +1227,7 @@ pub fn render_settings_popover<V: Render + 'static>(
             .child(
                 div()
                     .border_t_1()
-                    .border_color(hsla(0.0, 0.0, 0.0, 0.08))
+                    .border_color(divider_color())
                     .pt(px(6.0))
                     .flex()
                     .flex_col()
@@ -799,7 +1255,7 @@ pub fn render_settings_popover<V: Render + 'static>(
                 d.child(
                     div()
                         .border_t_1()
-                        .border_color(hsla(0.0, 0.0, 0.0, 0.08))
+                        .border_color(divider_color())
                         .pt(px(6.0))
                         .flex()
                         .flex_col()

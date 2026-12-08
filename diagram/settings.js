@@ -7,12 +7,46 @@
   const FADE_KEY = 'emd-focus-fade';
   const TILE_KEY = 'emd-tile';
   const SCALE_KEY = 'emd-scale';
+  const THEME_KEY = 'emd-theme';
   const HOVER_CONNECTORS_KEY = 'emd-hover-connectors';
   const HOVER_VALUES_KEY = 'emd-hover-values';
   const HOVER_CARDS_KEY = 'emd-hover-cards';
   const HOVER_CLIPPED_ENDS_KEY = 'emd-hover-clipped-ends';
   const HOVER_DELAY_KEY = 'emd-hover-delay';
+  const THEME_DEFAULT = 'system';
   const FADE_DEFAULT = 0.2;
+
+  function normalizeTheme(mode) {
+    return mode === 'light' || mode === 'dark' || mode === 'system' ? mode : THEME_DEFAULT;
+  }
+  function systemPrefersDark() {
+    try {
+      return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    } catch {
+      return false;
+    }
+  }
+  function resolveTheme(mode) {
+    const m = normalizeTheme(mode);
+    if (m === 'light' || m === 'dark') return m;
+    return systemPrefersDark() ? 'dark' : 'light';
+  }
+  function readTheme() {
+    try {
+      return normalizeTheme(localStorage.getItem(THEME_KEY));
+    } catch {
+      return THEME_DEFAULT;
+    }
+  }
+  function applyTheme(mode) {
+    const norm = normalizeTheme(mode);
+    const resolved = resolveTheme(norm);
+    const root = document.documentElement;
+    root.dataset.theme = norm;
+    root.dataset.themeResolved = resolved;
+    return norm;
+  }
+  applyTheme(readTheme());
   const TILE_DEFAULT = 16;
   const TILE_MIN = 4;
   const TILE_MAX = 32;
@@ -201,6 +235,7 @@
 
   function getViewPrefs() {
     return {
+      theme: readTheme(),
       scale: readNum(SCALE_KEY, SCALE_DEFAULT),
       fade: readNum(FADE_KEY, FADE_DEFAULT),
       tile: readNum(TILE_KEY, TILE_DEFAULT),
@@ -241,6 +276,12 @@
     const hdOut = document.getElementById('emd-hover-delay-out');
     if (hdInput) hdInput.value = String(prefs.hoverDelay);
     if (hdOut) hdOut.textContent = delayLabel(prefs.hoverDelay);
+    const curTheme = normalizeTheme(prefs.theme);
+    document.querySelectorAll('.emd-theme-btn').forEach((btn) => {
+      const active = btn.dataset.theme === curTheme;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
   }
 
   function setViewPrefs(prefs) {
@@ -271,6 +312,10 @@
     }
     if (typeof prefs.hoverClippedEnds === 'boolean') {
       applyHoverPref(HOVER_CLIPPED_ENDS_KEY, 'emdHoverClippedEnds', prefs.hoverClippedEnds);
+    }
+    if (prefs.theme !== undefined) {
+      applyTheme(prefs.theme);
+      try { localStorage.setItem(THEME_KEY, normalizeTheme(prefs.theme)); } catch {}
     }
     const next = getViewPrefs();
     syncSettingsUi(next);
@@ -315,6 +360,17 @@
       'emdHoverClippedEnds',
       readBool(HOVER_CLIPPED_ENDS_KEY, true)
     );
+    applyTheme(readTheme());
+    try {
+      const mql = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+      if (mql) {
+        const onChange = () => {
+          if (readTheme() === 'system') applyTheme('system');
+        };
+        if (mql.addEventListener) mql.addEventListener('change', onChange);
+        else if (mql.addListener) mql.addListener(onChange);
+      }
+    } catch {}
     const hoverDelay0 = applyHoverDelay(
       readNum(HOVER_DELAY_KEY, HOVER_DELAY_DEFAULT)
     );
@@ -331,6 +387,14 @@
       '</div>' +
       '<div class="emd-popover" id="emd-settings-pop" role="dialog" aria-label="Diagram settings">' +
       '<h2>Settings</h2>' +
+      '<div class="emd-settings-field">' +
+        '<span class="emd-settings-label">Theme</span>' +
+        '<div class="emd-theme-seg" role="group" aria-label="Theme">' +
+          '<button type="button" class="emd-theme-btn" data-theme="system" aria-pressed="true">System</button>' +
+          '<button type="button" class="emd-theme-btn" data-theme="light" aria-pressed="false">Light</button>' +
+          '<button type="button" class="emd-theme-btn" data-theme="dark" aria-pressed="false">Dark</button>' +
+        '</div>' +
+      '</div>' +
       '<label class="emd-settings-field">' +
       '<span class="emd-settings-label">Scale items <output id="emd-scale-out">' +
       scaleLabel(scale0) +
@@ -451,6 +515,15 @@
     helpBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       togglePanel(corner, helpBtn, helpPop);
+    });
+
+    pop.querySelectorAll('.emd-theme-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTheme = normalizeTheme(btn.dataset.theme);
+        applyTheme(nextTheme);
+        try { localStorage.setItem(THEME_KEY, nextTheme); } catch {}
+        syncSettingsUi();
+      });
     });
 
     let scaleTimer = 0;
