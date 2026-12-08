@@ -865,6 +865,9 @@
           byName.get(ep.name).value = ep.value;
         }
       });
+    } else if (snap.collections && snap.collections.length && snap.collections[0].headers.length) {
+      const col = snap.collections[0];
+      col.rows.push(col.headers.map((h) => ({ name: h, value: propsMap.get(h) || "" })));
     } else if (!snap.collections.length) {
       snap.props = (evt.props || []).map((p) => ({ ...p }));
     }

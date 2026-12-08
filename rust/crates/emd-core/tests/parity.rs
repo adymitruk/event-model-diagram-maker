@@ -183,10 +183,12 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
         assert_eq!(s_cp.joins.len(), s_full.joins.len());
     }
 
-    // 318/318 corridor parity against reference unconference HTML
+    // 440/440 corridor parity against reference unconference HTML
     let state = log.current_state();
-    assert_eq!(state.slices, 53);
-    assert_eq!(state.joins.len(), 82);
+    assert_eq!(state.slices, 55);
+    assert_eq!(state.joins.len(), 83);
+    assert_eq!(state.pro_pairs().len(), 1);
+    assert!(state.rmo_svc_violations().is_empty());
     let rust_html = render_state_to_board_html(state);
     let ref_html = std::fs::read_to_string(
         repo_root().join("projects/unconference-organizer/unconference-organizer.emd.html"),
@@ -195,7 +197,7 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
 
     let ref_corridors = extract_cell_corridors(&ref_html);
     let rust_corridors = extract_cell_corridors(&rust_html);
-    assert_eq!(ref_corridors.len(), 318);
+    assert_eq!(ref_corridors.len(), 440);
     for (k, expected) in &ref_corridors {
         assert_eq!(
             rust_corridors.get(k),
@@ -204,9 +206,9 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
         );
     }
 
-    // RMO Replay Index finds all 8 MBA RMOs
+    // RMO Replay Index finds all 9 MBA RMOs
     let replay_idx = RmoReplayIndex::build(state);
-    assert_eq!(replay_idx.by_rmo_card_idx.len(), 8);
+    assert_eq!(replay_idx.by_rmo_card_idx.len(), 9);
     for fam in replay_idx.by_rmo_card_idx.values() {
         assert!(fam.steps.len() >= 2, "expected replay steps for {}", fam.title);
         let last_step = fam.steps.last().unwrap();

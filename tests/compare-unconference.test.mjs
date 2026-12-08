@@ -61,16 +61,16 @@ test("event-sourced unconference board matches reference HTML structure", () => 
   const refCards = listCards(refHtml).map((c) => `${c.slc}:${c.kind}:${c.lane}:${c.title}`).sort();
   assert.deepEqual(genCards, refCards);
 
-  // Join parity (exact 82 joins by endpoint kind/title/slice/band)
+  // Join parity (exact 83 joins by endpoint kind/title/slice/band)
   const normJoin = (j) =>
     `${j.fromKind}:${j.fromTitle}@${j.fromSlc}->${j.toKind}:${j.toTitle}@${j.toSlc}:${j.band}`;
   const genJoins = listJoins(genHtml).map(normJoin).sort();
   const refJoins = listJoins(refHtml).map(normJoin).sort();
   assert.deepEqual(genJoins, refJoins);
 
-  // All 8 MBA RMOs have data-emd-gwt linked to .timeline.emd-gwt
+  // All 9 MBA RMOs have data-emd-gwt linked to .timeline.emd-gwt
   const genGwtLinks = [...genHtml.matchAll(/<article class="rmo"[^>]*data-emd-gwt="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(genGwtLinks.length, 8);
+  assert.equal(genGwtLinks.length, 9);
   genGwtLinks.forEach((id) => {
     assert.ok(genHtml.includes(`id="${id}"`), `Missing timeline id ${id}`);
   });
@@ -79,11 +79,11 @@ test("event-sourced unconference board matches reference HTML structure", () => 
   const embeddedHtml = compileHtml(md, { embedEvents: true });
   assert.match(embeddedHtml, /style="--slices: 0"/);
   assert.match(embeddedHtml, /<script type="application\/json" id="emd-events">/);
-  assert.equal(listSlices(embeddedHtml).length, 53);
-  assert.equal(listJoins(embeddedHtml).length, 82);
+  assert.equal(listSlices(embeddedHtml).length, 55);
+  assert.equal(listJoins(embeddedHtml).length, 83);
   assert.match(getAst(embeddedHtml), /# EMD: Unconference organizer/);
 
-  // Exact corridor & child-order parity across all 318 UBA/MBA/LBA cells
+  // Exact corridor & child-order parity across all 440 UBA/MBA/LBA cells
   function extractCellCorridors(html) {
     const out = {};
     const re = /<div class="cell (uba|mba|lba)[^"]*"[^>]*>/g;
@@ -116,7 +116,7 @@ test("event-sourced unconference board matches reference HTML structure", () => 
 
   const refCorridors = extractCellCorridors(refHtml);
   const genCorridors = extractCellCorridors(genHtml);
-  assert.equal(Object.keys(refCorridors).length, 318);
+  assert.equal(Object.keys(refCorridors).length, 440);
   for (const [key, expected] of Object.entries(refCorridors)) {
     assert.deepEqual(genCorridors[key], expected, `Corridor mismatch at ${key}`);
   }
