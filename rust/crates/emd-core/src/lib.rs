@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod events;
+pub mod export;
 pub mod history;
 pub mod html;
 pub mod replay;
@@ -10,6 +11,11 @@ pub mod trace;
 pub use ast::state_to_emd_markdown;
 pub use events::{
     BoardEvent, Collection, GwtCard, Prop, StoredEvent, TableCell, WireNode, describe_event,
+};
+pub use export::{
+    export_drawio_xml, export_excalidraw_clipboard_json, export_lucid_clipboard_html,
+    export_lucid_standard_json, export_lucid_zip, export_mermaid, export_miro_csv, export_miro_tsv,
+    export_svg,
 };
 pub use history::{EventHistory, HistoryHead};
 pub use html::{render_standalone_html, render_state_to_board_html};

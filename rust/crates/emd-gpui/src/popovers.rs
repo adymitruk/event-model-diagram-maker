@@ -1268,3 +1268,208 @@ pub fn render_settings_popover<V: Render + 'static>(
     .with_priority(22)
     .into_any_element()
 }
+
+#[derive(Clone, Copy)]
+pub enum ExportAction {
+    CopyLucid,
+    SaveLucidZip,
+    CopyDrawio,
+    SaveDrawio,
+    CopyExcalidraw,
+    CopyMiroStickies,
+    SaveMiroCsv,
+    CopyMermaid,
+    SaveMermaid,
+    CopySvg,
+    SaveSvg,
+    Close,
+}
+
+pub fn render_export_popover<V: Render + 'static>(
+    native_export_enabled: bool,
+    cx: &mut Context<V>,
+    on_action: impl Fn(&mut V, ExportAction, &mut gpui_kit::Window, &mut Context<V>) + Clone + 'static,
+) -> AnyElement {
+    let mk_btn = |id: (&'static str, usize), label: &str, primary: bool, act: ExportAction| {
+        let cb = on_action.clone();
+        div()
+            .id(id)
+            .px(px(8.0))
+            .py(px(3.5))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(if primary { wfl_blue() } else { border_subtle() })
+            .bg(if primary { wfl_blue() } else { surface_bg() })
+            .text_size(px(10.5))
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            .text_color(if primary {
+                gpui_kit::rgb(0xffffff).into()
+            } else {
+                text_primary()
+            })
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    cb(this, act, window, cx);
+                }),
+            )
+            .child(label.to_string())
+    };
+
+    let target_card =
+        |title: &str, hint: &str, buttons: Vec<gpui_kit::Stateful<gpui_kit::Div>>| {
+            div()
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(divider_color())
+                .bg(surface_elevated())
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .items_baseline()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(gpui_kit::FontWeight::BOLD)
+                                .text_color(text_primary())
+                                .child(title.to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(text_muted())
+                                .child(hint.to_string()),
+                        ),
+                )
+                .child(div().flex().flex_row().flex_wrap().gap(px(5.0)).children(buttons))
+        };
+
+    let close_cb = on_action.clone();
+    let mut lucid_btns = vec![mk_btn(
+        ("exp-act", 1),
+        "Copy for Lucidchart",
+        true,
+        ExportAction::CopyLucid,
+    )];
+    let mut drawio_btns = vec![mk_btn(("exp-act", 3), "Copy XML", true, ExportAction::CopyDrawio)];
+    let mut miro_btns = vec![mk_btn(
+        ("exp-act", 6),
+        "Copy Stickies TSV",
+        true,
+        ExportAction::CopyMiroStickies,
+    )];
+    let mut mmd_btns = vec![
+        mk_btn(("exp-act", 8), "Copy Mermaid", true, ExportAction::CopyMermaid),
+        mk_btn(("exp-act", 10), "Copy SVG", false, ExportAction::CopySvg),
+    ];
+    if native_export_enabled {
+        lucid_btns.push(mk_btn(("exp-act", 2), "Save .lucid", false, ExportAction::SaveLucidZip));
+        lucid_btns.push(mk_btn(("exp-act", 12), "Save .drawio", false, ExportAction::SaveDrawio));
+        drawio_btns.push(mk_btn(("exp-act", 4), "Save .drawio", false, ExportAction::SaveDrawio));
+        miro_btns.push(mk_btn(("exp-act", 7), "Save .csv", false, ExportAction::SaveMiroCsv));
+        mmd_btns.push(mk_btn(("exp-act", 9), "Save .mmd", false, ExportAction::SaveMermaid));
+        mmd_btns.push(mk_btn(("exp-act", 11), "Save .svg", false, ExportAction::SaveSvg));
+    }
+
+    let excalidraw_btns = vec![mk_btn(
+        ("exp-act", 5),
+        "Copy Excalidraw JSON",
+        true,
+        ExportAction::CopyExcalidraw,
+    )];
+
+    deferred(
+        div()
+            .id("export-popover")
+            .absolute()
+            .left(px(10.0))
+            .top(px(42.0))
+            .w(px(360.0))
+            .p(px(12.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(popover_border())
+            .bg(surface_bg())
+            .text_color(text_primary())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .child("Export & Clipboard Formats"),
+                    )
+                    .child(
+                        div()
+                            .id("exp-close")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(border_subtle())
+                            .bg(surface_elevated())
+                            .text_size(px(10.5))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    close_cb(this, ExportAction::Close, window, cx);
+                                }),
+                            )
+                            .child("×"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(text_muted())
+                    .child("Copy native objects directly to clipboard (Ctrl+V onto target canvas) or save files."),
+            )
+            .child(target_card(
+                "Lucidchart",
+                "HTML objects / .lucid ZIP",
+                lucid_btns,
+            ))
+            .child(target_card(
+                "Miro",
+                "Sticky grid TSV / CSV",
+                miro_btns,
+            ))
+            .child(target_card(
+                "draw.io / Google Drawings",
+                "mxGraph XML / .svg",
+                drawio_btns,
+            ))
+            .child(target_card(
+                "Excalidraw",
+                "Clipboard JSON",
+                excalidraw_btns,
+            ))
+            .child(target_card(
+                "Mermaid & Vector SVG",
+                "Flowchart / SVG",
+                mmd_btns,
+            )),
+    )
+    .with_priority(22)
+    .into_any_element()
+}

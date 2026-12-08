@@ -1026,6 +1026,88 @@
     return r ? analyzeBoard(r).joins : [];
   }
 
+  function ensureAstViewer() {
+    if (typeof document === "undefined" || !document.body) return null;
+    let viewer = document.getElementById("emd-ast-pop");
+    if (viewer) return viewer;
+    viewer = document.createElement("div");
+    viewer.id = "emd-ast-pop";
+    viewer.className = "emd-popover emd-ast-pop";
+    viewer.setAttribute("role", "dialog");
+    viewer.setAttribute("aria-label", "EMD Markdown AST");
+    viewer.innerHTML =
+      '<div class="emd-ast-head">' +
+        '<h2>EMD.md (AST)</h2>' +
+        '<div class="emd-ast-actions">' +
+          '<button type="button" data-ast="copy-sel">Copy Selection</button>' +
+          '<button type="button" data-ast="copy-all">Copy All</button>' +
+          '<button type="button" class="is-primary" data-ast="download">Download EMD.md</button>' +
+          '<button type="button" data-ast="close" aria-label="Close">×</button>' +
+        '</div>' +
+      '</div>' +
+      '<textarea id="emd-ast-text" class="emd-ast-text" readonly spellcheck="false" wrap="off"></textarea>';
+    document.body.appendChild(viewer);
+    if (typeof viewer.addEventListener === "function") {
+      viewer.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const actBtn = e.target.closest("[data-ast]");
+        if (!actBtn) return;
+        const ta = document.getElementById("emd-ast-text");
+        const act = actBtn.dataset.ast;
+        if (act === "close") {
+          setAstOpen(false);
+        } else if (act === "download") {
+          downloadAst();
+        } else if (act === "copy-all" && ta) {
+          navigator.clipboard?.writeText(ta.value).catch(() => {});
+          window.emdSettings?.showToast?.("Copied EMD.md to clipboard");
+        } else if (act === "copy-sel" && ta) {
+          const s = ta.selectionStart || 0;
+          const end = ta.selectionEnd || 0;
+          const text = end > s ? ta.value.slice(s, end) : ta.value;
+          navigator.clipboard?.writeText(text).catch(() => {});
+          window.emdSettings?.showToast?.(
+            end > s ? "Copied selection to clipboard" : "Copied EMD.md to clipboard"
+          );
+        }
+      });
+    }
+    return viewer;
+  }
+
+  function setAstOpen(open, anchorBtn) {
+    const viewer = ensureAstViewer();
+    if (!viewer) return false;
+    const isOpen = !!open;
+    if (isOpen) {
+      document.querySelectorAll(".emd-popover.is-open").forEach((el) => {
+        if (el !== viewer) el.classList.remove("is-open");
+      });
+      document.querySelectorAll("[aria-expanded='true']").forEach((b) => {
+        b.setAttribute("aria-expanded", "false");
+      });
+      const ta = document.getElementById("emd-ast-text");
+      if (ta) {
+        ta.value = getAst() || "";
+        ta.scrollTop = 0;
+        ta.scrollLeft = 0;
+      }
+      window.emdSettings?.setHeaderOpen?.(true);
+    }
+    viewer.classList.toggle("is-open", isOpen);
+    const hdrBtn = anchorBtn || document.getElementById("emd-header-ast-btn");
+    if (hdrBtn && typeof hdrBtn.setAttribute === "function") {
+      hdrBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    }
+    return isOpen;
+  }
+
+  function toggleViewer(anchorBtn) {
+    const viewer = ensureAstViewer();
+    const currently = !!(viewer && viewer.classList.contains("is-open"));
+    return setAstOpen(!currently, anchorBtn);
+  }
+
   function ensureButton(pop) {
     if (document.getElementById("emd-ast-btn")) return;
     const row = document.createElement("div");
@@ -1034,13 +1116,15 @@
     btn.type = "button";
     btn.id = "emd-ast-btn";
     btn.className = "emd-settings-action";
-    btn.title = "Download EMD.md (AST) for this board";
-    btn.textContent = "AST";
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      downloadAst();
-    });
+    btn.title = "Open scrollable/selectable EMD.md (AST) viewer";
+    btn.textContent = "View / Copy AST";
+    if (typeof btn.addEventListener === "function") {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setAstOpen(true);
+      });
+    }
     row.appendChild(btn);
     // Place above Modules fieldset when present, else at end.
     const modules = document.getElementById("emd-modules-fieldset");
@@ -1066,6 +1150,9 @@
   const astApi = {
     build: buildAst,
     download: downloadAst,
+    openViewer: () => setAstOpen(true),
+    closeViewer: () => setAstOpen(false),
+    toggleViewer,
     cleanRootClone,
     analyzeBoard,
     getAst,
@@ -1106,8 +1193,9 @@
 
     whenSettings((pop) => {
       ensureButton(pop);
+      ensureAstViewer();
       const gear = document.getElementById("emd-settings-btn");
-      if (gear) {
+      if (gear && typeof gear.addEventListener === "function") {
         gear.addEventListener("click", () => ensureButton(pop));
       }
     });
@@ -1115,6 +1203,7 @@
       window.addEventListener("emd:settings-mounted", (e) => {
         const pop = (e && e.detail && e.detail.pop) || document.getElementById("emd-settings-pop");
         if (pop) ensureButton(pop);
+        ensureAstViewer();
       });
     }
   }

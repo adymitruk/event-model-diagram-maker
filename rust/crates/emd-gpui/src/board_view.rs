@@ -5,9 +5,9 @@ use crate::connectors_view::{
     paint_wfl_arrow,
 };
 use crate::popovers::{
-    AstAction, AstViewerState, SettingsAction, SettingsViewData, collect_clipped_cues,
-    render_ast_popover, render_clipped_end_cues, render_help_popover, render_settings_popover,
-    render_unlock_bar, word_bounds_at,
+    AstAction, AstViewerState, ExportAction, SettingsAction, SettingsViewData,
+    collect_clipped_cues, render_ast_popover, render_clipped_end_cues, render_export_popover,
+    render_help_popover, render_settings_popover, render_unlock_bar, word_bounds_at,
 };
 use crate::rmo_scrubber::{
     ActiveReplay, paint_clock_icon, render_card_data_body_interactive, render_rmo_scrubber,
@@ -27,7 +27,16 @@ use emd_core::{
     state_to_emd_markdown,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use emd_core::{events_to_json, history_to_v2_json, render_standalone_html};
+use emd_core::{
+    events_to_json, export_drawio_xml, export_excalidraw_clipboard_json,
+    export_lucid_clipboard_html, export_lucid_zip, export_mermaid, export_miro_csv,
+    export_miro_tsv, export_svg, history_to_v2_json, render_standalone_html,
+};
+#[cfg(target_arch = "wasm32")]
+use emd_core::{
+    export_drawio_xml, export_excalidraw_clipboard_json, export_lucid_clipboard_html,
+    export_mermaid, export_miro_tsv, export_svg,
+};
 use emd_layout::{BoardLayout, ConnectorBand, LayoutConfig, Rect};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -167,6 +176,7 @@ pub struct EmdBoardView {
     settings_open: bool,
     help_open: bool,
     ast_open: bool,
+    export_open: bool,
     ast_state: AstViewerState,
     header_open: bool,
     header_pinned: bool,
@@ -272,6 +282,7 @@ impl EmdBoardView {
             settings_open: false,
             help_open: false,
             ast_open: false,
+            export_open: false,
             ast_state: AstViewerState::default(),
             header_open: false,
             header_pinned: false,
@@ -1384,6 +1395,146 @@ impl EmdBoardView {
     #[cfg(target_arch = "wasm32")]
     fn export_markdown_wasm_disabled(&mut self) {}
 
+    fn write_html_clipboard(&self, html: &str, plain: &str, cx: &mut Context<Self>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            if std::env::var_os("WAYLAND_DISPLAY").is_some()
+                && let Ok(mut child) = Command::new("wl-copy")
+                    .args(["--type", "text/html"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(html.as_bytes());
+                }
+                if child.wait().is_ok_and(|s| s.success()) {
+                    return;
+                }
+            }
+            if std::env::var_os("DISPLAY").is_some()
+                && let Ok(mut child) = Command::new("xclip")
+                    .args(["-selection", "clipboard", "-t", "text/html"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(html.as_bytes());
+                }
+                if child.wait().is_ok_and(|s| s.success()) {
+                    return;
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = html;
+        cx.write_to_clipboard(ClipboardItem::new_string(plain.to_string()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_export_bytes(&mut self, ext: &str, bytes: &[u8]) {
+        let base_dir = self
+            .store_dir
+            .as_ref()
+            .and_then(|d| {
+                if d.file_name().is_some_and(|n| n == "events") {
+                    d.parent().map(PathBuf::from)
+                } else {
+                    Some(d.clone())
+                }
+            })
+            .unwrap_or_else(|| PathBuf::from("."));
+        let slug = kebab(&self.state.title);
+        let path = base_dir.join(format!("{slug}.{ext}"));
+        self.export_toast = match std::fs::write(&path, bytes) {
+            Ok(()) => Some(format!("Saved {}", path.display())),
+            Err(e) => Some(format!("Save failed: {e}")),
+        };
+    }
+
+    fn handle_export_action(&mut self, action: ExportAction, cx: &mut Context<Self>) {
+        match action {
+            ExportAction::Close => {
+                self.export_open = false;
+                self.maybe_collapse_header();
+            }
+            ExportAction::CopyLucid => {
+                let html = export_lucid_clipboard_html(&self.state);
+                let fallback = export_mermaid(&self.state);
+                self.write_html_clipboard(&html, &fallback, cx);
+                self.export_toast =
+                    Some("Copied for Lucidchart — press Ctrl+V on Lucidchart canvas".to_string());
+            }
+            ExportAction::SaveLucidZip => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let bytes = export_lucid_zip(&self.state);
+                    self.save_export_bytes("lucid", &bytes);
+                }
+            }
+            ExportAction::CopyDrawio => {
+                let xml = export_drawio_xml(&self.state);
+                cx.write_to_clipboard(ClipboardItem::new_string(xml));
+                self.export_toast = Some("Copied draw.io XML to clipboard".to_string());
+            }
+            ExportAction::SaveDrawio => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let xml = export_drawio_xml(&self.state);
+                    self.save_export_bytes("drawio", xml.as_bytes());
+                }
+            }
+            ExportAction::CopyExcalidraw => {
+                let json = export_excalidraw_clipboard_json(&self.state);
+                cx.write_to_clipboard(ClipboardItem::new_string(json));
+                self.export_toast = Some("Copied Excalidraw clipboard JSON".to_string());
+            }
+            ExportAction::CopyMiroStickies => {
+                let tsv = export_miro_tsv(&self.state);
+                cx.write_to_clipboard(ClipboardItem::new_string(tsv));
+                self.export_toast =
+                    Some("Copied Miro stickies grid — press Ctrl+V on Miro board".to_string());
+            }
+            ExportAction::SaveMiroCsv => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let csv = export_miro_csv(&self.state);
+                    self.save_export_bytes("miro.csv", csv.as_bytes());
+                }
+            }
+            ExportAction::CopyMermaid => {
+                let mmd = export_mermaid(&self.state);
+                cx.write_to_clipboard(ClipboardItem::new_string(mmd));
+                self.export_toast = Some("Copied Mermaid flowchart to clipboard".to_string());
+            }
+            ExportAction::SaveMermaid => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let mmd = export_mermaid(&self.state);
+                    self.save_export_bytes("mmd", mmd.as_bytes());
+                }
+            }
+            ExportAction::CopySvg => {
+                let svg = export_svg(&self.state);
+                cx.write_to_clipboard(ClipboardItem::new_string(svg));
+                self.export_toast = Some("Copied SVG markup to clipboard".to_string());
+            }
+            ExportAction::SaveSvg => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let svg = export_svg(&self.state);
+                    self.save_export_bytes("svg", svg.as_bytes());
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn handle_settings_action(
         &mut self,
         action: SettingsAction,
@@ -2132,6 +2283,7 @@ impl EmdBoardView {
                                     this.settings_open = false;
                                     this.help_open = false;
                                     this.ast_open = false;
+                                    this.export_open = false;
                                     cx.notify();
                                 }
                             }),
@@ -3074,146 +3226,148 @@ impl EmdBoardView {
 
     fn render_sticky_chrome(
         &self,
-        vis: RangeInclusive<usize>,
+        _vis: RangeInclusive<usize>,
         ox: f32,
         oy: f32,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let gutter = self.layout.config.lane_gutter;
+        let wfl_clip_left = if self.header_visible() { 8.0 } else { 46.0 };
 
-        // Sticky Top Workflow Bar
+        // Sticky Top Workflow Bar — WFL names and arrows continue smoothly left past the swim-lane
+        // gutter, only stopping beside the collapsed hamburger menu.
         let mut wfl_items: Vec<AnyElement> = Vec::new();
-        let mut max_wfl_right = gutter;
-        let vis_start = *vis.start();
-        let vis_end = *vis.end();
-        let vp_right = self.viewport_w.max(gutter + 120.0);
-        if !vis.is_empty() {
-            for (w_idx, w) in self.state.wfls.iter().enumerate() {
-                if w.end < w.start || w.start == 0 || w.end > self.layout.slices {
-                    continue;
-                }
-                if w.end < vis_start || w.start > vis_end {
-                    continue;
-                }
-                let x0 = self.layout.col_x[w.start - 1] - ox;
-                let x1 = self.layout.col_x[w.end] - ox;
-                let left = x0.max(gutter);
-                let continues_right = x1 > vp_right;
-                let right = x1.min(vp_right);
-                if right <= left + 8.0 {
-                    continue;
-                }
-                let width = right - left;
-                let pad_left = if x0 >= gutter { 6.0 } else { 0.0 };
-                max_wfl_right = max_wfl_right.max(left + width);
-                let w_target = EditTarget::Workflow(w_idx);
-                let w_draft = self.inline_draft_for(&w_target).map(|d| format!("{d}|"));
-                let w_goal = w.goal.clone();
-                let insert_at = w.end + 1;
-
-                wfl_items.push(
-                    div()
-                        .absolute()
-                        .left(px(left))
-                        .top(px(10.0))
-                        .w(px(width))
-                        .h(px(28.0))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .items_center()
-                                .child(paint_wfl_arrow(
-                                    width,
-                                    pad_left,
-                                    continues_right,
-                                    wfl_blue(),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .relative()
-                                .size_full()
-                                .pl(px(pad_left))
-                                .pr(px(if continues_right { 6.0 } else { 22.0 }))
-                                .flex()
-                                .flex_row()
-                                .justify_between()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .id(("wfl-goal", w_idx))
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .bg(surface_bg())
-                                        .text_size(px(12.5))
-                                        .font_weight(gpui_kit::FontWeight::BOLD)
-                                        .text_color(text_primary())
-                                        .when(w_draft.is_some(), |d| {
-                                            d.rounded(px(4.0))
-                                                .border_1()
-                                                .border_color(accent_border())
-                                        })
-                                        .when(self.editing, |d| {
-                                            let tgt = w_target.clone();
-                                            let goal_val = w_goal.clone();
-                                            d.cursor_text().on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.focus_handle.focus(window, cx);
-                                                    this.start_inline_edit(
-                                                        tgt.clone(),
-                                                        goal_val.clone(),
-                                                        cx,
-                                                    );
-                                                }),
-                                            )
-                                        })
-                                        .child(w_draft.unwrap_or(w_goal)),
-                                )
-                                .when(self.editing, |d| {
-                                    d.child(
-                                        div()
-                                            .id(("wfl-add-slc", w_idx))
-                                            .px(px(6.0))
-                                            .py(px(1.0))
-                                            .rounded(px(4.0))
-                                            .bg(accent_bg_soft())
-                                            .border_1()
-                                            .border_color(wfl_blue())
-                                            .text_size(px(11.0))
-                                            .font_weight(gpui_kit::FontWeight::BOLD)
-                                            .text_color(wfl_blue())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.focus_handle.focus(window, cx);
-                                                    this.add_typed_slice(
-                                                        Some(w_idx),
-                                                        "blank",
-                                                        Some(insert_at),
-                                                        cx,
-                                                    );
-                                                }),
-                                            )
-                                            .child("+"),
-                                    )
-                                }),
-                        )
-                        .into_any_element(),
-                );
+        let mut max_wfl_right = wfl_clip_left;
+        let vp_right = self.viewport_w.max(wfl_clip_left + 120.0);
+        for (w_idx, w) in self.state.wfls.iter().enumerate() {
+            if w.end < w.start || w.start == 0 || w.end > self.layout.slices {
+                continue;
             }
+            let x0 = if w.start == 1 {
+                46.0 - ox
+            } else {
+                self.layout.col_x[w.start - 1] - ox
+            };
+            let x1 = self.layout.col_x[w.end] - ox;
+            if x1 <= wfl_clip_left + 8.0 || x0 >= vp_right {
+                continue;
+            }
+            let left = x0.max(wfl_clip_left);
+            let continues_right = x1 > vp_right;
+            let right = x1.min(vp_right);
+            if right <= left + 8.0 {
+                continue;
+            }
+            let width = right - left;
+            let pad_left = if x0 >= wfl_clip_left { 6.0 } else { 0.0 };
+            max_wfl_right = max_wfl_right.max(left + width);
+            let w_target = EditTarget::Workflow(w_idx);
+            let w_draft = self.inline_draft_for(&w_target).map(|d| format!("{d}|"));
+            let w_goal = w.goal.clone();
+            let insert_at = w.end + 1;
+
+            wfl_items.push(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(10.0))
+                    .w(px(width))
+                    .h(px(28.0))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .child(paint_wfl_arrow(
+                                width,
+                                pad_left,
+                                continues_right,
+                                wfl_blue(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .pl(px(pad_left))
+                            .pr(px(if continues_right { 6.0 } else { 22.0 }))
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id(("wfl-goal", w_idx))
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .bg(surface_chrome())
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .text_color(text_primary())
+                                    .when(w_draft.is_some(), |d| {
+                                        d.rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(accent_border())
+                                    })
+                                    .when(self.editing, |d| {
+                                        let tgt = w_target.clone();
+                                        let goal_val = w_goal.clone();
+                                        d.cursor_text().on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_handle.focus(window, cx);
+                                                this.start_inline_edit(
+                                                    tgt.clone(),
+                                                    goal_val.clone(),
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                    })
+                                    .child(w_draft.unwrap_or(w_goal)),
+                            )
+                            .when(self.editing, |d| {
+                                d.child(
+                                    div()
+                                        .id(("wfl-add-slc", w_idx))
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(accent_bg_soft())
+                                        .border_1()
+                                        .border_color(wfl_blue())
+                                        .text_size(px(11.0))
+                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .text_color(wfl_blue())
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_handle.focus(window, cx);
+                                                this.add_typed_slice(
+                                                    Some(w_idx),
+                                                    "blank",
+                                                    Some(insert_at),
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                        .child("+"),
+                                )
+                            }),
+                    )
+                    .into_any_element(),
+            );
         }
 
         if self.editing {
-            let add_wfl_left = (max_wfl_right + 12.0).max(gutter + 8.0);
+            let add_wfl_left = (max_wfl_right + 12.0).max(wfl_clip_left + 8.0);
             wfl_items.push(
                 div()
                     .id("wfl-bar-add")
@@ -3396,6 +3550,7 @@ impl EmdBoardView {
             || self.history_heads_open
             || self.help_open
             || self.ast_open
+            || self.export_open
             || self.history_dragging.is_some()
             || matches!(
                 self.inline_edit.as_ref().map(|e| &e.target),
@@ -3475,6 +3630,7 @@ impl EmdBoardView {
                     this.history_heads_open = false;
                     this.help_open = false;
                     this.ast_open = false;
+                    this.export_open = false;
                     cx.notify();
                 }),
             )
@@ -3493,6 +3649,7 @@ impl EmdBoardView {
                         this.history_heads_open = false;
                         this.help_open = false;
                         this.ast_open = false;
+                        this.export_open = false;
                         cx.notify();
                     }),
                 );
@@ -3520,6 +3677,7 @@ impl EmdBoardView {
                 this.settings_open = false;
                 this.help_open = false;
                 this.ast_open = false;
+                this.export_open = false;
                 cx.notify();
             }),
         );
@@ -3890,9 +4048,32 @@ impl EmdBoardView {
                                         this.history_list_open = false;
                                         this.history_heads_open = false;
                                         this.help_open = false;
+                                        this.export_open = false;
                                         cx.notify();
                                     }),
                                 ),
+                        )
+                        .child(
+                            Self::toolbar_btn(
+                                ("hud-export", 9),
+                                "↗ Export".to_string(),
+                                self.export_open,
+                            )
+                            .px(px(7.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.export_open = !this.export_open;
+                                    this.settings_open = false;
+                                    this.history_open = false;
+                                    this.history_list_open = false;
+                                    this.history_heads_open = false;
+                                    this.ast_open = false;
+                                    this.help_open = false;
+                                    cx.notify();
+                                }),
+                            ),
                         )
                         .child(
                             Self::toolbar_btn(("hud-help", 5), "?".to_string(), self.help_open)
@@ -3907,6 +4088,7 @@ impl EmdBoardView {
                                         this.history_list_open = false;
                                         this.history_heads_open = false;
                                         this.ast_open = false;
+                                        this.export_open = false;
                                         cx.notify();
                                     }),
                                 ),
@@ -4601,6 +4783,21 @@ impl EmdBoardView {
             ));
         }
 
+        if self.export_open {
+            #[cfg(not(target_arch = "wasm32"))]
+            let native_export_enabled = true;
+            #[cfg(target_arch = "wasm32")]
+            let native_export_enabled = false;
+            header_popovers.push(render_export_popover(
+                native_export_enabled,
+                cx,
+                |this, act, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.handle_export_action(act, cx);
+                },
+            ));
+        }
+
         if let Some(ed) = &self.card_editor {
             out.push(render_card_editor_popover(
                 ed,
@@ -4742,6 +4939,7 @@ impl EmdBoardView {
                             this.settings_open = false;
                             this.help_open = false;
                             this.ast_open = false;
+                            this.export_open = false;
                             this.connect_picker_card_id = None;
                             cx.notify();
                         }),
@@ -5339,6 +5537,7 @@ impl Render for EmdBoardView {
                     this.settings_open = false;
                     this.help_open = false;
                     this.ast_open = false;
+                    this.export_open = false;
                     this.ast_state.selecting = false;
                     this.maybe_collapse_header();
                     cx.notify();
@@ -5491,6 +5690,7 @@ impl Render for EmdBoardView {
                         this.settings_open = false;
                         this.help_open = false;
                         this.ast_open = false;
+                        this.export_open = false;
                         this.ast_state.selecting = false;
                         this.maybe_collapse_header();
                         cx.notify();

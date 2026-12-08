@@ -371,5 +371,20 @@ fn history_forking_nested_branches_store_and_v2_json_roundtrip() {
     assert_eq!(parsed.head("fork-1").unwrap().name, "Experiment A");
     assert_eq!(parsed.head("fork-2").unwrap().log.len(), 3);
 
+    // Verify all multi-format exporters on active board state
+    let st = parsed.active_log().current_state();
+    assert!(
+        emd_core::export_lucid_clipboard_html(st)
+            .starts_with(r#"<span data-lucid-type="application/vnd.lucid.chart.objects""#)
+    );
+    let zip = emd_core::export_lucid_zip(st);
+    assert!(zip.starts_with(b"PK"));
+    assert!(emd_core::export_drawio_xml(st).contains("<mxGraphModel"));
+    assert!(emd_core::export_excalidraw_clipboard_json(st).contains("excalidraw/clipboard"));
+    assert!(emd_core::export_miro_tsv(st).contains("SLC 1"));
+    assert!(emd_core::export_miro_csv(st).starts_with("Slice,Band,Lane,Type,Title,Fields"));
+    assert!(emd_core::export_mermaid(st).starts_with("flowchart LR"));
+    assert!(emd_core::export_svg(st).starts_with("<svg "));
+
     let _ = std::fs::remove_dir_all(&tmp);
 }

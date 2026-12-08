@@ -134,22 +134,103 @@
     return Math.round(scale * 100) + '%';
   }
 
+  const BURGER_SVG =
+    '<svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">' +
+    '<rect x="3" y="4.5" width="14" height="2" rx="1" fill="currentColor"/>' +
+    '<rect x="3" y="9" width="14" height="2" rx="1" fill="currentColor"/>' +
+    '<rect x="3" y="13.5" width="14" height="2" rx="1" fill="currentColor"/>' +
+    '</svg>';
+
+  const PIN_SVG =
+    '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">' +
+    '<path fill="currentColor" d="M12.5 2.5l5 5-1.4 1.4-1.3-.3-2.6 2.6.5 2.5-1.3 1.3-3-3-3.9 3.9-1-1 3.9-3.9-3-3 1.3-1.3 2.5.5 2.6-2.6-.3-1.3 1.4-1.4z"/>' +
+    '</svg>';
+
+  let headerOpen = false;
+  let headerPinned = false;
+  let headerDismissedTop = false;
+  let historyBarActive = false;
+
+  function hasAnyPopoverOpen() {
+    return !!document.querySelector('.emd-popover.is-open') || historyBarActive;
+  }
+
+  function applyHeaderClasses() {
+    if (!document.body) return;
+    const vis = headerOpen || headerPinned || historyBarActive || !!document.querySelector('.emd-popover.is-open');
+    document.body.classList.toggle('emd-header-open', vis);
+    document.body.classList.toggle('emd-header-pinned', headerPinned);
+    const pinBtn = document.getElementById('emd-header-pin');
+    if (pinBtn) {
+      pinBtn.classList.toggle('is-active', headerPinned);
+      pinBtn.setAttribute('aria-pressed', headerPinned ? 'true' : 'false');
+    }
+    const bar = document.getElementById('emd-header-bar');
+    if (bar) {
+      bar.classList.toggle('is-visible', vis);
+    }
+    const normalRow = document.getElementById('emd-header-normal');
+    const histSlot = document.getElementById('emd-header-history-slot');
+    if (normalRow) normalRow.hidden = historyBarActive;
+    if (histSlot) histSlot.hidden = !historyBarActive;
+  }
+
+  function setHeaderOpen(open) {
+    headerOpen = !!open;
+    if (!headerOpen && !headerPinned) {
+      closePanels(document);
+    }
+    applyHeaderClasses();
+  }
+
+  function setHeaderPinned(pinned) {
+    headerPinned = !!pinned;
+    if (headerPinned) headerOpen = true;
+    applyHeaderClasses();
+  }
+
+  function setHistoryBarActive(active) {
+    historyBarActive = !!active;
+    if (historyBarActive) headerOpen = true;
+    applyHeaderClasses();
+  }
+
+  function showToast(msg) {
+    if (!document.body) return;
+    let toast = document.getElementById('emd-export-toast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = 'emd-export-toast';
+      document.body.appendChild(toast);
+    }
+    toast.textContent = String(msg || '');
+    toast.classList.add('is-visible');
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => toast.classList.remove('is-visible'), 2600);
+  }
+
   function closePanels(root) {
-    root.querySelectorAll('.emd-popover.is-open').forEach((el) => {
+    const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+    scope.querySelectorAll('.emd-popover.is-open').forEach((el) => {
       el.classList.remove('is-open');
     });
-    root.querySelectorAll('.emd-corner-btn[aria-expanded="true"]').forEach((btn) => {
+    scope.querySelectorAll('.emd-corner-btn[aria-expanded="true"], #emd-header-bar [aria-expanded="true"]').forEach((btn) => {
       btn.setAttribute('aria-expanded', 'false');
     });
+    if (scope === document) {
+      applyHeaderClasses();
+    }
   }
 
   function togglePanel(root, btn, panel) {
     const open = panel.classList.contains('is-open');
-    closePanels(root);
+    closePanels(document);
     if (!open) {
+      headerOpen = true;
       panel.classList.add('is-open');
       btn.setAttribute('aria-expanded', 'true');
     }
+    applyHeaderClasses();
   }
 
   /** Wrap SWL plain text / LBA head labels into floating `.lane-label` chips. */
@@ -180,8 +261,9 @@
   }
 
   /**
-   * Size lane CSS vars: `--lane` = Settings/? chip; `--lane-label-clearance` =
-   * how far SWL chips overhang into slice 1; `--lane-label-top` under the WFL.
+   * Size lane CSS vars: `--lane` = compact burger chip (~44px so WFLs reach it);
+   * `--lane-label-clearance` = how far SWL chips overhang into slice 1;
+   * `--lane-label-top` under the WFL.
    */
   function sizeLaneColumn() {
     const root = document.documentElement;
@@ -202,12 +284,13 @@
       root.style.setProperty('--lane-label-top', topNext);
     }
 
-    const minPx = 68; /* ~ gear + ? */
+    const minPx = 44; /* compact hamburger menu trigger */
     let lanePx = minPx;
     if (tools) {
       const toolsRight = tools.getBoundingClientRect().right - boardLeft;
-      // Corner cell padding is already in the tools box; small air past the ?.
-      lanePx = Math.max(minPx, Math.ceil(toolsRight + 6));
+      if (Number.isFinite(toolsRight) && toolsRight > 0) {
+        lanePx = Math.max(minPx, Math.ceil(toolsRight + 6));
+      }
     }
     const laneNext = lanePx + 'px';
 
@@ -248,35 +331,36 @@
   }
 
   function syncSettingsUi(prefs) {
+    const p = prefs || getViewPrefs();
     const scaleInput = document.getElementById('emd-scale');
     const scaleOut = document.getElementById('emd-scale-out');
-    if (scaleInput) scaleInput.value = String(Math.round(prefs.scale * 100));
-    if (scaleOut) scaleOut.textContent = scaleLabel(prefs.scale);
+    if (scaleInput) scaleInput.value = String(Math.round(p.scale * 100));
+    if (scaleOut) scaleOut.textContent = scaleLabel(p.scale);
 
     const fadeInput = document.getElementById('emd-fade');
     const fadeOut = document.getElementById('emd-fade-out');
-    if (fadeInput) fadeInput.value = String(Math.round(prefs.fade * 100));
-    if (fadeOut) fadeOut.textContent = pct(prefs.fade);
+    if (fadeInput) fadeInput.value = String(Math.round(p.fade * 100));
+    if (fadeOut) fadeOut.textContent = pct(p.fade);
 
     const tileInput = document.getElementById('emd-tile');
     const tileOut = document.getElementById('emd-tile-out');
-    if (tileInput) tileInput.value = String(prefs.tile);
-    if (tileOut) tileOut.textContent = prefs.tile + 'px';
+    if (tileInput) tileInput.value = String(p.tile);
+    if (tileOut) tileOut.textContent = p.tile + 'px';
 
     const hc = document.getElementById('emd-hover-connectors');
-    if (hc) hc.checked = prefs.hoverConnectors;
+    if (hc) hc.checked = p.hoverConnectors;
     const hv = document.getElementById('emd-hover-values');
-    if (hv) hv.checked = prefs.hoverValues;
+    if (hv) hv.checked = p.hoverValues;
     const hcards = document.getElementById('emd-hover-cards');
-    if (hcards) hcards.checked = prefs.hoverCards;
+    if (hcards) hcards.checked = p.hoverCards;
     const hce = document.getElementById('emd-hover-clipped-ends');
-    if (hce) hce.checked = prefs.hoverClippedEnds;
+    if (hce) hce.checked = p.hoverClippedEnds;
 
     const hdInput = document.getElementById('emd-hover-delay');
     const hdOut = document.getElementById('emd-hover-delay-out');
-    if (hdInput) hdInput.value = String(prefs.hoverDelay);
-    if (hdOut) hdOut.textContent = delayLabel(prefs.hoverDelay);
-    const curTheme = normalizeTheme(prefs.theme);
+    if (hdInput) hdInput.value = String(p.hoverDelay);
+    if (hdOut) hdOut.textContent = delayLabel(p.hoverDelay);
+    const curTheme = normalizeTheme(p.theme);
     document.querySelectorAll('.emd-theme-btn').forEach((btn) => {
       const active = btn.dataset.theme === curTheme;
       btn.classList.toggle('is-active', active);
@@ -379,213 +463,331 @@
     corner.classList.add('emd-corner');
     corner.innerHTML =
       '<div class="emd-corner-tools">' +
-      '<button type="button" class="emd-corner-btn" id="emd-settings-btn" aria-expanded="false" aria-controls="emd-settings-pop" title="Settings">' +
-      GEAR_SVG +
-      '<span class="visually-hidden">Settings</span>' +
+      '<button type="button" class="emd-corner-btn emd-burger-btn" id="emd-burger-btn" aria-expanded="false" aria-controls="emd-header-bar" title="Open toolbar (or hover top edge)">' +
+      BURGER_SVG +
+      '<span class="visually-hidden">Menu</span>' +
       '</button>' +
-      '<button type="button" class="emd-corner-btn" id="emd-help-btn" aria-expanded="false" aria-controls="emd-help-pop" title="About this board">?</button>' +
-      '</div>' +
-      '<div class="emd-popover" id="emd-settings-pop" role="dialog" aria-label="Diagram settings">' +
-      '<h2>Settings</h2>' +
-      '<div class="emd-settings-field">' +
-        '<span class="emd-settings-label">Theme</span>' +
-        '<div class="emd-theme-seg" role="group" aria-label="Theme">' +
-          '<button type="button" class="emd-theme-btn" data-theme="system" aria-pressed="true">System</button>' +
-          '<button type="button" class="emd-theme-btn" data-theme="light" aria-pressed="false">Light</button>' +
-          '<button type="button" class="emd-theme-btn" data-theme="dark" aria-pressed="false">Dark</button>' +
-        '</div>' +
-      '</div>' +
-      '<label class="emd-settings-field">' +
-      '<span class="emd-settings-label">Scale items <output id="emd-scale-out">' +
-      scaleLabel(scale0) +
-      '</output></span>' +
-      '<input id="emd-scale" type="range" min="' +
-      Math.round(SCALE_MIN * 100) +
-      '" max="' +
-      Math.round(SCALE_MAX * 100) +
-      '" step="5" value="' +
-      Math.round(scale0 * 100) +
-      '">' +
-      '</label>' +
-      '<label class="emd-settings-field">' +
-      '<span class="emd-settings-label">Fade opacity <output id="emd-fade-out">' +
-      pct(fade0) +
-      '</output></span>' +
-      '<input id="emd-fade" type="range" min="0" max="100" step="1" value="' +
-      Math.round(fade0 * 100) +
-      '">' +
-      '</label>' +
-      '<label class="emd-settings-field">' +
-      '<span class="emd-settings-label">Connector tiles <output id="emd-tile-out">' +
-      tile0 +
-      'px</output></span>' +
-      '<input id="emd-tile" type="range" min="' +
-      TILE_MIN +
-      '" max="' +
-      TILE_MAX +
-      '" step="1" value="' +
-      tile0 +
-      '">' +
-      '</label>' +
-      '<fieldset class="emd-settings-fieldset">' +
-      '<legend>Highlight on hover</legend>' +
-      '<label class="emd-settings-check"><input id="emd-hover-connectors" type="checkbox"' +
-      (hoverConnectors0 ? ' checked' : '') +
-      '> Connectors</label>' +
-      '<label class="emd-settings-check"><input id="emd-hover-values" type="checkbox"' +
-      (hoverValues0 ? ' checked' : '') +
-      '> Values</label>' +
-      '<label class="emd-settings-check"><input id="emd-hover-cards" type="checkbox"' +
-      (hoverCards0 ? ' checked' : '') +
-      '> Cards</label>' +
-      '<label class="emd-settings-check"><input id="emd-hover-clipped-ends" type="checkbox"' +
-      (hoverClippedEnds0 ? ' checked' : '') +
-      '> Off-screen ends</label>' +
-      '<label class="emd-settings-field">' +
-      '<span class="emd-settings-label">Hover delay <output id="emd-hover-delay-out">' +
-      delayLabel(hoverDelay0) +
-      '</output></span>' +
-      '<input id="emd-hover-delay" type="range" min="0" max="5" step="0.1" value="' +
-      hoverDelay0 +
-      '">' +
-      '</label>' +
-      '</fieldset>' +
-      '</div>' +
-      '<div class="emd-popover emd-help-pop" id="emd-help-pop" role="dialog" aria-label="About this board">' +
-      '<h2>About this board</h2>' +
-      '<ul>' +
-      '<li><strong>Workflow</strong> (top blue arrow) is the story left to right. Each column is one slice (<strong>SLC</strong>): a command step, a read-model step, or navigation only (<strong>NAV</strong> — screen with no command or read model).</li>' +
-      '<li><strong>UBA</strong> — actors and their screens (<strong>SCR</strong>) or automations (<strong>PRO</strong>).</li>' +
-      '<li><strong>MBA</strong> — commands (<strong>COM</strong>, blue) and read models (<strong>RMO</strong>, green). Empty in a NAV slice.</li>' +
-      '<li><strong>LBA</strong> — events (<strong>EVT</strong>, orange) the system recorded, or an error (<strong>ERR</strong>, red) when a command failed instead. Empty in RMO and NAV slices.</li>' +
-      '<li><strong>GWT</strong> (bottom row) — optional given-when-then examples for that slice, as vertical timelines (no Given/When/Then labels). For a <strong>COM</strong>: events above the command are the Given, the command is the When, the event or error under it is the Then; another command of the same type on the same timeline builds on that history. For an <strong>RMO</strong>: read model, then event, then read model, … ending with the read model — so you see how the projection changes as each event arrives (including lookup entries when the read model joins by id). Every read-model snapshot already shows the full shape (table headers or property names); empty means no rows yet, not a bare title. Each MBA <strong>RMO</strong> column carries its <strong>EMD GWT</strong> for the history replayer (full story once; when the same title appears again later, that column’s GWT starts from the prior footprint and lists only the new feeding events — do not re-join earlier events or both cards will show duplicates in the history replayer).</li>' +
-      '<li>Arrows are the data flow <strong>only left → right in story time</strong>: screen → command → event (or error), event → a <strong>later</strong> read model → screen, and a read model → a <strong>later</strong> screen when that view first loads (connector band above commands/read models). A column only knows itself and columns to its left — never join a later event back into an earlier read model. Several events into the same read model stay on consecutive connector rows (bundled, not merged). Later screens that show the same values again do so by session or query convention — no second arrow. A <strong>MAP</strong> on an arrow names inputs → outputs when data changes shape.</li>' +
-      '<li><strong>SCR highlights</strong> — COM-bound values (and the action button / checked radios that feed the COM) are light blue; RMO-bound values are light green. Radios use the same sketch stroke as other controls. Paint values only — not labels or headers. Shared views appear in every actor swim lane that uses them. An SPA keeps one layout and only the live fields change per slice.</li>' +
-      '<li><strong>Lane chrome</strong> — swim-lane names and Settings/? are floating chips on a narrow sticky stub (not a wide solid panel). Slice 1 is padded so cards clear longer names.</li>' +
-      '<li><strong>Hover</strong> a card, connector piece (tile/shaft — not empty gap), or property value to keep that path lit. A value isolates that example (same name and value) across COM / EVT / RMO / SCR, including carried-forward screen fields; MAP renames still follow. On a COM slice, lighting the COM→EVT write also lights the SCR↔COM upper shaft in that column (the screen is part of the write path even when the locked value is a later MAP rename that never sat on the form). On a horizontal connector, if either end is off-screen, a title chip appears left or right of the pointer (toggle with <strong>Off-screen ends</strong> in Settings).</li>' +
-      '<li><strong>Lock</strong> — click the hovered value, card, or MAP. The top-right padlock bar names what is locked; ‹ › centers other instances without changing the label. Release with the padlock, click elsewhere, or Escape. Connectors never lock (click only scrolls clipped ends into view).</li>' +
-      '<li><strong>RMO replayer</strong> — hover an MBA RMO for a replay control; click opens a floating EVT tape pinned beside that card (prefer left; flip + reverse the pin when there is no room). The strip scales with <strong>Scale items</strong>. Wheel or drag free-scrolls the tape with momentum under a fixed pin (no per-EVT snap, no hover highlight on tape cards); the RMO updates when the next step reaches the pin. Click a step or Arrow Up/Down to seek. Start + subscribed feeds only; same-title EMD GWTs chain to the final footprint. Replay again, click outside, or Escape closes.</li>' +
-      '<li><strong>Settings (gear)</strong> — scale (cards + RMO history strip), fade, connector tile size, hover delay (0–5s), and which hover highlights are on (connectors, values, cards, off-screen ends — all on by default). <strong>AST</strong> downloads <code>EMD.md</code> for the current board (the EMD is the AST; the board is its HTML rendering).</li>' +
-      '</ul>' +
-      '<h3>MCP actions</h3>' +
-      '<p style="margin:0 0 0.35rem;font-size:0.8rem;color:#555">Tools exposed by <code>modules/mcp</code> (live bridge via <code>window.emd</code> or offline on <code>.emd.html</code> files).</p>' +
-      '<ul class="emd-help-mcp">' +
-      '<li><code>export_ast</code> — return / download <code>EMD.md</code> for the current board</li>' +
-      '<li><code>set_view_prefs</code> — scale, fade, tile size, hover delay, highlight toggles</li>' +
-      '<li><code>set_hover_lock</code> — lock or clear a hovered value, card, or MAP</li>' +
-      '<li><code>focus_locked_instance</code> — step ‹ › among locked instances</li>' +
-      '<li><code>open_rmo_replayer</code> / <code>seek_rmo_replayer</code> — open or seek an MBA RMO history tape</li>' +
-      '<li><code>scroll_connector_end</code> — bring a clipped connector end into view</li>' +
-      '</ul>' +
-      '<h3>MCP reports</h3>' +
-      '<ul class="emd-help-mcp">' +
-      '<li><code>get_ast</code> — full <code>EMD.md</code> AST for the drawing</li>' +
-      '<li><code>get_board_html</code> — current <code>main.emd</code> markup</li>' +
-      '<li><code>list_workflows</code> / <code>list_slices</code> — WFL goals and slice types</li>' +
-      '<li><code>list_users</code> / <code>list_services</code> — UBA and LBA lanes</li>' +
-      '<li><code>list_cards</code> — SCR / PRO / COM / RMO / EVT / ERR by slice</li>' +
-      '<li><code>list_joins</code> — <code>data-joins</code> pairs with titles and slice indices</li>' +
-      '<li><code>get_property_flow</code> — value travel graph (same-name / MAP paths)</li>' +
-      '<li><code>get_view_prefs</code> — current Settings values</li>' +
-      '<li><code>get_hover_lock</code> — what is locked, if anything</li>' +
-      '</ul>' +
       '</div>';
 
-    const settingsBtn = corner.querySelector('#emd-settings-btn');
-    const helpBtn = corner.querySelector('#emd-help-btn');
-    const settingsPop = corner.querySelector('#emd-settings-pop');
-    const helpPop = corner.querySelector('#emd-help-pop');
-    const scaleInput = corner.querySelector('#emd-scale');
-    const scaleOut = corner.querySelector('#emd-scale-out');
-    const fadeInput = corner.querySelector('#emd-fade');
-    const fadeOut = corner.querySelector('#emd-fade-out');
-    const tileInput = corner.querySelector('#emd-tile');
-    const tileOut = corner.querySelector('#emd-tile-out');
-    const hoverConnectorsInput = corner.querySelector('#emd-hover-connectors');
-    const hoverValuesInput = corner.querySelector('#emd-hover-values');
-    const hoverCardsInput = corner.querySelector('#emd-hover-cards');
-    const hoverClippedEndsInput = corner.querySelector('#emd-hover-clipped-ends');
-    const hoverDelayInput = corner.querySelector('#emd-hover-delay');
-    const hoverDelayOut = corner.querySelector('#emd-hover-delay-out');
-
-    settingsBtn.addEventListener('click', (e) => {
+    const collapsedBurger = corner.querySelector('#emd-burger-btn');
+    collapsedBurger.addEventListener('click', (e) => {
       e.stopPropagation();
-      togglePanel(corner, settingsBtn, settingsPop);
-    });
-    helpBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      togglePanel(corner, helpBtn, helpPop);
+      headerDismissedTop = false;
+      setHeaderOpen(true);
     });
 
-    pop.querySelectorAll('.emd-theme-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const nextTheme = normalizeTheme(btn.dataset.theme);
-        applyTheme(nextTheme);
-        try { localStorage.setItem(THEME_KEY, nextTheme); } catch {}
-        syncSettingsUi();
+    if (!document.getElementById('emd-header-bar')) {
+      const headerBar = document.createElement('header');
+      headerBar.id = 'emd-header-bar';
+      headerBar.className = 'emd-header-bar';
+      headerBar.innerHTML =
+        '<div id="emd-header-normal" class="emd-header-normal">' +
+          '<div id="emd-header-tools" class="emd-header-tools">' +
+            '<button type="button" class="emd-corner-btn emd-burger-expanded" id="emd-header-burger" title="Collapse header">' + BURGER_SVG + '</button>' +
+            '<button type="button" class="emd-corner-btn" id="emd-settings-btn" aria-expanded="false" aria-controls="emd-settings-pop" title="Settings">' +
+            GEAR_SVG +
+            '<span class="visually-hidden">Settings</span>' +
+            '</button>' +
+            '<button type="button" class="emd-corner-btn emd-tool-pill" id="emd-header-ast-btn" aria-expanded="false" aria-controls="emd-ast-pop" title="View EMD Markdown AST">AST</button>' +
+            '<button type="button" class="emd-corner-btn" id="emd-help-btn" aria-expanded="false" aria-controls="emd-help-pop" title="About this board">?</button>' +
+          '</div>' +
+          '<span class="emd-header-sep" aria-hidden="true"></span>' +
+          '<span id="emd-header-title" class="emd-header-title"></span>' +
+          '<button type="button" class="emd-corner-btn emd-header-pin" id="emd-header-pin" aria-pressed="false" title="Pin / unpin toolbar">' + PIN_SVG + '</button>' +
+        '</div>' +
+        '<div id="emd-header-history-slot" class="emd-header-history-slot" hidden></div>';
+
+      const settingsPopEl = document.createElement('div');
+      settingsPopEl.className = 'emd-popover emd-settings-pop';
+      settingsPopEl.id = 'emd-settings-pop';
+      settingsPopEl.setAttribute('role', 'dialog');
+      settingsPopEl.setAttribute('aria-label', 'Diagram settings');
+      settingsPopEl.innerHTML =
+        '<h2>Settings</h2>' +
+        '<div class="emd-settings-field">' +
+          '<span class="emd-settings-label">Theme</span>' +
+          '<div class="emd-theme-seg" role="group" aria-label="Theme">' +
+            '<button type="button" class="emd-theme-btn" data-theme="system" aria-pressed="true">System</button>' +
+            '<button type="button" class="emd-theme-btn" data-theme="light" aria-pressed="false">Light</button>' +
+            '<button type="button" class="emd-theme-btn" data-theme="dark" aria-pressed="false">Dark</button>' +
+          '</div>' +
+        '</div>' +
+        '<label class="emd-settings-field">' +
+        '<span class="emd-settings-label">Scale items <output id="emd-scale-out">' +
+        scaleLabel(scale0) +
+        '</output></span>' +
+        '<input id="emd-scale" type="range" min="' +
+        Math.round(SCALE_MIN * 100) +
+        '" max="' +
+        Math.round(SCALE_MAX * 100) +
+        '" step="5" value="' +
+        Math.round(scale0 * 100) +
+        '">' +
+        '</label>' +
+        '<label class="emd-settings-field">' +
+        '<span class="emd-settings-label">Fade opacity <output id="emd-fade-out">' +
+        pct(fade0) +
+        '</output></span>' +
+        '<input id="emd-fade" type="range" min="0" max="100" step="1" value="' +
+        Math.round(fade0 * 100) +
+        '">' +
+        '</label>' +
+        '<label class="emd-settings-field">' +
+        '<span class="emd-settings-label">Connector tiles <output id="emd-tile-out">' +
+        tile0 +
+        'px</output></span>' +
+        '<input id="emd-tile" type="range" min="' +
+        TILE_MIN +
+        '" max="' +
+        TILE_MAX +
+        '" step="1" value="' +
+        tile0 +
+        '">' +
+        '</label>' +
+        '<fieldset class="emd-settings-fieldset">' +
+        '<legend>Highlight on hover</legend>' +
+        '<label class="emd-settings-check"><input id="emd-hover-connectors" type="checkbox"' +
+        (hoverConnectors0 ? ' checked' : '') +
+        '> Connectors</label>' +
+        '<label class="emd-settings-check"><input id="emd-hover-values" type="checkbox"' +
+        (hoverValues0 ? ' checked' : '') +
+        '> Values</label>' +
+        '<label class="emd-settings-check"><input id="emd-hover-cards" type="checkbox"' +
+        (hoverCards0 ? ' checked' : '') +
+        '> Cards</label>' +
+        '<label class="emd-settings-check"><input id="emd-hover-clipped-ends" type="checkbox"' +
+        (hoverClippedEnds0 ? ' checked' : '') +
+        '> Off-screen ends</label>' +
+        '<label class="emd-settings-field">' +
+        '<span class="emd-settings-label">Hover delay <output id="emd-hover-delay-out">' +
+        delayLabel(hoverDelay0) +
+        '</output></span>' +
+        '<input id="emd-hover-delay" type="range" min="0" max="5" step="0.1" value="' +
+        hoverDelay0 +
+        '">' +
+        '</label>' +
+        '</fieldset>';
+
+      const helpPopEl = document.createElement('div');
+      helpPopEl.className = 'emd-popover emd-help-pop';
+      helpPopEl.id = 'emd-help-pop';
+      helpPopEl.setAttribute('role', 'dialog');
+      helpPopEl.setAttribute('aria-label', 'About this board');
+      helpPopEl.innerHTML =
+        '<h2>About this board</h2>' +
+        '<ul>' +
+        '<li><strong>Workflow</strong> (top blue arrow) is the story left to right. Each column is one slice (<strong>SLC</strong>): a command step, a read-model step, or navigation only (<strong>NAV</strong> — screen with no command or read model).</li>' +
+        '<li><strong>UBA</strong> — actors and their screens (<strong>SCR</strong>) or automations (<strong>PRO</strong>).</li>' +
+        '<li><strong>MBA</strong> — commands (<strong>COM</strong>, blue) and read models (<strong>RMO</strong>, green). Empty in a NAV slice.</li>' +
+        '<li><strong>LBA</strong> — events (<strong>EVT</strong>, orange) the system recorded, or an error (<strong>ERR</strong>, red) when a command failed instead. Empty in RMO and NAV slices.</li>' +
+        '<li><strong>GWT</strong> (bottom row) — optional given-when-then examples for that slice, as vertical timelines (no Given/When/Then labels). For a <strong>COM</strong>: events above the command are the Given, the command is the When, the event or error under it is the Then; another command of the same type on the same timeline builds on that history. For an <strong>RMO</strong>: read model, then event, then read model, … ending with the read model — so you see how the projection changes as each event arrives (including lookup entries when the read model joins by id). Every read-model snapshot already shows the full shape (table headers or property names); empty means no rows yet, not a bare title. Each MBA <strong>RMO</strong> column carries its <strong>EMD GWT</strong> for the history replayer (full story once; when the same title appears again later, that column’s GWT starts from the prior footprint and lists only the new feeding events — do not re-join earlier events or both cards will show duplicates in the history replayer).</li>' +
+        '<li>Arrows are the data flow <strong>only left → right in story time</strong>: screen → command → event (or error), event → a <strong>later</strong> read model → screen, and a read model → a <strong>later</strong> screen when that view first loads (connector band above commands/read models). A column only knows itself and columns to its left — never join a later event back into an earlier read model. Several events into the same read model stay on consecutive connector rows (bundled, not merged). Later screens that show the same values again do so by session or query convention — no second arrow. A <strong>MAP</strong> on an arrow names inputs → outputs when data changes shape.</li>' +
+        '<li><strong>SCR highlights</strong> — COM-bound values (and the action button / checked radios that feed the COM) are light blue; RMO-bound values are light green. Radios use the same sketch stroke as other controls. Paint values only — not labels or headers. Shared views appear in every actor swim lane that uses them. An SPA keeps one layout and only the live fields change per slice.</li>' +
+        '<li><strong>Lane chrome</strong> — swim-lane names float over slice 1 while the compact burger button keeps the workflow bar open across the top.</li>' +
+        '<li><strong>Hover</strong> a card, connector piece (tile/shaft — not empty gap), or property value to keep that path lit. A value isolates that example (same name and value) across COM / EVT / RMO / SCR, including carried-forward screen fields; MAP renames still follow. On a COM slice, lighting the COM→EVT write also lights the SCR↔COM upper shaft in that column. On a horizontal connector, if either end is off-screen, a title chip appears left or right of the pointer (toggle with <strong>Off-screen ends</strong> in Settings).</li>' +
+        '<li><strong>Lock</strong> — click the hovered value, card, or MAP. The top-right padlock bar names what is locked; ‹ › centers other instances without changing the label. Release with the padlock, click elsewhere, or Escape. Connectors never lock (click only scrolls clipped ends into view).</li>' +
+        '<li><strong>RMO replayer</strong> — hover an MBA RMO for a replay control; click opens a floating EVT tape pinned beside that card. Wheel or drag free-scrolls the tape with momentum under a fixed pin. Click a step or Arrow Up/Down to seek.</li>' +
+        '<li><strong>Settings (gear)</strong> — theme (System / Light / Dark), scale, fade, connector tile size, hover delay (0–5s), hover toggles, and modules. <strong>AST</strong> opens the read-only Markdown AST viewer with copy and download; <strong>↗ Export</strong> copies native payloads for Lucidchart, Google Drawings, Miro, draw.io, Excalidraw, Mermaid, and SVG.</li>' +
+        '</ul>' +
+        '<h3>MCP actions</h3>' +
+        '<p style="margin:0 0 0.35rem;font-size:0.8rem;color:#555">Tools exposed by <code>modules/mcp</code> (live bridge via <code>window.emd</code> or offline on <code>.emd.html</code> files).</p>' +
+        '<ul class="emd-help-mcp">' +
+        '<li><code>export_ast</code> — return / download <code>EMD.md</code> for the current board</li>' +
+        '<li><code>set_view_prefs</code> — scale, fade, tile size, hover delay, highlight toggles, theme</li>' +
+        '<li><code>set_hover_lock</code> — lock or clear a hovered value, card, or MAP</li>' +
+        '<li><code>focus_locked_instance</code> — step ‹ › among locked instances</li>' +
+        '<li><code>open_rmo_replayer</code> / <code>seek_rmo_replayer</code> — open or seek an MBA RMO history tape</li>' +
+        '<li><code>scroll_connector_end</code> — bring a clipped connector end into view</li>' +
+        '</ul>' +
+        '<h3>MCP reports</h3>' +
+        '<ul class="emd-help-mcp">' +
+        '<li><code>get_ast</code> — full <code>EMD.md</code> AST for the drawing</li>' +
+        '<li><code>get_board_html</code> — current <code>main.emd</code> markup</li>' +
+        '<li><code>list_workflows</code> / <code>list_slices</code> — WFL goals and slice types</li>' +
+        '<li><code>list_users</code> / <code>list_services</code> — UBA and LBA lanes</li>' +
+        '<li><code>list_cards</code> — SCR / PRO / COM / RMO / EVT / ERR by slice</li>' +
+        '<li><code>list_joins</code> — <code>data-joins</code> pairs with titles and slice indices</li>' +
+        '<li><code>get_property_flow</code> — value travel graph (same-name / MAP paths)</li>' +
+        '<li><code>get_view_prefs</code> — current Settings values</li>' +
+        '<li><code>get_hover_lock</code> — what is locked, if anything</li>' +
+        '</ul>';
+
+      document.body.appendChild(headerBar);
+      document.body.appendChild(settingsPopEl);
+      document.body.appendChild(helpPopEl);
+
+      headerBar.addEventListener('click', (e) => e.stopPropagation());
+      settingsPopEl.addEventListener('click', (e) => e.stopPropagation());
+      helpPopEl.addEventListener('click', (e) => e.stopPropagation());
+
+      const hdrBurger = headerBar.querySelector('#emd-header-burger');
+      const settingsBtn = headerBar.querySelector('#emd-settings-btn');
+      const helpBtn = headerBar.querySelector('#emd-help-btn');
+      const astBtn = headerBar.querySelector('#emd-header-ast-btn');
+      const pinBtn = headerBar.querySelector('#emd-header-pin');
+
+      hdrBurger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        headerPinned = false;
+        headerOpen = false;
+        headerDismissedTop = true;
+        if (historyBarActive && window.emdEdit && typeof window.emdEdit.setHistoryOpen === 'function') {
+          window.emdEdit.setHistoryOpen(false);
+        }
+        closePanels(document);
+        applyHeaderClasses();
       });
-    });
 
-    let scaleTimer = 0;
-    scaleInput.addEventListener('input', () => {
-      const v = applyScale(parseInt(scaleInput.value, 10) / 100, false);
-      scaleOut.textContent = scaleLabel(v);
-      clearTimeout(scaleTimer);
-      scaleTimer = setTimeout(() => window.dispatchEvent(new Event('emd:retile')), 60);
-    });
-
-    fadeInput.addEventListener('input', () => {
-      fadeOut.textContent = pct(applyFade(parseInt(fadeInput.value, 10) / 100));
-    });
-
-    let tileTimer = 0;
-    tileInput.addEventListener('input', () => {
-      const v = applyTile(parseInt(tileInput.value, 10), false);
-      tileOut.textContent = v + 'px';
-      clearTimeout(tileTimer);
-      tileTimer = setTimeout(() => window.dispatchEvent(new Event('emd:retile')), 60);
-    });
-
-    hoverConnectorsInput.addEventListener('change', () => {
-      applyHoverPref(
-        HOVER_CONNECTORS_KEY,
-        'emdHoverConnectors',
-        hoverConnectorsInput.checked
-      );
-    });
-    hoverValuesInput.addEventListener('change', () => {
-      applyHoverPref(HOVER_VALUES_KEY, 'emdHoverValues', hoverValuesInput.checked);
-    });
-    hoverCardsInput.addEventListener('change', () => {
-      applyHoverPref(HOVER_CARDS_KEY, 'emdHoverCards', hoverCardsInput.checked);
-    });
-    hoverClippedEndsInput.addEventListener('change', () => {
-      applyHoverPref(
-        HOVER_CLIPPED_ENDS_KEY,
-        'emdHoverClippedEnds',
-        hoverClippedEndsInput.checked
-      );
-    });
-    hoverDelayInput.addEventListener('input', () => {
-      hoverDelayOut.textContent = delayLabel(
-        applyHoverDelay(parseFloat(hoverDelayInput.value))
-      );
-    });
-
-    if (!globalListenersBound) {
-      globalListenersBound = true;
-      document.addEventListener('click', (e) => {
-        const activeCorner = document.querySelector('.board > .lane:first-child');
-        if (activeCorner && !activeCorner.contains(e.target)) closePanels(activeCorner);
+      pinBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setHeaderPinned(!headerPinned);
       });
-      document.addEventListener('keydown', (e) => {
-        const activeCorner = document.querySelector('.board > .lane:first-child');
-        if (e.key === 'Escape' && activeCorner) closePanels(activeCorner);
+
+      settingsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        togglePanel(document, settingsBtn, settingsPopEl);
+      });
+      helpBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        togglePanel(document, helpBtn, helpPopEl);
+      });
+      astBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        headerOpen = true;
+        if (window.emdAst && typeof window.emdAst.toggleViewer === 'function') {
+          window.emdAst.toggleViewer(astBtn);
+        } else if (window.emdAst) {
+          window.emdAst.download();
+        }
+        applyHeaderClasses();
+      });
+
+      headerBar.addEventListener('mouseleave', () => {
+        if (!headerPinned && !hasAnyPopoverOpen()) {
+          headerOpen = false;
+          applyHeaderClasses();
+        }
+      });
+
+      const scaleInput = settingsPopEl.querySelector('#emd-scale');
+      const scaleOut = settingsPopEl.querySelector('#emd-scale-out');
+      const fadeInput = settingsPopEl.querySelector('#emd-fade');
+      const fadeOut = settingsPopEl.querySelector('#emd-fade-out');
+      const tileInput = settingsPopEl.querySelector('#emd-tile');
+      const tileOut = settingsPopEl.querySelector('#emd-tile-out');
+      const hoverConnectorsInput = settingsPopEl.querySelector('#emd-hover-connectors');
+      const hoverValuesInput = settingsPopEl.querySelector('#emd-hover-values');
+      const hoverCardsInput = settingsPopEl.querySelector('#emd-hover-cards');
+      const hoverClippedEndsInput = settingsPopEl.querySelector('#emd-hover-clipped-ends');
+      const hoverDelayInput = settingsPopEl.querySelector('#emd-hover-delay');
+      const hoverDelayOut = settingsPopEl.querySelector('#emd-hover-delay-out');
+
+      settingsPopEl.querySelectorAll('.emd-theme-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextTheme = normalizeTheme(btn.dataset.theme);
+          applyTheme(nextTheme);
+          try { localStorage.setItem(THEME_KEY, nextTheme); } catch {}
+          syncSettingsUi();
+        });
+      });
+
+      let scaleTimer = 0;
+      scaleInput.addEventListener('input', () => {
+        const v = applyScale(parseInt(scaleInput.value, 10) / 100, false);
+        scaleOut.textContent = scaleLabel(v);
+        clearTimeout(scaleTimer);
+        scaleTimer = setTimeout(() => window.dispatchEvent(new Event('emd:retile')), 60);
+      });
+
+      fadeInput.addEventListener('input', () => {
+        fadeOut.textContent = pct(applyFade(parseInt(fadeInput.value, 10) / 100));
+      });
+
+      let tileTimer = 0;
+      tileInput.addEventListener('input', () => {
+        const v = applyTile(parseInt(tileInput.value, 10), false);
+        tileOut.textContent = v + 'px';
+        clearTimeout(tileTimer);
+        tileTimer = setTimeout(() => window.dispatchEvent(new Event('emd:retile')), 60);
+      });
+
+      hoverConnectorsInput.addEventListener('change', () => {
+        applyHoverPref(
+          HOVER_CONNECTORS_KEY,
+          'emdHoverConnectors',
+          hoverConnectorsInput.checked
+        );
+      });
+      hoverValuesInput.addEventListener('change', () => {
+        applyHoverPref(HOVER_VALUES_KEY, 'emdHoverValues', hoverValuesInput.checked);
+      });
+      hoverCardsInput.addEventListener('change', () => {
+        applyHoverPref(HOVER_CARDS_KEY, 'emdHoverCards', hoverCardsInput.checked);
+      });
+      hoverClippedEndsInput.addEventListener('change', () => {
+        applyHoverPref(
+          HOVER_CLIPPED_ENDS_KEY,
+          'emdHoverClippedEnds',
+          hoverClippedEndsInput.checked
+        );
+      });
+      hoverDelayInput.addEventListener('input', () => {
+        hoverDelayOut.textContent = delayLabel(
+          applyHoverDelay(parseFloat(hoverDelayInput.value))
+        );
       });
     }
 
+    const titleEl = document.getElementById('emd-header-title');
+    if (titleEl) {
+      titleEl.textContent = document.title || 'Event Model Diagram';
+    }
+
+    if (!globalListenersBound) {
+      globalListenersBound = true;
+      document.addEventListener('mousemove', (e) => {
+        if (e.clientY > 44) headerDismissedTop = false;
+        if (!headerOpen && !headerDismissedTop && e.clientY <= 8) {
+          headerOpen = true;
+          applyHeaderClasses();
+        } else if (headerOpen && !headerPinned && !hasAnyPopoverOpen() && e.clientY > 48) {
+          headerOpen = false;
+          applyHeaderClasses();
+        }
+      });
+      document.addEventListener('click', (e) => {
+        const bar = document.getElementById('emd-header-bar');
+        if (bar && bar.contains(e.target)) return;
+        if (e.target && e.target.closest && e.target.closest('.emd-popover')) return;
+        closePanels(document);
+        if (!headerPinned && !historyBarActive) {
+          headerOpen = false;
+        }
+        applyHeaderClasses();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          closePanels(document);
+          if (!headerPinned && !historyBarActive) {
+            headerOpen = false;
+          }
+          applyHeaderClasses();
+        }
+      });
+    }
+
+    syncSettingsUi();
+    applyHeaderClasses();
     sizeLaneColumn();
-    window.dispatchEvent(new CustomEvent('emd:settings-mounted', { detail: { pop: settingsPop } }));
+    window.dispatchEvent(
+      new CustomEvent('emd:settings-mounted', {
+        detail: {
+          pop: document.getElementById('emd-settings-pop'),
+          tools: document.getElementById('emd-header-tools'),
+          headerBar: document.getElementById('emd-header-bar'),
+        },
+      })
+    );
   }
 
   window.emdSettings = {
@@ -593,6 +795,14 @@
     sizeLaneColumn,
     getViewPrefs,
     setViewPrefs,
+    getHeaderTools: () => document.getElementById('emd-header-tools'),
+    getHeaderBar: () => document.getElementById('emd-header-bar'),
+    getHistorySlot: () => document.getElementById('emd-header-history-slot'),
+    setHeaderOpen,
+    setHeaderPinned,
+    setHistoryBarActive,
+    closePanels: () => closePanels(document),
+    showToast,
   };
   window.emd = Object.assign(window.emd || {}, {
     getViewPrefs,

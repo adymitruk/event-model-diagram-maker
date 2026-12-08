@@ -2027,3 +2027,198 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
 :root[data-theme-resolved="dark"] .pro .gear {
   filter: invert(0.88);
 }
+
+body.emd-header-open .emd {
+  height: calc(100% - 40px);
+  margin-top: 40px;
+}
+
+.emd-header-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 40px;
+  z-index: 60;
+  box-sizing: border-box;
+  display: none;
+  align-items: center;
+  padding: 0 0.5rem;
+  background: #fff;
+  border-bottom: 1px solid #d0d0d0;
+  box-shadow: 0 1px 4px rgba(28, 28, 28, 0.08);
+  font: 13px/1.25 system-ui, sans-serif;
+}
+.emd-header-bar.is-visible {
+  display: flex;
+}
+.emd-header-normal,
+.emd-header-history-slot {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  min-width: 0;
+}
+.emd-header-normal[hidden],
+.emd-header-history-slot[hidden] {
+  display: none !important;
+}
+.emd-header-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex: 0 0 auto;
+}
+.emd-corner-btn.emd-tool-pill {
+  width: auto;
+  padding: 0 0.55rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.emd-burger-expanded.emd-corner-btn {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.emd-header-sep {
+  width: 1px;
+  height: 18px;
+  background: #d8dee6;
+  margin: 0 0.15rem;
+  flex: 0 0 auto;
+}
+.emd-header-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #1c1c1c;
+}
+.emd-header-pin {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.emd-header-pin.is-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.emd-settings-pop,
+.emd-help-pop,
+.emd-ast-pop {
+  position: fixed;
+  top: 44px;
+  left: 10px;
+  z-index: 65;
+  margin: 0;
+}
+
+.emd-ast-pop {
+  width: min(40rem, calc(100vw - 24px));
+  max-height: calc(100vh - 60px);
+  display: none;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.emd-ast-pop.is-open {
+  display: flex;
+}
+.emd-ast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.emd-ast-head h2 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+.emd-ast-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+.emd-ast-actions button {
+  padding: 0.25rem 0.55rem;
+  border: 1px solid #c8c8c8;
+  border-radius: 4px;
+  background: #fff;
+  color: #222;
+  font: 600 0.76rem/1.2 system-ui, sans-serif;
+  cursor: pointer;
+}
+.emd-ast-actions button:hover {
+  background: #eff6ff;
+  border-color: #3b82f6;
+  color: #1d4ed8;
+}
+.emd-ast-actions button.is-primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #fff;
+}
+.emd-ast-actions button.is-primary:hover {
+  background: #1d4ed8;
+}
+.emd-ast-text {
+  width: 100%;
+  height: min(62vh, 30rem);
+  box-sizing: border-box;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #0f172a;
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: vertical;
+  overflow: auto;
+  user-select: text;
+}
+
+:root[data-theme-resolved="dark"] .emd-header-bar {
+  background: #171e2b;
+  border-bottom-color: #334155;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+:root[data-theme-resolved="dark"] .emd-burger-expanded.emd-corner-btn,
+:root[data-theme-resolved="dark"] .emd-header-pin.is-active {
+  border-color: #60a5fa;
+  background: #1e3a5f;
+  color: #93c5fd;
+}
+:root[data-theme-resolved="dark"] .emd-header-sep {
+  background: #334155;
+}
+:root[data-theme-resolved="dark"] .emd-header-title {
+  color: #e5ecf6;
+}
+:root[data-theme-resolved="dark"] .emd-settings-action,
+:root[data-theme-resolved="dark"] .emd-ast-actions button {
+  background: #1e293b;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+:root[data-theme-resolved="dark"] .emd-settings-action:hover,
+:root[data-theme-resolved="dark"] .emd-ast-actions button:hover {
+  background: #25334a;
+  border-color: #60a5fa;
+  color: #fff;
+}
+:root[data-theme-resolved="dark"] .emd-ast-actions button.is-primary {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #fff;
+}
+:root[data-theme-resolved="dark"] .emd-ast-text {
+  background: #0f172a;
+  border-color: #334155;
+  color: #e2e8f0;
+}
