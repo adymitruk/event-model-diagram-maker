@@ -104,6 +104,33 @@
       };
       if (isUpperRmoScr) crossUpper.push(entry);
       else crossLower.push(entry);
+      // Tag dynamic error message sites on SCR targets so they fill soft red like com-data / rmo-data.
+      if (fromEl.classList.contains('err') && toEl.classList.contains('scr')) {
+        const errProps = new Set();
+        fromEl.querySelectorAll('.props > div').forEach((row) => {
+          const dt = row.querySelector(':scope > dt');
+          const dd = row.querySelector(':scope > dd');
+          const k = dt ? dt.textContent.trim() : '';
+          const v = dd ? dd.textContent.trim() : '';
+          if (k && v) errProps.add(k + '\0' + v);
+        });
+        toEl.querySelectorAll('[data-prop]').forEach((site) => {
+          const k = (site.getAttribute('data-prop') || '').trim();
+          const v =
+            site.matches && site.matches('input, select, textarea')
+              ? String(site.value || '').trim()
+              : String(site.textContent || '').trim();
+          if (
+            k &&
+            v &&
+            errProps.has(k + '\0' + v) &&
+            !site.classList.contains('com-data') &&
+            !site.classList.contains('rmo-data')
+          ) {
+            site.classList.add('err-data');
+          }
+        });
+      }
     });
 
     // Same-slice writes: MBA has a .com → treat as upper→lower local join (lower band).
