@@ -59,31 +59,33 @@ test("compile.js compiles illustrations/EMD.md into a complete 5-slice board", (
   assert.match(roundTripAst, /WFL1 Finish a todo: SLC1–SLC5/);
 });
 
-test("compile.js compiles unconference-organizer/EMD.md (55 slices, 83 joins)", () => {
+test("compile.js compiles unconference-organizer/EMD.md (62 slices, 85 joins)", () => {
   const md = fs.readFileSync(
     path.join(repoRoot, "projects", "unconference-organizer", "EMD.md"),
     "utf8"
   );
   const parsed = parseEmd(md);
-  assert.equal(parsed.slices, 55);
+  assert.equal(parsed.slices, 62);
   assert.equal(parsed.wfls.length, 7);
-  assert.equal(parsed.usrs.length, 5);
+  assert.equal(parsed.usrs.length, 4);
   assert.equal(parsed.svcs.length, 2);
 
   const html = compileHtml(md);
-  assert.equal(listSlices(html).length, 55);
+  assert.equal(listSlices(html).length, 62);
   assert.equal(listWorkflows(html).length, 7);
-  assert.equal(listUsers(html).length, 5);
+  assert.equal(listUsers(html).length, 4);
   assert.equal(listServices(html).length, 2);
-  assert.equal(listJoins(html).length, 83);
+  assert.equal(listJoins(html).length, 85);
 
   const pros = listCards(html, { kind: "PRO" });
-  assert.equal(pros.length, 2);
-  assert.ok(pros.every((c) => c.title === "Process Registration Fee"));
-  assert.ok(
-    listCards(html, { kind: "EVT" }).some(
-      (c) => c.title === "Registration Fee Charged" && c.lane === "payments"
-    )
+  assert.equal(pros.length, 6);
+  assert.ok(pros.every((c) => c.title === "Process Payment"));
+  assert.deepEqual([...new Set(pros.map((c) => c.lane))], ["pat", "riley", "jordan"]);
+  assert.equal(
+    listCards(html, { kind: "EVT" }).filter(
+      (c) => c.title === "Payment Processed" && c.lane === "payments"
+    ).length,
+    3
   );
 
   const errs = listCards(html, { kind: "ERR" });

@@ -2817,10 +2817,21 @@
     function piecesFromGaps(gaps) {
       const pieces = [];
       gaps.forEach((gap) => {
-        pieces.push(...gap.querySelectorAll('.shaft, .tile'));
+        pieces.push(...gap.querySelectorAll('.shaft, .tile, .pro-stem'));
       });
       return pieces;
     }
+
+    function ensureProStems() {
+      emd.querySelectorAll('.pro-route-left, .pro-route-right').forEach((route) => {
+        if (!route.querySelector('.pro-stem')) {
+          const stem = document.createElement('div');
+          stem.className = 'pro-stem';
+          route.appendChild(stem);
+        }
+      });
+    }
+    ensureProStems();
 
     // Tag CSS corridor shafts/tiles so card/connector hover can light them;
     // hover/click stay on those elements (and cards / values / MAP / JS tiles).
@@ -3366,7 +3377,125 @@
       }
     }
 
+    function layoutInterleavedUba() {
+      const board = emd.querySelector('.board');
+      if (!board) return;
+      const escCss =
+        typeof CSS !== 'undefined' && CSS.escape
+          ? CSS.escape
+          : (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1');
+      const lanesOrder = [];
+      const laneSeen = new Set();
+      emd.querySelectorAll('.board > .cell.uba[data-slc]').forEach((cell) => {
+        const lk = cell.dataset.lane || '';
+        if (!laneSeen.has(lk)) {
+          laneSeen.add(lk);
+          lanesOrder.push(lk);
+        }
+      });
+      if (!lanesOrder.length) return;
+      const lastLaneKey = lanesOrder[lanesOrder.length - 1];
+      emd.querySelectorAll('.board > .uba-last-row').forEach((el) => el.classList.remove('uba-last-row'));
+      const firstLastUba = emd.querySelector(`.board > .cell.uba[data-lane="${escCss(lastLaneKey)}"]`);
+      if (
+        firstLastUba &&
+        firstLastUba.previousElementSibling &&
+        firstLastUba.previousElementSibling.classList.contains('lane')
+      ) {
+        firstLastUba.previousElementSibling.classList.add('uba-last-row');
+      }
+      emd.querySelectorAll(`.board > .cell.uba[data-lane="${escCss(lastLaneKey)}"]`).forEach((c) => {
+        c.classList.add('uba-last-row');
+      });
+
+      board.style.removeProperty('--uba-last-h');
+      emd.querySelectorAll('.board > .cell.uba > .gap').forEach((g) => {
+        g.style.display = '';
+        g.style.height = '';
+        g.style.flex = '';
+      });
+      emd.querySelectorAll('.board > .cell.uba .pro-stem').forEach((st) => {
+        st.style.height = '';
+      });
+      if (!firstLastUba) return;
+
+      const nonLastUba = emd.querySelector('.board > .cell.uba:not(.uba-last-row)');
+      const ubaRowPx = nonLastUba ? Math.max(40, nonLastUba.getBoundingClientRect().height) : Math.max(40, TILE * 3.4);
+      const lastUbaTop = firstLastUba.getBoundingClientRect().top;
+      let maxBottom = lastUbaTop + ubaRowPx;
+      const bottomPad = Math.max(Math.round(TILE * 1.5), 16);
+      emd
+        .querySelectorAll('.board > .cell.uba > article.scr, .board > .cell.uba > article.pro, .board > .cell.uba > .pro-dock')
+        .forEach((card) => {
+          const r = card.getBoundingClientRect();
+          if (r.height > 0) maxBottom = Math.max(maxBottom, r.bottom + bottomPad);
+        });
+      board.style.setProperty(
+        '--uba-last-h',
+        Math.ceil(Math.max(ubaRowPx, maxBottom - lastUbaTop)) + 'px'
+      );
+
+      const anchorEl = upperCells[0] || mbaCells[0];
+      if (!anchorEl) return;
+      const upperConnTop = anchorEl.getBoundingClientRect().top;
+
+      mbaCells.forEach((mbaCell) => {
+        const s = sliceOf(mbaCell);
+        const uCells = [...emd.querySelectorAll(`.board > .cell.uba[data-slc="${s}"]`)];
+        const active = [];
+        uCells.forEach((cell) => {
+          const dock = cell.querySelector(':scope > .pro-dock');
+          const card = cell.querySelector(':scope > article.scr, :scope > article.pro');
+          if (dock) active.push({ cell, el: dock, isDock: true });
+          else if (card) active.push({ cell, el: card, isDock: false });
+        });
+        const lastActive = active.length ? active[active.length - 1] : null;
+        const mbaArr = mbaCell.querySelector(':scope > .gap .arr.v');
+        const arrRect = mbaArr ? mbaArr.getBoundingClientRect() : null;
+
+        uCells.forEach((cell) => {
+          const gap = cell.querySelector(':scope > .gap');
+          const dock = cell.querySelector(':scope > .pro-dock');
+          if (dock) {
+            if (gap) gap.style.display = 'none';
+            const isLeft = dock.classList.contains('pro-dock-left');
+            const route = dock.querySelector(isLeft ? '.pro-route-left' : '.pro-route-right');
+            const stem = route ? route.querySelector('.pro-stem') : null;
+            const turn = route ? route.querySelector('.tile.turn-br, .tile.turn-bl') : null;
+            if (route && arrRect) {
+              const dr = dock.getBoundingClientRect();
+              if (isLeft) {
+                route.style.left = Math.round(arrRect.left - dr.left) + 'px';
+              } else {
+                route.style.right = Math.round(dr.right - arrRect.right) + 'px';
+              }
+            }
+            if (stem && turn) {
+              const tr = turn.getBoundingClientRect();
+              stem.style.height = Math.max(0, Math.round(upperConnTop - tr.bottom)) + 'px';
+            }
+            return;
+          }
+          if (lastActive && cell === lastActive.cell) {
+            if (gap) {
+              gap.style.display = 'flex';
+              gap.style.flex = '0 0 auto';
+              const cr = lastActive.el.getBoundingClientRect();
+              gap.style.height = Math.max(0, Math.round(upperConnTop - cr.bottom)) + 'px';
+            }
+          } else if (gap) {
+            if (active.length) {
+              gap.style.display = 'none';
+            } else {
+              gap.style.display = '';
+            }
+          }
+        });
+      });
+    }
+
     const paintBands = () => {
+      layoutInterleavedUba();
       if (lowerCells.length) paintBandLayout(lowerLayout, crossLower, 'lower');
       if (upperCells.length) paintBandLayout(upperLayout, crossUpper, 'upper');
       if (

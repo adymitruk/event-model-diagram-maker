@@ -584,20 +584,20 @@ pub fn paint_pro_gear_half_dock(
     let stroke_w = stroke_w_for_tile(tile);
     let arrow_hw = (tile * 0.24).clamp(2.2, 6.0);
     let arrow_h = (tile * 0.44).clamp(4.0, 11.0);
-    let r = (tile * 0.25).clamp(2.5, 6.0);
+    let r = (tile * 0.25).min(tile * 0.5).clamp(2.5, 6.0);
 
     canvas(
         move |_bounds, _window, _cx| (),
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
-            let x0 = f32::from(bounds.origin.x);
-            let y0 = f32::from(bounds.origin.y);
+            let x0 = snap_px(f32::from(bounds.origin.x));
+            let y0 = snap_px(f32::from(bounds.origin.y));
             let w = f32::from(bounds.size.width);
-            let y1 = y0 + f32::from(bounds.size.height);
+            let y1 = snap_px(f32::from(bounds.origin.y) + f32::from(bounds.size.height));
             let cy = snap_px(y0 + gear_top_offset + gear_size * 0.5);
             let col_cx = snap_px(x0 + col_cx_rel);
             let line_col = connector_ink(shaft_alpha);
             let gear_col = hsla(gear_fill.h, gear_fill.s, gear_fill.l, gear_fill.a * shaft_alpha);
-            let seam_x = if is_left { x0 + w } else { x0 };
+            let seam_x = if is_left { f32::from(bounds.origin.x) + w } else { f32::from(bounds.origin.x) };
             let gear_edge_x = if is_left {
                 seam_x - gear_size * (21.0 / 48.0)
             } else {
@@ -605,15 +605,36 @@ pub fn paint_pro_gear_half_dock(
             };
 
             if is_left {
+                let stem_top = snap_px((cy + r).min(y1));
+                if y1 > stem_top {
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: Point::new(px(col_cx - stroke_w * 0.5), px(stem_top)),
+                            size: size(px(stroke_w), px((y1 - stem_top).max(1.0))),
+                        },
+                        line_col,
+                    ));
+                }
                 let mut pb = PathBuilder::stroke(px(stroke_w));
-                pb.move_to(Point::new(px(col_cx), px(y1)));
-                pb.line_to(Point::new(px(col_cx), px((cy + r).min(y1))));
+                pb.move_to(Point::new(px(col_cx), px(stem_top)));
                 pb.curve_to(Point::new(px(col_cx + r), px(cy)), Point::new(px(col_cx), px(cy)));
-                let arrow_tip_x = (gear_edge_x - 1.5).max(col_cx + r + 2.0);
-                pb.line_to(Point::new(px((arrow_tip_x - arrow_h * 0.7).max(col_cx + r)), px(cy)));
                 if let Ok(path) = pb.build() {
                     window.paint_path(path, line_col);
                 }
+
+                let arrow_tip_x = (gear_edge_x - 1.5).max(col_cx + r + 2.0);
+                let horiz_start = col_cx + r;
+                let horiz_end = (arrow_tip_x - arrow_h * 0.72).max(horiz_start);
+                if horiz_end > horiz_start {
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: Point::new(px(horiz_start), px(cy - stroke_w * 0.5)),
+                            size: size(px((horiz_end - horiz_start).max(1.0)), px(stroke_w)),
+                        },
+                        line_col,
+                    ));
+                }
+
                 let mut apb = PathBuilder::fill();
                 apb.add_polygon(
                     &[
@@ -627,14 +648,34 @@ pub fn paint_pro_gear_half_dock(
                     window.paint_path(apath, line_col);
                 }
             } else {
-                let mut pb = PathBuilder::stroke(px(stroke_w));
                 let start_x = (gear_edge_x - 1.0).min(col_cx - r);
-                pb.move_to(Point::new(px(start_x), px(cy)));
-                pb.line_to(Point::new(px((col_cx - r).max(start_x)), px(cy)));
-                pb.curve_to(Point::new(px(col_cx), px((cy + r).min(y1))), Point::new(px(col_cx), px(cy)));
-                pb.line_to(Point::new(px(col_cx), px(y1)));
+                let horiz_end = (col_cx - r).max(start_x);
+                if horiz_end > start_x {
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: Point::new(px(start_x), px(cy - stroke_w * 0.5)),
+                            size: size(px((horiz_end - start_x).max(1.0)), px(stroke_w)),
+                        },
+                        line_col,
+                    ));
+                }
+
+                let stem_top = snap_px((cy + r).min(y1));
+                let mut pb = PathBuilder::stroke(px(stroke_w));
+                pb.move_to(Point::new(px(horiz_end), px(cy)));
+                pb.curve_to(Point::new(px(col_cx), px(stem_top)), Point::new(px(col_cx), px(cy)));
                 if let Ok(path) = pb.build() {
                     window.paint_path(path, line_col);
+                }
+
+                if y1 > stem_top {
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: Point::new(px(col_cx - stroke_w * 0.5), px(stem_top)),
+                            size: size(px(stroke_w), px((y1 - stem_top).max(1.0))),
+                        },
+                        line_col,
+                    ));
                 }
             }
 

@@ -12,6 +12,7 @@
   /* Slice column floor — grows with --scale; tracks may still widen for SCR content. */
   --col: calc(16rem * var(--scale));
   --tile: 16px;
+  --uba-row: calc(3.4rem * var(--scale));
   /* Footprint of an .evt/.com/.rmo card with one prop row — keeps lba-head gap = arrow corridor. */
   --evt-card-one-prop: calc(5.125rem * var(--scale));
   --line: 1px solid #c8c8c8;
@@ -167,6 +168,7 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
 .emd.path-focus .cell.connector .shaft-v:not(.path-hot),
 .emd.path-focus .cell.connector .shaft-h:not(.path-hot),
 .emd.path-focus .uba .arr .shaft:not(.path-hot),
+.emd.path-focus .uba .pro-stem:not(.path-hot),
 .emd.path-focus .mba .arr .shaft:not(.path-hot),
 .emd.path-focus .lba .arr .shaft:not(.path-hot),
 .emd.path-focus .gwt .arr .shaft:not(.path-hot),
@@ -185,6 +187,7 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
 .cell.connector .shaft-v.path-hot,
 .cell.connector .shaft-h.path-hot,
 .uba .arr .shaft.path-hot,
+.uba .pro-stem.path-hot,
 .mba .arr .shaft.path-hot,
 .lba .arr .shaft.path-hot,
 .gwt .arr .shaft.path-hot,
@@ -242,7 +245,22 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
   z-index: 1;
   overflow: visible;
 }
-.uba { min-width: var(--col); }
+.uba {
+  min-width: var(--col);
+  height: var(--uba-row);
+  min-height: var(--uba-row);
+  overflow: visible;
+}
+.board > .uba.uba-last-row,
+.board > .lane.uba-last-row {
+  height: auto;
+  min-height: var(--uba-last-h, var(--uba-row));
+}
+.uba > article.scr,
+.uba > article.pro,
+.uba > .pro-dock {
+  flex: 0 0 auto;
+}
 /* MBA / LBA cards share one top edge across slices. Equal flex above/below
    centers cards of different heights; keep the upper corridor compact and
    put spare height below the card (MBA lower gap, or empty space in LBA). */
@@ -504,10 +522,24 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
    overflow (z-index 1) without covering the join arrow-up under the RMO.
    LBA is transparent so lower-band shafts can paint through the arrow corridor
    down to the EVT (opaque cards still cover shafts where they overlap). */
-.uba, .connector, .slc-no, .gwt {
+.connector, .slc-no, .gwt {
   position: relative;
   z-index: 3;
   background: #fff;
+}
+.uba {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+.uba:has(> article, > .pro-dock) {
+  z-index: 4;
+}
+.uba:has(> .pro-dock-left) {
+  z-index: 5;
+}
+.uba:has(> article.scr):hover {
+  z-index: 6;
 }
 .lba {
   position: relative;
@@ -1796,7 +1828,6 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
 :root[data-theme-resolved="dark"] .emd,
 :root[data-theme-resolved="dark"] .sheet,
 :root[data-theme-resolved="dark"] .board,
-:root[data-theme-resolved="dark"] .uba,
 :root[data-theme-resolved="dark"] .mba,
 :root[data-theme-resolved="dark"] .connector,
 :root[data-theme-resolved="dark"] .slc-no,
@@ -1807,6 +1838,7 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
   color: var(--ink);
 }
 
+:root[data-theme-resolved="dark"] .uba,
 :root[data-theme-resolved="dark"] .lba {
   background: transparent;
   color: var(--ink);
@@ -2126,6 +2158,7 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
 :root[data-theme-resolved="dark"] .cell.connector .arrow-up,
 :root[data-theme-resolved="dark"] .arr .tile,
 :root[data-theme-resolved="dark"] .arr .shaft,
+:root[data-theme-resolved="dark"] .uba .pro-stem,
 :root[data-theme-resolved="dark"] .rail-band .tile,
 :root[data-theme-resolved="dark"] .rail-band .track .shaft,
 :root[data-theme-resolved="dark"] .rail-band .h-run .shaft {
@@ -2141,10 +2174,10 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
   position: relative;
   display: flex;
   align-items: flex-end;
-  min-height: calc(5.2rem * var(--scale));
+  min-height: calc(4.4rem * var(--scale));
   width: calc(100% + 0.8rem);
   margin: 0 -0.4rem;
-  padding-top: calc(1.9rem * var(--scale));
+  padding-top: calc(1.5rem * var(--scale));
   box-sizing: border-box;
 }
 .board > .uba[data-slc="1"] .pro-dock-left {
@@ -2208,18 +2241,23 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
 .pro-route-right > .tile.turn-bl {
   flex: 0 0 auto;
   position: relative;
-  overflow: visible;
 }
-.pro-route-left > .tile.turn-br::after,
-.pro-route-right > .tile.turn-bl::after {
-  content: "";
+.pro-route-left > .pro-stem,
+.pro-route-right > .pro-stem {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  top: calc(100% - 1px);
-  width: 2px;
-  height: calc((var(--gear) - var(--tile)) / 2 + 2px);
-  background: #1c1c1c;
+  top: var(--tile);
+  width: var(--tile);
+  min-height: 8px;
+  background: url("arrows/vline.svg") center top / var(--tile) var(--tile) repeat-y;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+.pro-route-left > .pro-stem {
+  left: 0;
+}
+.pro-route-right > .pro-stem {
+  right: 0;
 }
 .pro-route-left > .arr.h {
   flex: 1 1 auto;

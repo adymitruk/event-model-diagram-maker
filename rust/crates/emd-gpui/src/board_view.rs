@@ -2809,16 +2809,17 @@ impl EmdBoardView {
             }
         };
 
-        // UBA rows for visible slices only
+        // UBA rows for visible slices only: interleaved rows share vertical space below each
+        // top-aligned UI down to `upper_conn_y`. Render stems & PRO docks behind active SCRs.
+        let mut uba_pro_docks: Vec<AnyElement> = Vec::new();
+        let mut uba_cards: Vec<AnyElement> = Vec::new();
+        let uba_bottom_y = self.layout.upper_conn_y;
+
         for (u_idx, usr) in self.state.usrs.iter().enumerate() {
             let Some(&uba_y) = self.layout.uba_y.get(u_idx) else {
                 continue;
             };
-            let Some(&row_h) = self.layout.uba_h.get(u_idx) else {
-                continue;
-            };
-            let row_y = uba_y - oy;
-            if row_y + row_h < -40.0 || row_y > self.viewport_h + 40.0 {
+            if uba_bottom_y - oy < -40.0 || uba_y - oy > self.viewport_h + 40.0 {
                 continue;
             }
             for s in vis.clone() {
@@ -2832,18 +2833,11 @@ impl EmdBoardView {
                     .get(&(s, 0, usr.lane.clone()))
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
+                if cards_here.is_empty() {
+                    continue;
+                }
                 let gap_mode = self.layout.corridors.uba_gap_mode(&self.state, s, u_idx);
                 let shaft_alpha = upper_corridor_alpha(s);
-
-                let mut cell = div()
-                    .absolute()
-                    .left(px(x))
-                    .top(px(row_y))
-                    .w(px(w))
-                    .h(px(row_h))
-                    .flex()
-                    .flex_col()
-                    .items_center();
 
                 let u_inbound: Vec<_> = self
                     .layout
@@ -2865,44 +2859,7 @@ impl EmdBoardView {
                     })
                     .collect();
 
-                if cards_here.is_empty() {
-                    let mut shafts = Vec::new();
-                    let has_l_pass = l_uba_inbound.iter().any(|p| {
-                        p.card_idx
-                            .and_then(|ci| self.state.cards.get(ci))
-                            .and_then(|tc| self.state.usrs.iter().position(|u| u.lane == tc.lane))
-                            .is_some_and(|tu| tu < u_idx)
-                    });
-                    if gap_mode == UbaGapMode::Shaft && !has_l_pass {
-                        shafts.push(PortShaft {
-                            rel_x: Some(self.layout.col_cx(si) - col_x_start),
-                            arrow_up: false,
-                            arrow_down: false,
-                            alpha: shaft_alpha,
-                            hot: false,
-                        });
-                    }
-                    for port in u_inbound.iter().chain(l_uba_inbound.iter()) {
-                        let target_above = port
-                            .card_idx
-                            .and_then(|ci| self.state.cards.get(ci))
-                            .and_then(|tc| self.state.usrs.iter().position(|u| u.lane == tc.lane))
-                            .is_some_and(|tu| tu < u_idx);
-                        if target_above {
-                            let (pa, phot) = port_style(port.join_idx);
-                            shafts.push(PortShaft {
-                                rel_x: Some(port.x - col_x_start),
-                                arrow_up: false,
-                                arrow_down: false,
-                                alpha: pa,
-                                hot: phot,
-                            });
-                        }
-                    }
-                    if !shafts.is_empty() {
-                        cell = cell.child(paint_ports_gap_fixed(row_h, tile, shafts));
-                    }
-                } else if cards_here.len() == 1
+                if cards_here.len() == 1
                     && self.state.cards[cards_here[0]].kind == "pro"
                     && let Some(pair) = self
                         .layout
@@ -2926,10 +2883,15 @@ impl EmdBoardView {
                         rgb(0x334155).into()
                     };
                     let cid_ed = self.state.cards[c_idx].id.clone();
-                    cell = cell.child(
+                    let dock_h = (uba_bottom_y - uba_y).max(76.0 * s_scale);
+                    uba_pro_docks.push(
                         div()
                             .id(("pro-half-cell", c_idx))
-                            .size_full()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(uba_y - oy))
+                            .w(px(w))
+                            .h(px(dock_h))
                             .cursor_pointer()
                             .on_hover(cx.listener(move |this, hovered, _window, cx| {
                                 if this.active_replay.is_some() || this.has_menu_dialog_open() {
@@ -2979,52 +2941,76 @@ impl EmdBoardView {
                             .child(paint_pro_gear_half_dock(
                                 is_left,
                                 (44.0 * s_scale).round(),
-                                (30.0 * s_scale).round(),
+                                (24.0 * s_scale).round(),
                                 self.layout.col_cx(si) - col_x_start,
                                 tile,
                                 gear_fill,
                                 pro_alpha,
-                            )),
+                            ))
+                            .into_any_element(),
                     );
                 } else {
-                    cell = cell.pt(px(8.0 * s_scale));
+                    let has_card_below = ((u_idx + 1)..self.state.usrs.len()).any(|u2| {
+                        self.layout
+                            .cell_cards
+                            .get(&(s, 0, self.state.usrs[u2].lane.clone()))
+                            .is_some_and(|v| !v.is_empty())
+                    });
+                    let mut bottom_shafts = Vec::new();
+                    if !has_card_below {
+                        let has_center_inbound =
+                            u_inbound.iter().chain(l_uba_inbound.iter()).any(|p| {
+                                p.card_idx.is_some_and(|ci| cards_here.contains(&ci))
+                                    && (p.x - col_x_start - w * 0.5).abs() < 1.5
+                            });
+                        if gap_mode != UbaGapMode::None && !has_center_inbound {
+                            bottom_shafts.push(PortShaft {
+                                rel_x: Some(self.layout.col_cx(si) - col_x_start),
+                                arrow_up: gap_mode == UbaGapMode::ArrowUpShaft,
+                                arrow_down: false,
+                                alpha: shaft_alpha,
+                                hot: false,
+                            });
+                        }
+                        for port in u_inbound.iter().chain(l_uba_inbound.iter()) {
+                            if port.card_idx.is_some_and(|ci| cards_here.contains(&ci)) {
+                                let (pa, phot) = port_style(port.join_idx);
+                                bottom_shafts.push(PortShaft {
+                                    rel_x: Some(port.x - col_x_start),
+                                    arrow_up: true,
+                                    arrow_down: false,
+                                    alpha: pa,
+                                    hot: phot,
+                                });
+                            }
+                        }
+                    }
+
+                    let cell_h = (uba_bottom_y - uba_y).max(40.0 * s_scale);
+                    let mut cell = div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(uba_y - oy))
+                        .w(px(w))
+                        .pt(px((8.0 * s_scale).round()))
+                        .flex()
+                        .flex_col()
+                        .items_center();
+                    if !bottom_shafts.is_empty() {
+                        cell = cell.h(px(cell_h));
+                    }
                     for &c_idx in cards_here {
                         cell = cell.child(self.render_card(c_idx, filter, hot_sites, cx));
                     }
-                    let mut bottom_shafts = Vec::new();
-                    let has_center_inbound =
-                        u_inbound.iter().chain(l_uba_inbound.iter()).any(|p| {
-                            p.card_idx.is_some_and(|ci| cards_here.contains(&ci))
-                                && (p.x - col_x_start - w * 0.5).abs() < 1.5
-                        });
-                    if gap_mode != UbaGapMode::None && !has_center_inbound {
-                        bottom_shafts.push(PortShaft {
-                            rel_x: Some(self.layout.col_cx(si) - col_x_start),
-                            arrow_up: gap_mode == UbaGapMode::ArrowUpShaft,
-                            arrow_down: false,
-                            alpha: shaft_alpha,
-                            hot: false,
-                        });
-                    }
-                    for port in u_inbound.iter().chain(l_uba_inbound.iter()) {
-                        if port.card_idx.is_some_and(|ci| cards_here.contains(&ci)) {
-                            let (pa, phot) = port_style(port.join_idx);
-                            bottom_shafts.push(PortShaft {
-                                rel_x: Some(port.x - col_x_start),
-                                arrow_up: true,
-                                arrow_down: false,
-                                alpha: pa,
-                                hot: phot,
-                            });
-                        }
-                    }
                     if !bottom_shafts.is_empty() {
-                        cell = cell.child(paint_ports_gap_flex(12.0, tile, bottom_shafts));
+                        cell = cell.child(paint_ports_gap_flex(8.0, tile, bottom_shafts));
                     }
+                    uba_cards.push(cell.into_any_element());
                 }
-                out.push(cell.into_any_element());
             }
         }
+        out.extend(uba_pro_docks);
+        out.extend(uba_cards);
 
         // Centered PRO pair title overlay across the slice seam
         for (pair_idx, pair) in self.layout.pro_pairs.iter().enumerate() {
@@ -3040,9 +3026,7 @@ impl EmdBoardView {
                 continue;
             };
             let row_y = uba_y - oy;
-            if row_y + self.layout.uba_h.get(u_idx).copied().unwrap_or(80.0) < -40.0
-                || row_y > self.viewport_h + 40.0
-            {
+            if self.layout.upper_conn_y - oy < -40.0 || row_y > self.viewport_h + 40.0 {
                 continue;
             }
             let Some(&lp_idx) = self.state.card_by_id.get(&pair.left_pro_id) else {
@@ -3929,7 +3913,7 @@ impl EmdBoardView {
                     .id(("usr-chip", i))
                     .absolute()
                     .left(px(10.0))
-                    .top(px(y - oy + 10.0))
+                    .top(px(y - oy + 8.0))
                     .max_w(px(gutter - 16.0))
                     .px(px(8.0))
                     .py(px(4.0))

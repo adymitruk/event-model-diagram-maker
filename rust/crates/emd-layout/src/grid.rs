@@ -280,7 +280,7 @@ impl BoardLayout {
         let pro_pairs = state.pro_pairs();
 
         if slices == 0 {
-            let uba_row_h = (88.0 * s_scale).max(48.0).ceil();
+            let uba_row_h = (52.0 * s_scale).max(40.0).ceil();
             let lba_row_h = (100.0 * s_scale).max(64.0).ceil();
             let mut cur_y = wfl_h;
             let mut uba_y = Vec::with_capacity(state.usrs.len());
@@ -498,19 +498,38 @@ impl BoardLayout {
         }
         let board_w = cur_x + 80.0;
 
-        // Measure row heights.
-        let mut uba_h = vec![(88.0 * s_scale).max(48.0); state.usrs.len()];
+        // Measure row heights: USR rows stay a constant compact height while UIs extend downward
+        // past empty lanes; upper_conn_y sits below the bottom-most UI element across the board.
+        let uba_step = (52.0 * s_scale).max(40.0).ceil();
+        let uba_y: Vec<f32> = (0..state.usrs.len())
+            .map(|u| (wfl_h + (u as f32) * uba_step).ceil())
+            .collect();
+        let uba_h = vec![uba_step; state.usrs.len()];
+        let gear_sz = (44.0 * s_scale).round();
+        let gear_r = (gear_sz * 0.5).round();
+        let mut max_uba_card_bottom = wfl_h + (state.usrs.len() as f32) * uba_step;
         for (idx, c) in state.cards.iter().enumerate() {
             if c.band == "uba"
                 && let Some(u_idx) = state.usrs.iter().position(|u| u.lane == c.lane)
             {
-                let mode = corridors.uba_gap_mode(state, c.slc, u_idx);
-                let extra_gap = if mode == UbaGapMode::None {
-                    12.0 * s_scale
+                let in_pair = c.kind == "pro"
+                    && pro_pairs
+                        .iter()
+                        .any(|p| p.left_pro_id == c.id || p.right_pro_id == c.id);
+                let top_off = if in_pair {
+                    (24.0 * s_scale).round()
                 } else {
-                    config.gap_shaft_h * s_scale
+                    (8.0 * s_scale).round()
                 };
-                uba_h[u_idx] = uba_h[u_idx].max(est_sizes[idx].1 + extra_gap + 16.0 * s_scale);
+                let card_h = if in_pair { gear_sz } else { est_sizes[idx].1 };
+                let mode = corridors.uba_gap_mode(state, c.slc, u_idx);
+                let extra_gap = if in_pair || mode != UbaGapMode::None {
+                    config.gap_shaft_h * s_scale
+                } else {
+                    12.0 * s_scale
+                };
+                max_uba_card_bottom =
+                    max_uba_card_bottom.max(uba_y[u_idx] + top_off + card_h + extra_gap);
             }
         }
 
@@ -555,13 +574,10 @@ impl BoardLayout {
             gwt_h = gwt_h.max(slc_h + 16.0 * s_scale);
         }
 
-        for h in &mut uba_h {
-            *h = h.ceil();
-        }
-        mba_h = mba_h.ceil();
         for h in &mut lba_h {
             *h = h.ceil();
         }
+        mba_h = mba_h.ceil();
         gwt_h = gwt_h.ceil();
 
         // Route connectors first so band heights determine MBA / LBA / GWT Y coordinates!
@@ -669,17 +685,9 @@ impl BoardLayout {
 
         // Prefix-sum Y positions.
         let wfl_y = 0.0;
-        let mut cur_y = wfl_h;
-
-        let mut uba_y = Vec::with_capacity(state.usrs.len());
-        for &h in &uba_h {
-            uba_y.push(cur_y);
-            cur_y += h;
-        }
-
-        let upper_conn_y = cur_y;
+        let upper_conn_y = max_uba_card_bottom.ceil();
         let upper_band = route_band(slices, tile, &col_x, upper_conn_y, cross_upper, &local_upper);
-        cur_y += upper_band.band_height;
+        let mut cur_y = upper_conn_y + upper_band.band_height;
 
         let mba_y = cur_y;
         cur_y += mba_h;
@@ -700,8 +708,6 @@ impl BoardLayout {
 
         // Compute concrete Rect for every card.
         let mut card_rects = vec![Rect::default(); state.cards.len()];
-        let gear_sz = (44.0 * s_scale).round();
-        let gear_r = (gear_sz * 0.5).round();
         for (idx, c) in state.cards.iter().enumerate() {
             if c.slc < 1 || c.slc > slices {
                 continue;
@@ -718,7 +724,7 @@ impl BoardLayout {
                 } else {
                     col_x[si]
                 };
-                let y = uba_y[u] + 30.0 * s_scale;
+                let y = uba_y[u] + (24.0 * s_scale).round();
                 card_rects[idx] = Rect {
                     x,
                     y,
@@ -735,7 +741,7 @@ impl BoardLayout {
                     .usrs
                     .iter()
                     .position(|u| u.lane == c.lane)
-                    .map(|u| uba_y[u] + 10.0 * s_scale)
+                    .map(|u| uba_y[u] + (8.0 * s_scale).round())
                     .unwrap_or(0.0),
                 "mba" => mba_y + tile * 2.0,
                 _ => state
