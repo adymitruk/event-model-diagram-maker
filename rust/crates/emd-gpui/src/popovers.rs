@@ -1,3 +1,4 @@
+use crate::modules::ModuleMeta;
 use crate::theme::{
     ThemeMode, accent_bg, accent_bg_soft, accent_border, accent_border_soft, accent_fg,
     border_subtle, card_colors, divider_color, map_bg, map_fg, popover_border, selection_bg,
@@ -970,6 +971,10 @@ pub struct SettingsViewData {
     pub clipped_ends_cue: bool,
     pub hover_delay_ms: u32,
     pub native_export_enabled: bool,
+    pub edit_enabled: bool,
+    pub export_enabled: bool,
+    pub viewport_h: f32,
+    pub modules: Vec<ModuleMeta>,
 }
 
 #[derive(Clone, Copy)]
@@ -990,6 +995,7 @@ pub enum SettingsAction {
     ToggleClippedEnds,
     DelayDelta(i32),
     DelaySet(u32),
+    ToggleModule(usize),
     ExportMarkdown,
     ExportHtml,
     ExportEventsJson,
@@ -1167,6 +1173,65 @@ pub fn render_settings_popover<V: Render + 'static>(
     let exp_html = small_btn(("exp-html", 2), ".emd.html".into(), false, SettingsAction::ExportHtml, cx);
     let exp_json = small_btn(("exp-json", 3), "events.json".into(), false, SettingsAction::ExportEventsJson, cx);
 
+    let module_rows: Vec<AnyElement> = data
+        .modules
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            div()
+                .id(("chk-mod", idx))
+                .w_full()
+                .px(px(6.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(if m.enabled {
+                    accent_border_soft()
+                } else {
+                    border_subtle()
+                })
+                .bg(if m.enabled {
+                    accent_bg_soft()
+                } else {
+                    surface_bg()
+                })
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        on_action(this, SettingsAction::ToggleModule(idx), window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_size(px(11.0))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(text_primary())
+                        .child(if m.enabled { "☑" } else { "☐" })
+                        .child(m.name.clone()),
+                )
+                .when(!m.description.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(text_muted())
+                            .child(m.description.clone()),
+                    )
+                })
+                .into_any_element()
+        })
+        .collect();
+
+    let max_pop_h = (data.viewport_h - 60.0).max(260.0);
+
     deferred(
         div()
             .id("settings-popover")
@@ -1174,6 +1239,8 @@ pub fn render_settings_popover<V: Render + 'static>(
             .left(px(10.0))
             .top(px(42.0))
             .w(px(320.0))
+            .max_h(px(max_pop_h))
+            .overflow_y_scroll()
             .p(px(10.0))
             .rounded(px(8.0))
             .border_1()
@@ -1197,7 +1264,7 @@ pub fn render_settings_popover<V: Render + 'static>(
                             .font_weight(gpui_kit::FontWeight::BOLD)
                             .child(data.title.clone()),
                     )
-                    .child(b_rename),
+                    .when(data.edit_enabled, |d| d.child(b_rename)),
             )
             .child(
                 div()
@@ -1292,7 +1359,20 @@ pub fn render_settings_popover<V: Render + 'static>(
                     )
                     .child(div().flex().flex_row().flex_wrap().gap(px(4.0)).children(d_presets)),
             )
-            .when(data.native_export_enabled, |d| {
+            .when(!module_rows.is_empty(), |d| {
+                d.child(
+                    div()
+                        .border_t_1()
+                        .border_color(divider_color())
+                        .pt(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(div().text_size(px(11.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Modules"))
+                        .child(div().flex().flex_col().gap(px(4.0)).children(module_rows)),
+                )
+            })
+            .when(data.native_export_enabled && data.export_enabled, |d| {
                 d.child(
                     div()
                         .border_t_1()

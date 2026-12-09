@@ -24,6 +24,7 @@ mod web_mount {
             initial_events: Vec::new(),
             initial_history: Some(initial_history),
             store_dir: None,
+            modules_dir: None,
             store_label: label.or_else(|| Some("browser wasm".to_string())),
         };
 

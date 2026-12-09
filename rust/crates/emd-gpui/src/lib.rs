@@ -1,12 +1,14 @@
 pub mod board_view;
 pub mod card_editor;
 pub mod connectors_view;
+pub mod modules;
 pub mod popovers;
 pub mod rmo_scrubber;
 pub mod theme;
 pub mod wireframe;
 
 pub use board_view::{BoardLaunchOptions, EmdBoardView};
+pub use modules::{ModuleMeta, ModuleRegistry};
 
 use gpui_kit::App;
 use std::borrow::Cow;

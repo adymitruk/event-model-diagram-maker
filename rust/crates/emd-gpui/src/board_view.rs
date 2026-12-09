@@ -4,6 +4,7 @@ use crate::connectors_view::{
     paint_flex_scrub_canvas, paint_pin_icon, paint_ports_gap_fixed, paint_ports_gap_flex,
     paint_pro_gear_full, paint_pro_gear_half_dock, paint_vertical_riser, paint_wfl_arrow,
 };
+use crate::modules::ModuleRegistry;
 use crate::popovers::{
     AstAction, AstViewerState, ExportAction, MergePopoutItem, SettingsAction, SettingsViewData,
     collect_clipped_cues, render_ast_popover, render_clipped_end_cues, render_export_popover,
@@ -99,6 +100,7 @@ pub struct BoardLaunchOptions {
     pub initial_events: Vec<BoardEvent>,
     pub initial_history: Option<EventHistory>,
     pub store_dir: Option<PathBuf>,
+    pub modules_dir: Option<PathBuf>,
     pub store_label: Option<String>,
 }
 
@@ -172,6 +174,7 @@ pub struct EmdBoardView {
     hover_cards: bool,
     clipped_ends_cue: bool,
     hover_delay_ms: u32,
+    modules: ModuleRegistry,
     editing: bool,
     inline_edit: Option<InlineEdit>,
     card_editor: Option<CardEditorState>,
@@ -248,9 +251,10 @@ impl EmdBoardView {
             opts.store_label.unwrap_or_else(|| "wasm memory".to_string()),
         );
 
+        let modules = ModuleRegistry::discover_and_load(opts.modules_dir.as_deref());
         let cursor = history.active_log().len();
         let state = history.active_log().current_state().clone();
-        let initial_editing = cursor == 0 || state.slices == 0;
+        let initial_editing = (cursor == 0 || state.slices == 0) && modules.is_enabled("edit");
         let config = LayoutConfig::default();
         let t0 = start_timer();
         let replay_index = RmoReplayIndex::build(&state);
@@ -282,6 +286,7 @@ impl EmdBoardView {
             hover_cards: true,
             clipped_ends_cue: true,
             hover_delay_ms: 0,
+            modules,
             editing: initial_editing,
             inline_edit: None,
             card_editor: None,
@@ -1758,6 +1763,9 @@ impl EmdBoardView {
     ) {
         match action {
             SettingsAction::EditBoardTitle => {
+                if !self.modules.is_enabled("edit") {
+                    return;
+                }
                 self.settings_open = false;
                 self.start_inline_edit(EditTarget::BoardTitle, self.state.title.clone(), cx);
             }
@@ -1830,19 +1838,46 @@ impl EmdBoardView {
                 self.hover_delay_ms = v.min(5000);
                 cx.notify();
             }
+            SettingsAction::ToggleModule(idx) => {
+                let toggled = self.modules.toggle(idx).map(|m| (m.id.clone(), m.enabled));
+                if let Some((id, enabled)) = toggled {
+                    if !enabled && id == "edit" {
+                        self.editing = false;
+                        self.inline_edit = None;
+                        self.card_editor = None;
+                        self.connect_picker_card_id = None;
+                        self.history_open = false;
+                        self.history_list_open = false;
+                        self.history_heads_open = false;
+                        self.history_dragging = None;
+                    } else if !enabled && id == "export" {
+                        self.export_open = false;
+                    }
+                    cx.notify();
+                }
+            }
             SettingsAction::ExportMarkdown => {
+                if !self.modules.is_enabled("export") {
+                    return;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 self.export_file(ExportKind::Markdown, cx);
                 #[cfg(target_arch = "wasm32")]
                 self.export_markdown_wasm_disabled();
             }
             SettingsAction::ExportHtml => {
+                if !self.modules.is_enabled("export") {
+                    return;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 self.export_file(ExportKind::Html, cx);
                 #[cfg(target_arch = "wasm32")]
                 self.export_markdown_wasm_disabled();
             }
             SettingsAction::ExportEventsJson => {
+                if !self.modules.is_enabled("export") {
+                    return;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 self.export_file(ExportKind::EventsJson, cx);
                 #[cfg(target_arch = "wasm32")]
@@ -4348,7 +4383,10 @@ impl EmdBoardView {
                 }
             }));
 
-        if self.history_open {
+        let edit_enabled = self.modules.is_enabled("edit");
+        let export_enabled = self.modules.is_enabled("export");
+
+        if self.history_open && edit_enabled {
             let full_desc = if self.cursor == 0 {
                 "Initial empty board".to_string()
             } else {
@@ -4646,44 +4684,46 @@ impl EmdBoardView {
                         .gap(px(5.0))
                         .child(burger_btn)
                         .child(settings_btn)
-                        .child(history_btn)
-                        .child(Self::with_hud_tooltip(
-                            Self::toolbar_btn(
-                                ("hud-edit", 3),
-                                if self.editing {
-                                    "✓ Done".to_string()
-                                } else {
-                                    "✎ Edit".to_string()
-                                },
-                                self.editing,
-                            )
-                            .px(px(7.0))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.focus_handle.focus(window, cx);
-                                    this.editing = !this.editing;
-                                    this.hud_tooltip = None;
-                                    if !this.editing {
-                                        this.commit_inline_edit(cx);
-                                        this.card_editor = None;
-                                        this.connect_picker_card_id = None;
+                        .when(edit_enabled, |d| d.child(history_btn))
+                        .when(edit_enabled, |d| {
+                            d.child(Self::with_hud_tooltip(
+                                Self::toolbar_btn(
+                                    ("hud-edit", 3),
+                                    if self.editing {
+                                        "✓ Done".to_string()
                                     } else {
-                                        this.lock_target = None;
-                                        this.clear_hover_state();
-                                        this.active_replay = None;
-                                    }
-                                    cx.notify();
-                                }),
-                            ),
-                            if self.editing {
-                                "Exit edit mode"
-                            } else {
-                                "Edit board"
-                            },
-                            cx,
-                        ))
+                                        "✎ Edit".to_string()
+                                    },
+                                    self.editing,
+                                )
+                                .px(px(7.0))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
+                                        this.editing = !this.editing;
+                                        this.hud_tooltip = None;
+                                        if !this.editing {
+                                            this.commit_inline_edit(cx);
+                                            this.card_editor = None;
+                                            this.connect_picker_card_id = None;
+                                        } else {
+                                            this.lock_target = None;
+                                            this.clear_hover_state();
+                                            this.active_replay = None;
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                                if self.editing {
+                                    "Exit edit mode"
+                                } else {
+                                    "Edit board"
+                                },
+                                cx,
+                            ))
+                        })
                         .child(Self::with_hud_tooltip(
                             Self::toolbar_btn(("hud-ast", 4), "AST".to_string(), self.ast_open)
                                 .px(px(7.0))
@@ -4708,50 +4748,52 @@ impl EmdBoardView {
                             "View EMD Markdown (AST)",
                             cx,
                         ))
-                        .child(Self::with_hud_tooltip(
-                            div()
-                                .id("hud-export")
-                                .w(px(30.0))
-                                .h(px(28.0))
-                                .rounded(px(6.0))
-                                .border_1()
-                                .border_color(if self.export_open {
-                                    wfl_blue()
-                                } else {
-                                    border_subtle()
-                                })
-                                .bg(if self.export_open {
-                                    accent_bg()
-                                } else {
-                                    surface_bg()
-                                })
-                                .shadow_sm()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.export_open = !this.export_open;
-                                        this.settings_open = false;
-                                        this.history_open = false;
-                                        this.history_list_open = false;
-                                        this.history_heads_open = false;
-                                        this.ast_open = false;
-                                        this.help_open = false;
-                                        this.hud_tooltip = None;
-                                        if this.export_open {
-                                            this.clear_hover_state();
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(paint_export_icon(export_icon_col)),
-                            "Export & copy to Lucidchart, Google Drawings, Miro…",
-                            cx,
-                        ))
+                        .when(export_enabled, |d| {
+                            d.child(Self::with_hud_tooltip(
+                                div()
+                                    .id("hud-export")
+                                    .w(px(30.0))
+                                    .h(px(28.0))
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(if self.export_open {
+                                        wfl_blue()
+                                    } else {
+                                        border_subtle()
+                                    })
+                                    .bg(if self.export_open {
+                                        accent_bg()
+                                    } else {
+                                        surface_bg()
+                                    })
+                                    .shadow_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.export_open = !this.export_open;
+                                            this.settings_open = false;
+                                            this.history_open = false;
+                                            this.history_list_open = false;
+                                            this.history_heads_open = false;
+                                            this.ast_open = false;
+                                            this.help_open = false;
+                                            this.hud_tooltip = None;
+                                            if this.export_open {
+                                                this.clear_hover_state();
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(paint_export_icon(export_icon_col)),
+                                "Export & copy to Lucidchart, Google Drawings, Miro…",
+                                cx,
+                            ))
+                        })
                         .child(Self::with_hud_tooltip(
                             Self::toolbar_btn(("hud-help", 5), "?".to_string(), self.help_open)
                                 .px(px(7.0))
@@ -5055,7 +5097,7 @@ impl EmdBoardView {
         }
 
         // History Heads popover (switch, fork at current cursor, or rename branches)
-        if self.history_open && self.history_heads_open {
+        if self.modules.is_enabled("edit") && self.history_open && self.history_heads_open {
             let active_id = self.history.active_head_id().to_string();
             let active_len = self.active_log().len();
             let head_count = self.history.heads().len();
@@ -5267,7 +5309,7 @@ impl EmdBoardView {
         }
 
         // Relative-events dropdown (opened on demand via the dropdown button next to current event)
-        if self.history_open && self.history_list_open {
+        if self.modules.is_enabled("edit") && self.history_open && self.history_list_open {
             let max_c = self.active_log().len();
             let list_end = (self.cursor + 4).min(max_c);
             let list_start = list_end.saturating_sub(9);
@@ -5432,6 +5474,10 @@ impl EmdBoardView {
                     clipped_ends_cue: self.clipped_ends_cue,
                     hover_delay_ms: self.hover_delay_ms,
                     native_export_enabled,
+                    edit_enabled: self.modules.is_enabled("edit"),
+                    export_enabled: self.modules.is_enabled("export"),
+                    viewport_h: self.viewport_h + self.header_offset_y(),
+                    modules: self.modules.modules.clone(),
                 },
                 cx,
                 |this, act, window, cx| {
@@ -5473,7 +5519,7 @@ impl EmdBoardView {
             ));
         }
 
-        if self.export_open {
+        if self.modules.is_enabled("export") && self.export_open {
             #[cfg(not(target_arch = "wasm32"))]
             let native_export_enabled = true;
             #[cfg(target_arch = "wasm32")]
@@ -5488,7 +5534,9 @@ impl EmdBoardView {
             ));
         }
 
-        if let Some(ed) = &self.card_editor {
+        if self.modules.is_enabled("edit")
+            && let Some(ed) = &self.card_editor
+        {
             out.push(render_card_editor_popover(
                 ed,
                 &self.state.usrs,
@@ -6559,16 +6607,16 @@ impl Render for EmdBoardView {
                         this.maybe_collapse_header();
                         cx.notify();
                     }
-                    "left" if this.history_open || ev.keystroke.modifiers.alt => {
+                    "left" if this.modules.is_enabled("edit") && (this.history_open || ev.keystroke.modifiers.alt) => {
                         this.scrub_to(this.cursor.saturating_sub(1), cx);
                     }
-                    "right" if this.history_open || ev.keystroke.modifiers.alt => {
+                    "right" if this.modules.is_enabled("edit") && (this.history_open || ev.keystroke.modifiers.alt) => {
                         this.scrub_to(this.cursor + 1, cx);
                     }
-                    "home" if this.history_open => {
+                    "home" if this.modules.is_enabled("edit") && this.history_open => {
                         this.scrub_to(0, cx);
                     }
-                    "end" if this.history_open => {
+                    "end" if this.modules.is_enabled("edit") && this.history_open => {
                         this.scrub_to(this.active_log().len(), cx);
                     }
                     "up" => {
@@ -6583,16 +6631,16 @@ impl Render for EmdBoardView {
                             this.seek_replay_step(next, cx);
                         }
                     }
-                    "z" if ev.keystroke.modifiers.control && !ev.keystroke.modifiers.shift => {
+                    "z" if this.modules.is_enabled("edit") && ev.keystroke.modifiers.control && !ev.keystroke.modifiers.shift => {
                         this.scrub_to(this.cursor.saturating_sub(1), cx);
                     }
-                    "z" if ev.keystroke.modifiers.control && ev.keystroke.modifiers.shift => {
+                    "z" if this.modules.is_enabled("edit") && ev.keystroke.modifiers.control && ev.keystroke.modifiers.shift => {
                         this.scrub_to(this.cursor + 1, cx);
                     }
-                    "y" if ev.keystroke.modifiers.control => {
+                    "y" if this.modules.is_enabled("edit") && ev.keystroke.modifiers.control => {
                         this.scrub_to(this.cursor + 1, cx);
                     }
-                    "e" if !ev.keystroke.modifiers.control => {
+                    "e" if this.modules.is_enabled("edit") && !ev.keystroke.modifiers.control => {
                         this.editing = !this.editing;
                         cx.notify();
                     }

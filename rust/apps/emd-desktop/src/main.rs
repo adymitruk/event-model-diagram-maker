@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 struct CliArgs {
     events_dir: Option<PathBuf>,
+    modules_dir: Option<PathBuf>,
     seed_json: Option<PathBuf>,
     seed_html: Option<PathBuf>,
     export_html: Option<PathBuf>,
@@ -18,6 +19,7 @@ fn parse_cli() -> CliArgs {
     let mut args = std::env::args().skip(1);
     let mut out = CliArgs {
         events_dir: None,
+        modules_dir: None,
         seed_json: None,
         seed_html: None,
         export_html: None,
@@ -26,6 +28,7 @@ fn parse_cli() -> CliArgs {
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--events-dir" => out.events_dir = args.next().map(PathBuf::from),
+            "--modules-dir" => out.modules_dir = args.next().map(PathBuf::from),
             "--seed-json" => out.seed_json = args.next().map(PathBuf::from),
             "--seed-html" => out.seed_html = args.next().map(PathBuf::from),
             "--export-html" => out.export_html = args.next().map(PathBuf::from),
@@ -103,6 +106,7 @@ fn main() {
             Some(seed_history)
         },
         store_dir,
+        modules_dir: cli.modules_dir,
         store_label: None,
     };
 
