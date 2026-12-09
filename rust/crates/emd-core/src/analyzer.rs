@@ -1,0 +1,676 @@
+use crate::state::{BitSet, BoardState};
+use crate::trace::{PropSite, extract_card_prop_sites, parse_map_note};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisIssue {
+    pub severity: String,
+    pub kind: String,
+    pub card_idx: Option<usize>,
+    pub card_id: String,
+    pub slc: usize,
+    pub prop: String,
+    pub value: String,
+    pub join_idxs: Vec<usize>,
+    pub local_band: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct AnalysisReport {
+    pub issues: Vec<AnalysisIssue>,
+    pub error_sites: HashSet<(usize, String, String)>,
+    pub error_cards: BitSet,
+    pub error_joins: BitSet,
+    pub error_local_edges: HashSet<(usize, usize)>,
+}
+
+impl AnalysisReport {
+    pub fn is_local_edge_error(&self, a: usize, b: usize) -> bool {
+        self.error_local_edges.contains(&(a, b)) || self.error_local_edges.contains(&(b, a))
+    }
+
+    fn mark_local_edge(&mut self, a: usize, b: usize) {
+        self.error_local_edges.insert((a, b));
+        self.error_local_edges.insert((b, a));
+    }
+}
+
+fn is_minted_id_prop(prop: &str) -> bool {
+    let p = prop.trim();
+    p == "id"
+        || p.ends_with("Id")
+        || p.ends_with("Token")
+        || p.ends_with("_id")
+        || p.ends_with("_token")
+}
+
+fn is_err_diagnostic_prop(prop: &str) -> bool {
+    matches!(
+        prop.trim().to_ascii_lowercase().as_str(),
+        "message" | "error" | "reason" | "code" | "detail"
+    )
+}
+
+fn apply_map_outputs(
+    map_text: Option<&str>,
+    source_names: &HashSet<&str>,
+) -> HashSet<String> {
+    let Some(txt) = map_text else {
+        return HashSet::new();
+    };
+    let (inputs, outputs) = parse_map_note(txt);
+    if inputs.is_empty() || outputs.is_empty() {
+        return HashSet::new();
+    }
+    if inputs.iter().any(|inp| source_names.contains(inp.as_str())) {
+        outputs.into_iter().collect()
+    } else {
+        HashSet::new()
+    }
+}
+
+fn site_matches(sources: &[&PropSite], map_outputs: &HashSet<String>, prop: &str, value: &str) -> bool {
+    if map_outputs.contains(prop) {
+        return true;
+    }
+    let val = value.trim();
+    if val.is_empty() {
+        return sources.iter().any(|s| s.prop == prop);
+    }
+    sources
+        .iter()
+        .any(|s| s.prop == prop && (s.value.is_empty() || s.value == val))
+}
+
+pub fn analyze_board(state: &BoardState) -> AnalysisReport {
+    let mut report = AnalysisReport::default();
+    let n_cards = state.cards.len();
+    let sites_by_card: Vec<Vec<PropSite>> = state
+        .cards
+        .iter()
+        .enumerate()
+        .map(|(i, c)| extract_card_prop_sites(i, c))
+        .collect();
+
+    let map_by_slc: HashMap<usize, &str> = state
+        .maps
+        .iter()
+        .map(|m| (m.slc, m.text.as_str()))
+        .collect();
+
+    let mut joins_to: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+
+    // 1. Structural & causal join checks + collect valid incoming joins per target card.
+    for (join_idx, join) in state.joins.iter().enumerate() {
+        let Some(&from_idx) = state.card_by_id.get(&join.from_id) else {
+            report.error_joins.set(join_idx);
+            report.issues.push(AnalysisIssue {
+                severity: "error".to_string(),
+                kind: "dangling-join".to_string(),
+                card_idx: None,
+                card_id: join.to_id.clone(),
+                slc: 0,
+                prop: String::new(),
+                value: String::new(),
+                join_idxs: vec![join_idx],
+                local_band: None,
+                message: format!(
+                    "Broken connector: missing source '{}' for '{}'",
+                    join.from_id, join.to_id
+                ),
+            });
+            continue;
+        };
+        let Some(&to_idx) = state.card_by_id.get(&join.to_id) else {
+            report.error_joins.set(join_idx);
+            report.issues.push(AnalysisIssue {
+                severity: "error".to_string(),
+                kind: "dangling-join".to_string(),
+                card_idx: Some(from_idx),
+                card_id: join.from_id.clone(),
+                slc: state.cards[from_idx].slc,
+                prop: String::new(),
+                value: String::new(),
+                join_idxs: vec![join_idx],
+                local_band: None,
+                message: format!(
+                    "Broken connector: missing target '{}' from '{}'",
+                    join.to_id, join.from_id
+                ),
+            });
+            continue;
+        };
+
+        let from_card = &state.cards[from_idx];
+        let to_card = &state.cards[to_idx];
+        if from_card.slc >= to_card.slc {
+            report.error_joins.set(join_idx);
+            report.error_cards.set(to_idx);
+            report.issues.push(AnalysisIssue {
+                severity: "error".to_string(),
+                kind: "backward-join".to_string(),
+                card_idx: Some(to_idx),
+                card_id: to_card.id.clone(),
+                slc: to_card.slc,
+                prop: String::new(),
+                value: String::new(),
+                join_idxs: vec![join_idx],
+                local_band: None,
+                message: format!(
+                    "Connector from '{}' (SLC{}) to '{}' (SLC{}) must flow strictly left → right",
+                    from_card.title, from_card.slc, to_card.title, to_card.slc
+                ),
+            });
+        }
+
+        joins_to.entry(to_idx).or_default().push((join_idx, from_idx));
+    }
+
+    // Check multi-service RMO violations
+    for (to_idx, card) in state.cards.iter().enumerate() {
+        if card.band != "mba" || card.kind != "rmo" {
+            continue;
+        }
+        let Some(incoming) = joins_to.get(&to_idx) else {
+            continue;
+        };
+        let mut svc_lanes: HashSet<&str> = HashSet::new();
+        let mut evt_join_idxs: Vec<usize> = Vec::new();
+        for &(join_idx, from_idx) in incoming {
+            let fc = &state.cards[from_idx];
+            if fc.kind == "evt" && !fc.lane.trim().is_empty() {
+                svc_lanes.insert(fc.lane.trim());
+                evt_join_idxs.push(join_idx);
+            }
+        }
+        if svc_lanes.len() > 1 {
+            for &jid in &evt_join_idxs {
+                report.error_joins.set(jid);
+            }
+            report.error_cards.set(to_idx);
+            report.issues.push(AnalysisIssue {
+                severity: "error".to_string(),
+                kind: "multi-svc-rmo".to_string(),
+                card_idx: Some(to_idx),
+                card_id: card.id.clone(),
+                slc: card.slc,
+                prop: String::new(),
+                value: String::new(),
+                join_idxs: evt_join_idxs,
+                local_band: None,
+                message: format!(
+                    "Read model '{}' (SLC{}) projects events from {} services — use a PRO processor to cross service boundaries",
+                    card.title,
+                    card.slc,
+                    svc_lanes.len()
+                ),
+            });
+        }
+    }
+
+    let pro_pairs = state.pro_pairs();
+
+    // 2–5. Value-chain correctness checks per card
+    for (card_idx, card) in state.cards.iter().enumerate() {
+        let sites = &sites_by_card[card_idx];
+        if sites.is_empty() {
+            continue;
+        }
+
+        if card.band == "mba" && card.kind == "rmo" {
+            let incoming = joins_to.get(&card_idx).cloned().unwrap_or_default();
+            let mut sources: Vec<&PropSite> = Vec::new();
+            let mut evt_join_idxs: Vec<usize> = Vec::new();
+
+            for (join_idx, from_idx) in &incoming {
+                if state.cards[*from_idx].slc < card.slc {
+                    evt_join_idxs.push(*join_idx);
+                    sources.extend(sites_by_card[*from_idx].iter());
+                }
+            }
+            for (prev_idx, prev) in state.cards.iter().enumerate() {
+                if prev.band == "mba"
+                    && prev.kind == "rmo"
+                    && prev.title == card.title
+                    && prev.slc < card.slc
+                {
+                    sources.extend(sites_by_card[prev_idx].iter());
+                }
+            }
+
+            let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
+            let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).copied(), &src_names);
+
+            for s in sites {
+                if !site_matches(&sources, &map_outputs, &s.prop, &s.value) {
+                    report
+                        .error_sites
+                        .insert((card_idx, s.prop.clone(), s.value.clone()));
+                    report.error_cards.set(card_idx);
+                    for &jid in &evt_join_idxs {
+                        report.error_joins.set(jid);
+                    }
+                    report.issues.push(AnalysisIssue {
+                        severity: "error".to_string(),
+                        kind: "unsourced-rmo-value".to_string(),
+                        card_idx: Some(card_idx),
+                        card_id: card.id.clone(),
+                        slc: card.slc,
+                        prop: s.prop.clone(),
+                        value: s.value.clone(),
+                        join_idxs: evt_join_idxs.clone(),
+                        local_band: None,
+                        message: format!(
+                            "No source for '{}' ({}) in the EMD (RMO '{}' in SLC{})",
+                            s.prop, s.value, card.title, card.slc
+                        ),
+                    });
+                }
+            }
+        } else if card.band == "lba" && (card.kind == "evt" || card.kind == "err") {
+            let com_idx_opt = (0..n_cards).find(|&i| {
+                let c = &state.cards[i];
+                c.slc == card.slc && c.band == "mba" && c.kind == "com"
+            });
+            let sources: Vec<&PropSite> = com_idx_opt
+                .map(|ci| sites_by_card[ci].iter().collect())
+                .unwrap_or_default();
+            let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
+            let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).copied(), &src_names);
+
+            for s in sites {
+                if card.kind == "err" && is_err_diagnostic_prop(&s.prop) {
+                    continue;
+                }
+                if !site_matches(&sources, &map_outputs, &s.prop, &s.value) {
+                    report
+                        .error_sites
+                        .insert((card_idx, s.prop.clone(), s.value.clone()));
+                    report.error_cards.set(card_idx);
+                    if let Some(com_idx) = com_idx_opt {
+                        report.mark_local_edge(com_idx, card_idx);
+                    }
+                    report.issues.push(AnalysisIssue {
+                        severity: "error".to_string(),
+                        kind: "unsourced-evt-value".to_string(),
+                        card_idx: Some(card_idx),
+                        card_id: card.id.clone(),
+                        slc: card.slc,
+                        prop: s.prop.clone(),
+                        value: s.value.clone(),
+                        join_idxs: Vec::new(),
+                        local_band: Some("lower".to_string()),
+                        message: format!(
+                            "No source for '{}' ({}) in the EMD ({} '{}' missing from COM in SLC{})",
+                            s.prop,
+                            s.value,
+                            card.kind.to_uppercase(),
+                            card.title,
+                            card.slc
+                        ),
+                    });
+                }
+            }
+        } else if card.band == "uba" && card.kind == "scr" {
+            let same_rmo_opt = (0..n_cards).find(|&i| {
+                let c = &state.cards[i];
+                c.slc == card.slc && c.band == "mba" && c.kind == "rmo"
+            });
+            let incoming = joins_to.get(&card_idx).cloned().unwrap_or_default();
+            let mut sources: Vec<&PropSite> = Vec::new();
+            let mut scr_join_idxs: Vec<usize> = Vec::new();
+
+            if let Some(rmo_idx) = same_rmo_opt {
+                sources.extend(sites_by_card[rmo_idx].iter());
+            }
+            for (join_idx, from_idx) in &incoming {
+                if state.cards[*from_idx].slc <= card.slc {
+                    scr_join_idxs.push(*join_idx);
+                    sources.extend(sites_by_card[*from_idx].iter());
+                }
+            }
+            let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
+            let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).copied(), &src_names);
+
+            for s in sites {
+                if !s.data_class.contains("rmo-data") || s.value.trim().is_empty() {
+                    continue;
+                }
+                if !site_matches(&sources, &map_outputs, &s.prop, &s.value) {
+                    report
+                        .error_sites
+                        .insert((card_idx, s.prop.clone(), s.value.clone()));
+                    report.error_cards.set(card_idx);
+                    if let Some(rmo_idx) = same_rmo_opt {
+                        report.mark_local_edge(rmo_idx, card_idx);
+                    }
+                    for &jid in &scr_join_idxs {
+                        report.error_joins.set(jid);
+                    }
+                    report.issues.push(AnalysisIssue {
+                        severity: "error".to_string(),
+                        kind: "unsourced-scr-rmo-value".to_string(),
+                        card_idx: Some(card_idx),
+                        card_id: card.id.clone(),
+                        slc: card.slc,
+                        prop: s.prop.clone(),
+                        value: s.value.clone(),
+                        join_idxs: scr_join_idxs.clone(),
+                        local_band: same_rmo_opt.map(|_| "upper".to_string()),
+                        message: format!(
+                            "No source for '{}' ({}) in the EMD (SCR '{}' in SLC{})",
+                            s.prop, s.value, card.title, card.slc
+                        ),
+                    });
+                }
+            }
+        } else if card.band == "mba" && card.kind == "com" {
+            let pro_pair = pro_pairs.iter().find(|p| p.com_id == card.id);
+            if let Some(pair) = pro_pair {
+                let rmo_idx_opt = state.card_by_id.get(&pair.rmo_id).copied();
+                let sources: Vec<&PropSite> = rmo_idx_opt
+                    .map(|ri| sites_by_card[ri].iter().collect())
+                    .unwrap_or_default();
+                let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
+                let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).copied(), &src_names);
+
+                for s in sites {
+                    if is_minted_id_prop(&s.prop) {
+                        continue;
+                    }
+                    if !site_matches(&sources, &map_outputs, &s.prop, &s.value) {
+                        report
+                            .error_sites
+                            .insert((card_idx, s.prop.clone(), s.value.clone()));
+                        report.error_cards.set(card_idx);
+                        if let Some(&rp_idx) = state.card_by_id.get(&pair.right_pro_id) {
+                            report.mark_local_edge(rp_idx, card_idx);
+                        }
+                        if let (Some(rmo_idx), Some(&lp_idx)) =
+                            (rmo_idx_opt, state.card_by_id.get(&pair.left_pro_id))
+                        {
+                            report.mark_local_edge(rmo_idx, lp_idx);
+                        }
+                        report.issues.push(AnalysisIssue {
+                            severity: "error".to_string(),
+                            kind: "unsourced-pro-com-value".to_string(),
+                            card_idx: Some(card_idx),
+                            card_id: card.id.clone(),
+                            slc: card.slc,
+                            prop: s.prop.clone(),
+                            value: s.value.clone(),
+                            join_idxs: Vec::new(),
+                            local_band: Some("upper".to_string()),
+                            message: format!(
+                                "No source for '{}' ({}) in the EMD (PRO COM '{}' missing from TODO RMO in SLC{})",
+                                s.prop, s.value, card.title, card.slc
+                            ),
+                        });
+                    }
+                }
+            } else {
+                let scr_idxs: Vec<usize> = (0..n_cards)
+                    .filter(|&i| state.cards[i].slc == card.slc && state.cards[i].kind == "scr")
+                    .collect();
+                let mut sources: Vec<&PropSite> = Vec::new();
+                for &si in &scr_idxs {
+                    sources.extend(sites_by_card[si].iter());
+                }
+                for (prev_idx, prev) in state.cards.iter().enumerate() {
+                    if prev.slc < card.slc
+                        && matches!(prev.kind.as_str(), "evt" | "rmo" | "scr")
+                    {
+                        sources.extend(sites_by_card[prev_idx].iter());
+                    }
+                }
+                let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
+                let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).copied(), &src_names);
+
+                for s in sites {
+                    if is_minted_id_prop(&s.prop) {
+                        continue;
+                    }
+                    if !site_matches(&sources, &map_outputs, &s.prop, &s.value) {
+                        report
+                            .error_sites
+                            .insert((card_idx, s.prop.clone(), s.value.clone()));
+                        report.error_cards.set(card_idx);
+                        for &si in &scr_idxs {
+                            report.mark_local_edge(si, card_idx);
+                        }
+                        report.issues.push(AnalysisIssue {
+                            severity: "error".to_string(),
+                            kind: "unsourced-com-value".to_string(),
+                            card_idx: Some(card_idx),
+                            card_id: card.id.clone(),
+                            slc: card.slc,
+                            prop: s.prop.clone(),
+                            value: s.value.clone(),
+                            join_idxs: Vec::new(),
+                            local_band: Some("upper".to_string()),
+                            message: format!(
+                                "No source for '{}' ({}) in the EMD (COM '{}' in SLC{})",
+                                s.prop, s.value, card.title, card.slc
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{BoardEvent, Collection, CollectionCell, Prop, WireNode};
+    use crate::state::EventLog;
+
+    fn valid_board_events() -> Vec<BoardEvent> {
+        vec![
+            BoardEvent::BoardTitleSet { title: "Valid".into() },
+            BoardEvent::UserAdded { name: "Alex".into(), lane: None },
+            BoardEvent::ServiceAdded { name: "Orders".into(), lane: None },
+            BoardEvent::WorkflowAdded { goal: "Order".into() },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: Some("com".into()),
+                at: Some(1),
+                auto_placeholder: Some(false),
+            },
+            BoardEvent::CardAdded {
+                id: Some("scr-1".into()),
+                slc: Some(1),
+                band: Some("uba".into()),
+                lane: Some("alex".into()),
+                kind: Some("scr".into()),
+                title: "Order Form".into(),
+                props: vec![],
+                collections: vec![],
+                wire: Some(WireNode::Text {
+                    caption: "Item".into(),
+                    value: "Widget".into(),
+                    data_prop: "item".into(),
+                    data_class: "com-data".into(),
+                    readonly: None,
+                }),
+                emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("com-1".into()),
+                slc: Some(1),
+                band: Some("mba".into()),
+                lane: None,
+                kind: Some("com".into()),
+                title: "Place Order".into(),
+                props: vec![
+                    Prop { name: "orderId".into(), value: "O-1".into() },
+                    Prop { name: "item".into(), value: "Widget".into() },
+                ],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("evt-1".into()),
+                slc: Some(1),
+                band: Some("lba".into()),
+                lane: Some("orders".into()),
+                kind: Some("evt".into()),
+                title: "Order Placed".into(),
+                props: vec![
+                    Prop { name: "orderId".into(), value: "O-1".into() },
+                    Prop { name: "item".into(), value: "Widget".into() },
+                ],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: None,
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: Some("rmo".into()),
+                at: Some(2),
+                auto_placeholder: Some(false),
+            },
+            BoardEvent::CardAdded {
+                id: Some("rmo-1".into()),
+                slc: Some(2),
+                band: Some("mba".into()),
+                lane: None,
+                kind: Some("rmo".into()),
+                title: "Order List".into(),
+                props: vec![],
+                collections: vec![Collection {
+                    caption: "orders".into(),
+                    show_caption: None,
+                    headers: vec!["orderId".into(), "item".into()],
+                    rows: vec![vec![
+                        CollectionCell::Text("O-1".into()),
+                        CollectionCell::Text("Widget".into()),
+                    ]],
+                }],
+                wire: None,
+                emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("scr-2".into()),
+                slc: Some(2),
+                band: Some("uba".into()),
+                lane: Some("alex".into()),
+                kind: Some("scr".into()),
+                title: "Orders View".into(),
+                props: vec![],
+                collections: vec![],
+                wire: Some(WireNode::Label {
+                    caption: "Ordered".into(),
+                    text: "Widget".into(),
+                    data_prop: "item".into(),
+                    data_class: "rmo-data".into(),
+                }),
+                emd_gwt_id: None,
+            },
+            BoardEvent::JoinAdded {
+                from_id: "evt-1".into(),
+                to_id: "rmo-1".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn valid_value_chain_has_zero_issues() {
+        let log = EventLog::from_events(valid_board_events());
+        let state = log.current_state().clone();
+        let report = analyze_board(&state);
+        assert!(report.issues.is_empty(), "expected 0 issues, got: {:?}", report.issues);
+    }
+
+    #[test]
+    fn detects_unsourced_rmo_evt_scr_com_and_bad_joins() {
+        let mut evs = valid_board_events();
+        // Break EVT by adding an unsourced property not in COM
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: "evt-1".into(),
+            props: vec![
+                Prop { name: "orderId".into(), value: "O-1".into() },
+                Prop { name: "item".into(), value: "Widget".into() },
+                Prop { name: "secretCode".into(), value: "XYZ".into() },
+            ],
+        });
+        // Break RMO by adding an unsourced column header/cell
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: "rmo-1".into(),
+            props: vec![Prop { name: "ghostCount".into(), value: "99".into() }],
+        });
+        // Break SCR rmo-data with missing field
+        evs.push(BoardEvent::ScreenWireSet {
+            card_id: "scr-2".into(),
+            wire: Some(WireNode::Label {
+                caption: "Phantom".into(),
+                text: "42".into(),
+                data_prop: "phantom".into(),
+                data_class: "rmo-data".into(),
+            }),
+        });
+        // Break COM by adding an unsourced property not on SCR or earlier slices
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: "com-1".into(),
+            props: vec![
+                Prop { name: "orderId".into(), value: "O-1".into() },
+                Prop { name: "item".into(), value: "Widget".into() },
+                Prop { name: "mysteryArg".into(), value: "foo".into() },
+            ],
+        });
+        // Add second service + multi-SVC EVT join to RMO
+        evs.push(BoardEvent::ServiceAdded { name: "Billing".into(), lane: None });
+        evs.push(BoardEvent::CardAdded {
+            id: Some("evt-2".into()),
+            slc: Some(1),
+            band: Some("lba".into()),
+            lane: Some("billing".into()),
+            kind: Some("evt".into()),
+            title: "Paid".into(),
+            props: vec![],
+            collections: vec![],
+            wire: None,
+            emd_gwt_id: None,
+        });
+        evs.push(BoardEvent::JoinAdded {
+            from_id: "evt-2".into(),
+            to_id: "rmo-1".into(),
+        });
+        // Add backward join
+        evs.push(BoardEvent::JoinAdded {
+            from_id: "rmo-1".into(),
+            to_id: "scr-1".into(),
+        });
+
+        let log = EventLog::from_events(evs);
+        let state = log.current_state().clone();
+        let report = analyze_board(&state);
+
+        let kinds: HashSet<&str> = report.issues.iter().map(|i| i.kind.as_str()).collect();
+        assert!(kinds.contains("unsourced-evt-value"));
+        assert!(kinds.contains("unsourced-rmo-value"));
+        assert!(kinds.contains("unsourced-scr-rmo-value"));
+        assert!(kinds.contains("unsourced-com-value"));
+        assert!(kinds.contains("multi-svc-rmo"));
+        assert!(kinds.contains("backward-join"));
+
+        let com_idx = state.card_by_id["com-1"];
+        let evt_idx = state.card_by_id["evt-1"];
+        let rmo_idx = state.card_by_id["rmo-1"];
+        let scr1_idx = state.card_by_id["scr-1"];
+        let scr2_idx = state.card_by_id["scr-2"];
+
+        assert!(report.is_local_edge_error(com_idx, evt_idx));
+        assert!(report.is_local_edge_error(scr1_idx, com_idx));
+        assert!(report.is_local_edge_error(rmo_idx, scr2_idx));
+        assert!(!report.error_joins.is_empty());
+        assert!(report.error_sites.contains(&(rmo_idx, "ghostCount".into(), "99".into())));
+    }
+}

@@ -148,6 +148,7 @@ pub fn render_card_data_body(
         false,
         None,
         None,
+        None,
     )
 }
 
@@ -159,6 +160,7 @@ pub fn render_card_data_body_interactive<V: Render + 'static>(
     scale: f32,
     interactive: bool,
     hot_sites: Option<&HashSet<(usize, String, String)>>,
+    error_sites: Option<&HashSet<(usize, String, String)>>,
     cx: &mut Context<V>,
     on_hover_prop: impl Fn(&mut V, bool, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
     on_click_prop: impl Fn(&mut V, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
@@ -175,6 +177,7 @@ pub fn render_card_data_body_interactive<V: Render + 'static>(
         scale,
         interactive,
         hot_sites,
+        error_sites,
         Some(&mut cbs),
     )
 }
@@ -185,6 +188,7 @@ struct PropCallbacks<'a, 'b, V, H, C> {
     on_click: C,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_card_data_body_inner<V: Render + 'static, H, C>(
     card_idx: usize,
     props: &[Prop],
@@ -192,6 +196,7 @@ fn render_card_data_body_inner<V: Render + 'static, H, C>(
     scale: f32,
     interactive: bool,
     hot_sites: Option<&HashSet<(usize, String, String)>>,
+    error_sites: Option<&HashSet<(usize, String, String)>>,
     mut callbacks: Option<&mut PropCallbacks<'_, '_, V, H, C>>,
 ) -> Vec<AnyElement>
 where
@@ -211,6 +216,8 @@ where
                 let p_val = p.value.trim().to_string();
                 let is_hot = hot_sites
                     .is_some_and(|set| set.contains(&(card_idx, p_name.clone(), p_val.clone())));
+                let is_err = error_sites
+                    .is_some_and(|set| set.contains(&(card_idx, p_name.clone(), p_val.clone())));
                 let mut row = div()
                     .id(("prop-row", card_idx * 4096 + pi))
                     .flex()
@@ -221,13 +228,30 @@ where
                     .py(px(1.0 * scale))
                     .rounded(px(3.0))
                     .text_size(px(txt_sz))
-                    .when(is_hot, |d| d.bg(prop_hot_bg()))
+                    .when(is_err, |d| {
+                        d.bg(gpui_kit::hsla(0.0, 0.85, 0.55, 0.16))
+                            .border_1()
+                            .border_color(gpui_kit::hsla(0.0, 0.78, 0.52, 0.9))
+                    })
+                    .when(is_hot && !is_err, |d| d.bg(prop_hot_bg()))
                     .when(trace_active && !is_hot, |d| d.opacity(0.35))
-                    .child(div().text_color(text_muted()).child(p.name.clone()))
+                    .child(
+                        div()
+                            .text_color(if is_err {
+                                gpui_kit::hsla(0.0, 0.78, 0.52, 1.0)
+                            } else {
+                                text_muted()
+                            })
+                            .child(p.name.clone()),
+                    )
                     .child(
                         div()
                             .font_weight(gpui_kit::FontWeight::BOLD)
-                            .text_color(text_primary())
+                            .text_color(if is_err {
+                                gpui_kit::hsla(0.0, 0.78, 0.52, 1.0)
+                            } else {
+                                text_primary()
+                            })
                             .child(p.value.clone()),
                     );
 
@@ -269,6 +293,7 @@ where
             multi,
             interactive,
             hot_sites,
+            error_sites,
             callbacks.as_deref_mut(),
         ));
     }
@@ -291,6 +316,7 @@ pub fn render_collection_table(col: &Collection, scale: f32, multi: bool) -> Any
         false,
         None,
         None,
+        None,
     )
 }
 
@@ -303,6 +329,7 @@ fn render_collection_table_inner<V: Render + 'static, H, C>(
     multi: bool,
     interactive: bool,
     hot_sites: Option<&HashSet<(usize, String, String)>>,
+    error_sites: Option<&HashSet<(usize, String, String)>>,
     mut callbacks: Option<&mut PropCallbacks<'_, '_, V, H, C>>,
 ) -> AnyElement
 where
@@ -384,6 +411,10 @@ where
                     && hot_sites.is_some_and(|set| {
                         set.contains(&(card_idx, prop_name.clone(), val_trimmed.clone()))
                     });
+                let is_err = !prop_name.is_empty()
+                    && error_sites.is_some_and(|set| {
+                        set.contains(&(card_idx, prop_name.clone(), val_trimmed.clone()))
+                    });
                 let w = col_widths[ci];
                 let mut cell_div = div()
                     .id((
@@ -395,11 +426,16 @@ where
                     .px(px(4.5 * scale))
                     .py(px(2.0 * scale))
                     .when(ci + 1 < n_cols, |d| d.border_r_1().border_color(rule))
-                    .when(is_hot, |d| d.bg(prop_hot_bg()))
+                    .when(is_err, |d| d.bg(gpui_kit::hsla(0.0, 0.85, 0.55, 0.2)))
+                    .when(is_hot && !is_err, |d| d.bg(prop_hot_bg()))
                     .when(trace_active && !is_hot, |d| d.opacity(0.35))
                     .text_size(px(sm))
                     .font_weight(gpui_kit::FontWeight::BOLD)
-                    .text_color(text_primary())
+                    .text_color(if is_err {
+                        gpui_kit::hsla(0.0, 0.78, 0.52, 1.0)
+                    } else {
+                        text_primary()
+                    })
                     .child(val_raw);
 
                 if interactive

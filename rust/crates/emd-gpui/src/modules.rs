@@ -1,4 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashSet;
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
@@ -9,6 +8,9 @@ pub struct ModuleMeta {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub dependencies: Vec<String>,
+    pub help_summary: String,
+    pub help_details: Vec<String>,
     pub enabled: bool,
 }
 
@@ -25,18 +27,55 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
             id: "edit".to_string(),
             name: "Edit".to_string(),
             description: "Edit the board: slices, joins, and event-sourced history.".to_string(),
-            enabled: true,
-        },
-        ModuleMeta {
-            id: "export".to_string(),
-            name: "Export & Clipboard".to_string(),
-            description: "Export or copy the Event Model Diagram to Lucidchart, Google Drawings, Miro, draw.io, Excalidraw, Mermaid, and SVG.".to_string(),
+            dependencies: Vec::new(),
+            help_summary: "Interactive Event Model editor with event-sourced undo/history and live board mutations.".to_string(),
+            help_details: vec![
+                "Toggle Edit mode from the top toolbar to add workflows (WFL), slices (COM, RMO, NAV, or 2-slice PRO), actors (UBA lanes), and services (SVC lanes).".to_string(),
+                "Automatically maintains Event Modeling rules (adding a COM creates its EVT; adding a PRO creates its TODO RMO + PRO + COM + EVT unit).".to_string(),
+                "Click cards to edit titles, lane assignment, properties, collections, and screen wireframes; use Link to connect cards and attach MAP notes.".to_string(),
+                "Includes the History scrubber with event-sourced forking and selectable branch heads.".to_string(),
+            ],
             enabled: true,
         },
         ModuleMeta {
             id: "mcp".to_string(),
             name: "MCP Bridge".to_string(),
             description: "Connect this board to the local EMD MCP server for live inspection and control.".to_string(),
+            dependencies: vec!["edit".to_string()],
+            help_summary: "Connects the live board (HTML browser or Rust desktop) over WebSocket (ws://127.0.0.1:4789/ws) to AI assistants such as Hermes via modules/mcp/server.mjs.".to_string(),
+            help_details: vec![
+                "Requires the Edit module so assistants can mutate the live diagram while you watch and discuss it.".to_string(),
+                "Read tools: get_ast, get_board_html, list_workflows, list_slices, list_users, list_services, list_cards, list_joins, get_property_flow, get_view_prefs, get_hover_lock, analyze_board.".to_string(),
+                "Live edit tools: edit_set_board_title, edit_add_workflow, edit_rename_workflow, edit_add_user, edit_add_service, edit_rename_lane, edit_add_slice, edit_remove_slice, edit_add_card, edit_update_card, edit_remove_card, edit_add_join, edit_set_joins, edit_add_map.".to_string(),
+                "View & export tools: set_view_prefs, set_hover_lock, focus_locked_instance, open_rmo_replayer, seek_rmo_replayer, scroll_connector_end, export_ast, compile_emd.".to_string(),
+            ],
+            enabled: true,
+        },
+        ModuleMeta {
+            id: "export".to_string(),
+            name: "Export & Clipboard".to_string(),
+            description: "Export or copy the Event Model Diagram to Lucidchart, Google Drawings, Miro, draw.io, Excalidraw, Mermaid, and SVG.".to_string(),
+            dependencies: Vec::new(),
+            help_summary: "Multi-format diagram export and rich clipboard integration for external whiteboards.".to_string(),
+            help_details: vec![
+                "Adds the Export icon button to the top toolbar (beside AST).".to_string(),
+                "Lucidchart: copy clipboard payload for direct paste or download a native .lucid archive.".to_string(),
+                "Google Drawings & Slides: copy HTML/vector clipboard payload and vector exports.".to_string(),
+                "Miro, draw.io, Excalidraw & Mermaid: copy native board/diagram payloads or download standalone .svg.".to_string(),
+            ],
+            enabled: true,
+        },
+        ModuleMeta {
+            id: "analyzer".to_string(),
+            name: "Analyzer".to_string(),
+            description: "Highlight Information Correctness problems where a value or connector has no source in the EMD.".to_string(),
+            dependencies: Vec::new(),
+            help_summary: "Walks the Event Model value chain left to right to verify Information Correctness.".to_string(),
+            help_details: vec![
+                "Paints unsourced property values red directly on COM, RMO, EVT, ERR, and SCR cards.".to_string(),
+                "Paints broken, backward, multi-service, or unsourced data-flow connectors red.".to_string(),
+                "Adds an Issues badge in the top toolbar listing every violation ('No source for this data in the EMD'); click an issue to jump straight to it.".to_string(),
+            ],
             enabled: true,
         },
     ]
@@ -116,10 +155,41 @@ fn discover_from_dir(dir: &Path) -> Vec<ModuleMeta> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let dependencies: Vec<String> = val
+            .get("dependencies")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .filter(|s| is_valid_id(s) && *s != id)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let help_obj = val.get("help");
+        let help_summary = help_obj
+            .and_then(|h| h.get("summary"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| description.clone());
+        let help_details: Vec<String> = help_obj
+            .and_then(|h| h.get("details").and_then(|d| d.as_array()).or_else(|| h.as_array()))
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
         out.push(ModuleMeta {
             id,
             name,
             description,
+            dependencies,
+            help_summary,
+            help_details,
             enabled: true,
         });
     }
@@ -207,10 +277,12 @@ impl ModuleRegistry {
                 }
             }
         }
-        Self {
+        let mut reg = Self {
             modules,
             config_path,
-        }
+        };
+        reg.reconcile_dependencies();
+        reg
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -220,9 +292,11 @@ impl ModuleRegistry {
 
     #[cfg(target_arch = "wasm32")]
     pub fn discover_and_load(_modules_dir: Option<&Path>) -> Self {
-        Self {
+        let mut reg = Self {
             modules: builtin_defaults(),
-        }
+        };
+        reg.reconcile_dependencies();
+        reg
     }
 
     pub fn is_enabled(&self, id: &str) -> bool {
@@ -233,9 +307,108 @@ impl ModuleRegistry {
             .unwrap_or(true)
     }
 
+    pub fn name_for(&self, id: &str) -> String {
+        self.modules
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    pub fn dependents_of(&self, id: &str) -> Vec<String> {
+        self.modules
+            .iter()
+            .filter(|m| m.dependencies.iter().any(|d| d == id))
+            .map(|m| m.name.clone())
+            .collect()
+    }
+
+    fn collect_transitive_deps(&self, id: &str, visited: &mut HashSet<String>, out: &mut Vec<String>) {
+        if !visited.insert(id.to_string()) {
+            return;
+        }
+        let Some(meta) = self.modules.iter().find(|m| m.id == id) else {
+            return;
+        };
+        for dep in &meta.dependencies {
+            if self.modules.iter().any(|m| m.id == *dep) {
+                self.collect_transitive_deps(dep, visited, out);
+                if !out.iter().any(|x| x == dep) {
+                    out.push(dep.clone());
+                }
+            }
+        }
+    }
+
+    fn collect_transitive_dependents(
+        &self,
+        id: &str,
+        visited: &mut HashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        if !visited.insert(id.to_string()) {
+            return;
+        }
+        let children: Vec<String> = self
+            .modules
+            .iter()
+            .filter(|m| m.dependencies.iter().any(|d| d == id))
+            .map(|m| m.id.clone())
+            .collect();
+        for child in children {
+            self.collect_transitive_dependents(&child, visited, out);
+            if !out.iter().any(|x| x == &child) {
+                out.push(child);
+            }
+        }
+    }
+
+    pub fn reconcile_dependencies(&mut self) {
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let enabled_ids: HashSet<String> = self
+                .modules
+                .iter()
+                .filter(|m| m.enabled)
+                .map(|m| m.id.clone())
+                .collect();
+            for m in &mut self.modules {
+                if !m.enabled {
+                    continue;
+                }
+                if m.dependencies.iter().any(|dep| !enabled_ids.contains(dep)) {
+                    m.enabled = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+
     pub fn toggle(&mut self, index: usize) -> Option<&ModuleMeta> {
-        let item = self.modules.get_mut(index)?;
-        item.enabled = !item.enabled;
+        let (target_id, next_enabled) = {
+            let item = self.modules.get(index)?;
+            (item.id.clone(), !item.enabled)
+        };
+        if next_enabled {
+            let mut deps = Vec::new();
+            let mut visited = HashSet::new();
+            self.collect_transitive_deps(&target_id, &mut visited, &mut deps);
+            for m in &mut self.modules {
+                if m.id == target_id || deps.iter().any(|d| d == &m.id) {
+                    m.enabled = true;
+                }
+            }
+        } else {
+            let mut dependents = Vec::new();
+            let mut visited = HashSet::new();
+            self.collect_transitive_dependents(&target_id, &mut visited, &mut dependents);
+            for m in &mut self.modules {
+                if m.id == target_id || dependents.iter().any(|d| d == &m.id) {
+                    m.enabled = false;
+                }
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(cfg) = &self.config_path {
             save_off_set(cfg, &self.modules);
@@ -272,13 +445,24 @@ mod tests {
 
         let edit_idx = reg.modules.iter().position(|m| m.id == "edit").unwrap();
         let export_idx = reg.modules.iter().position(|m| m.id == "export").unwrap();
+        let mcp_idx = reg.modules.iter().position(|m| m.id == "mcp").unwrap();
+
+        // Disabling `edit` cascades to disable `mcp` (which depends on `edit`).
         reg.toggle(edit_idx);
+        assert!(!reg.is_enabled("edit"));
+        assert!(!reg.is_enabled("mcp"));
+
         reg.toggle(export_idx);
 
-        let reloaded = ModuleRegistry::discover_with_config(Some(&mods_dir), Some(tmp.clone()));
+        let mut reloaded = ModuleRegistry::discover_with_config(Some(&mods_dir), Some(tmp.clone()));
         assert!(!reloaded.is_enabled("edit"));
         assert!(!reloaded.is_enabled("export"));
+        assert!(!reloaded.is_enabled("mcp"));
+
+        // Enabling `mcp` cascades to auto-enable its `edit` dependency.
+        reloaded.toggle(mcp_idx);
         assert!(reloaded.is_enabled("mcp"));
+        assert!(reloaded.is_enabled("edit"));
 
         let _ = std::fs::remove_file(&tmp);
     }

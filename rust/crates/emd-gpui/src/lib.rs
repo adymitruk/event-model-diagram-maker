@@ -1,6 +1,8 @@
 pub mod board_view;
 pub mod card_editor;
 pub mod connectors_view;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mcp_bridge;
 pub mod modules;
 pub mod popovers;
 pub mod rmo_scrubber;

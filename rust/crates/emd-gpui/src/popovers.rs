@@ -1,10 +1,11 @@
 use crate::modules::ModuleMeta;
 use crate::theme::{
     ThemeMode, accent_bg, accent_bg_soft, accent_border, accent_border_soft, accent_fg,
-    border_subtle, card_colors, divider_color, map_bg, map_fg, popover_border, selection_bg,
-    surface_bg, surface_elevated, text_muted, text_primary, wfl_blue,
+    border_subtle, card_colors, divider_color, err_bg, err_hdr, map_bg, map_fg, popover_border,
+    rmo_bg, rmo_hdr, selection_bg, surface_bg, surface_elevated, text_muted, text_primary,
+    wfl_blue,
 };
-use emd_core::BoardState;
+use emd_core::{AnalysisIssue, BoardState};
 use emd_layout::BoardLayout;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -399,7 +400,7 @@ pub fn render_help_popover<V: Render + 'static>(
                     .child("• Locked highlights show a top-right padlock bar with ‹ › to step across matching instances.")
                     .child("• Hover a connector to reveal off-screen endpoints; click a connector to pan its clipped end into view.")
                     .child("• Click the clock icon on an RMO to scrub its projection step-by-step.")
-                    .child("• Switch to ✎ Edit to add WFLs/slices, link arrows (🔗), edit card data/screens (✎), or rename labels.")
+                    .child("• Optional capabilities live in Settings → Modules; click ? beside any module to see what it does.")
                     .child("• Scroll to pan · Shift+Scroll for horizontal · Middle-drag to pan · Ctrl+Scroll to zoom · Esc closes."),
             ),
     )
@@ -974,6 +975,7 @@ pub struct SettingsViewData {
     pub edit_enabled: bool,
     pub export_enabled: bool,
     pub viewport_h: f32,
+    pub mcp_connected: bool,
     pub modules: Vec<ModuleMeta>,
 }
 
@@ -996,6 +998,7 @@ pub enum SettingsAction {
     DelayDelta(i32),
     DelaySet(u32),
     ToggleModule(usize),
+    ShowModuleHelp(usize),
     ExportMarkdown,
     ExportHtml,
     ExportEventsJson,
@@ -1173,11 +1176,25 @@ pub fn render_settings_popover<V: Render + 'static>(
     let exp_html = small_btn(("exp-html", 2), ".emd.html".into(), false, SettingsAction::ExportHtml, cx);
     let exp_json = small_btn(("exp-json", 3), "events.json".into(), false, SettingsAction::ExportEventsJson, cx);
 
+    let name_lookup = |id: &str| -> String {
+        data.modules
+            .iter()
+            .find(|mod_m| mod_m.id == id)
+            .map(|mod_m| mod_m.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
+    let mcp_connected = data.mcp_connected;
     let module_rows: Vec<AnyElement> = data
         .modules
         .iter()
         .enumerate()
         .map(|(idx, m)| {
+            let dep_label: Option<String> = if m.dependencies.is_empty() {
+                None
+            } else {
+                let names: Vec<String> = m.dependencies.iter().map(|d| name_lookup(d)).collect();
+                Some(format!("Requires {}", names.join(", ")))
+            };
             div()
                 .id(("chk-mod", idx))
                 .w_full()
@@ -1208,15 +1225,88 @@ pub fn render_settings_popover<V: Render + 'static>(
                 )
                 .child(
                     div()
+                        .w_full()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(5.0))
-                        .text_size(px(11.0))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(text_primary())
-                        .child(if m.enabled { "☑" } else { "☐" })
-                        .child(m.name.clone()),
+                        .justify_between()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(4.0))
+                                .text_size(px(11.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(text_primary())
+                                .child(if m.enabled { "☑" } else { "☐" })
+                                .child(m.name.clone())
+                                .when_some(dep_label, |d, lbl| {
+                                    d.child(
+                                        div()
+                                            .px(px(4.0))
+                                            .py(px(0.5))
+                                            .rounded(px(3.0))
+                                            .bg(surface_elevated())
+                                            .border_1()
+                                            .border_color(border_subtle())
+                                            .text_size(px(9.0))
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .text_color(text_muted())
+                                            .child(lbl),
+                                    )
+                                })
+                                .when(m.id == "mcp" && m.enabled && mcp_connected, |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(4.0))
+                                            .py(px(0.5))
+                                            .rounded(px(3.0))
+                                            .bg(rmo_bg())
+                                            .border_1()
+                                            .border_color(rmo_hdr())
+                                            .text_size(px(9.0))
+                                            .font_weight(gpui_kit::FontWeight::BOLD)
+                                            .text_color(text_primary())
+                                            .child("Live ●"),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(("mod-help", idx))
+                                .flex_shrink_0()
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded(px(9.0))
+                                .border_1()
+                                .border_color(border_subtle())
+                                .bg(surface_bg())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.0))
+                                .font_weight(gpui_kit::FontWeight::BOLD)
+                                .text_color(text_primary())
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        on_action(
+                                            this,
+                                            SettingsAction::ShowModuleHelp(idx),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child("?"),
+                        ),
                 )
                 .when(!m.description.is_empty(), |d| {
                     d.child(
@@ -1776,3 +1866,286 @@ pub fn render_merge_popout<V: Render + 'static>(
         .into_any_element(),
     )
 }
+
+pub fn render_module_help_popover<V: Render + 'static>(
+    meta: &ModuleMeta,
+    dep_names: &[String],
+    dependent_names: &[String],
+    viewport_w: f32,
+    viewport_h: f32,
+    cx: &mut Context<V>,
+    on_close: impl Fn(&mut V, &mut Window, &mut Context<V>) + Copy + 'static,
+) -> AnyElement {
+    let pop_w = 340.0f32.min((viewport_w - 20.0).max(220.0));
+    let left_px = if 340.0 + pop_w + 10.0 <= viewport_w {
+        340.0
+    } else {
+        10.0
+    };
+    let max_h = (viewport_h - 60.0).max(220.0);
+
+    let summary = if !meta.help_summary.is_empty() {
+        meta.help_summary.clone()
+    } else {
+        meta.description.clone()
+    };
+
+    deferred(
+        div()
+            .id("module-help-popover")
+            .absolute()
+            .left(px(left_px))
+            .top(px(42.0))
+            .w(px(pop_w))
+            .max_h(px(max_h))
+            .overflow_y_scroll()
+            .p(px(12.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(popover_border())
+            .bg(surface_bg())
+            .text_color(text_primary())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child(meta.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("mod-help-close")
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(border_subtle())
+                            .text_size(px(11.5))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    on_close(this, window, cx);
+                                }),
+                            )
+                            .child("×"),
+                    ),
+            )
+            .when(!summary.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(text_muted())
+                        .child(summary),
+                )
+            })
+            .when(!dep_names.is_empty() || !dependent_names.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(4.0))
+                        .when(!dep_names.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(accent_border())
+                                    .bg(accent_bg_soft())
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_primary())
+                                    .child(format!("Requires: {}", dep_names.join(", "))),
+                            )
+                        })
+                        .when(!dependent_names.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(border_subtle())
+                                    .bg(surface_elevated())
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_muted())
+                                    .child(format!("Required by: {}", dependent_names.join(", "))),
+                            )
+                        }),
+                )
+            })
+            .when(!meta.help_details.is_empty(), |d| {
+                d.child(
+                    div()
+                        .border_t_1()
+                        .border_color(border_subtle())
+                        .pt(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(text_primary())
+                        .children(
+                            meta.help_details
+                                .iter()
+                                .map(|line| div().child(format!("• {line}")).into_any_element()),
+                        ),
+                )
+            }),
+    )
+    .with_priority(23)
+    .into_any_element()
+}
+
+pub fn render_analyzer_popover<V: Render + 'static>(
+    issues: &[AnalysisIssue],
+    viewport_w: f32,
+    viewport_h: f32,
+    cx: &mut Context<V>,
+    on_jump: impl Fn(&mut V, Option<usize>, usize, &mut Window, &mut Context<V>) + Copy + 'static,
+    on_close: impl Fn(&mut V, &mut Window, &mut Context<V>) + Copy + 'static,
+) -> AnyElement {
+    let pop_w = 400.0f32.min((viewport_w - 20.0).max(240.0));
+    let left_px = (viewport_w - pop_w - 10.0).max(10.0);
+    let max_h = (viewport_h - 60.0).max(220.0);
+
+    let rows: Vec<AnyElement> = issues
+        .iter()
+        .enumerate()
+        .map(|(idx, issue)| {
+            let c_idx = issue.card_idx;
+            let slc = issue.slc;
+            let tag = if slc > 0 {
+                format!("SLC{slc} · {}", issue.kind)
+            } else {
+                issue.kind.clone()
+            };
+            div()
+                .id(("analyzer-row", idx))
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(err_hdr())
+                .bg(err_bg())
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        on_jump(this, c_idx, slc, window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(gpui_kit::hsla(0.0, 0.78, 0.52, 1.0))
+                        .child(tag),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(text_primary())
+                        .child(issue.message.clone()),
+                )
+                .into_any_element()
+        })
+        .collect();
+
+    deferred(
+        div()
+            .id("analyzer-popover")
+            .absolute()
+            .left(px(left_px))
+            .top(px(42.0))
+            .w(px(pop_w))
+            .max_h(px(max_h))
+            .p(px(12.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(popover_border())
+            .bg(surface_bg())
+            .text_color(text_primary())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child(format!("Information Correctness ({})", issues.len())),
+                    )
+                    .child(
+                        div()
+                            .id("analyzer-close")
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(border_subtle())
+                            .text_size(px(11.5))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    on_close(this, window, cx);
+                                }),
+                            )
+                            .child("×"),
+                    ),
+            )
+            .when(issues.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(text_muted())
+                        .child("All values and connectors trace to a valid upstream source in the EMD."),
+                )
+            })
+            .when(!issues.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("analyzer-list")
+                        .max_h(px((max_h - 64.0).max(120.0)))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .children(rows),
+                )
+            }),
+    )
+    .with_priority(22)
+    .into_any_element()
+}
+
+

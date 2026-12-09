@@ -7,6 +7,12 @@ use gpui_kit::{
     App, AnyElement, Bounds, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point,
     Styled, Window, canvas, fill, hsla, px, size,
 };
+use std::collections::HashSet;
+
+#[inline]
+fn error_connector_ink(alpha: f32) -> Hsla {
+    hsla(0.0, 0.78, 0.52, alpha.clamp(0.15, 1.0))
+}
 
 #[inline]
 fn snap_px(v: f32) -> f32 {
@@ -25,6 +31,7 @@ pub struct PortShaft {
     pub arrow_down: bool,
     pub alpha: f32,
     pub hot: bool,
+    pub is_error: bool,
 }
 
 #[derive(Clone)]
@@ -33,6 +40,8 @@ pub struct HighlightFilter {
     pub focus_fade: f32,
     pub active_joins: BitSet,
     pub active_cards: BitSet,
+    pub error_joins: BitSet,
+    pub error_local_edges: HashSet<(usize, usize)>,
 }
 
 impl HighlightFilter {
@@ -44,6 +53,31 @@ impl HighlightFilter {
             || (!local_cards.is_empty()
                 && local_cards.iter().all(|&c| self.active_cards.contains(c)));
         if lit { 1.0 } else { self.focus_fade }
+    }
+
+    fn is_error(&self, join_idxs: &[usize], local_cards: &[usize]) -> bool {
+        if join_idxs.iter().any(|&j| self.error_joins.contains(j)) {
+            return true;
+        }
+        if local_cards.len() >= 2 && !self.error_local_edges.is_empty() {
+            for i in 0..local_cards.len() {
+                for j in (i + 1)..local_cards.len() {
+                    if self.error_local_edges.contains(&(local_cards[i], local_cards[j])) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn color_for(&self, join_idxs: &[usize], local_cards: &[usize]) -> Hsla {
+        let alpha = self.alpha_for(join_idxs, local_cards);
+        if self.is_error(join_idxs, local_cards) {
+            error_connector_ink(alpha)
+        } else {
+            connector_ink(alpha)
+        }
     }
 }
 
@@ -78,7 +112,7 @@ pub fn paint_band_canvas(
                         x1,
                         join_idxs,
                     } => {
-                        let col = connector_ink(filter.alpha_for(join_idxs, &[]));
+                        let col = filter.color_for(join_idxs, &[]);
                         let px0 = snap_px(bx + *x0);
                         let px1 = snap_px(bx + *x1);
                         let py = snap_px(by + *y);
@@ -97,7 +131,7 @@ pub fn paint_band_canvas(
                         join_idxs,
                         local_cards,
                     } => {
-                        let col = connector_ink(filter.alpha_for(join_idxs, local_cards));
+                        let col = filter.color_for(join_idxs, local_cards);
                         let px_c = snap_px(bx + *x);
                         let py0 = snap_px(by + *y0);
                         let py1 = snap_px(by + *y1);
@@ -116,7 +150,7 @@ pub fn paint_band_canvas(
                         size: sz,
                         join_idxs,
                     } => {
-                        let col = connector_ink(filter.alpha_for(join_idxs, &[]));
+                        let col = filter.color_for(join_idxs, &[]);
                         let half = *sz * 0.5;
                         let r = (*sz * 0.25).min(half);
                         let x_l = snap_px(bx + *x);
@@ -166,7 +200,7 @@ pub fn paint_band_canvas(
                         let vx = snap_px(bx + *x + half);
                         let hy = snap_px(by + *y + half);
 
-                        let vcol = connector_ink(filter.alpha_for(v_join_idxs, v_local_cards));
+                        let vcol = filter.color_for(v_join_idxs, v_local_cards);
                         window.paint_quad(fill(
                             Bounds {
                                 origin: Point::new(px(vx - stroke_w * 0.5), px(y_t)),
@@ -175,7 +209,7 @@ pub fn paint_band_canvas(
                             vcol,
                         ));
 
-                        let hcol = connector_ink(filter.alpha_for(h_join_idxs, &[]));
+                        let hcol = filter.color_for(h_join_idxs, &[]);
                         let r = *sz * 0.3;
                         let mut pb = PathBuilder::stroke(px(stroke_w));
                         pb.move_to(Point::new(px(x_l), px(hy)));
@@ -211,7 +245,7 @@ pub fn paint_band_canvas(
                         let cx = snap_px(bx + *x + half);
                         let cy = snap_px(by + *y + half);
 
-                        let h_col_left = connector_ink(filter.alpha_for(h_join_idxs, &[]));
+                        let h_col_left = filter.color_for(h_join_idxs, &[]);
                         window.paint_quad(fill(
                             Bounds {
                                 origin: Point::new(px(x_l), px(cy - stroke_w * 0.5)),
@@ -220,7 +254,7 @@ pub fn paint_band_canvas(
                             h_col_left,
                         ));
 
-                        let h_col_right = connector_ink(filter.alpha_for(&union_joins, &[]));
+                        let h_col_right = filter.color_for(&union_joins, &[]);
                         window.paint_quad(fill(
                             Bounds {
                                 origin: Point::new(px(cx), px(cy - stroke_w * 0.5)),
@@ -229,7 +263,7 @@ pub fn paint_band_canvas(
                             h_col_right,
                         ));
 
-                        let b_col = connector_ink(filter.alpha_for(branch_join_idxs, &[]));
+                        let b_col = filter.color_for(branch_join_idxs, &[]);
                         let mut pb = PathBuilder::stroke(px(stroke_w));
                         pb.move_to(Point::new(px(cx), px(y_b)));
                         pb.line_to(Point::new(px(cx), px(cy + r)));
@@ -249,7 +283,7 @@ pub fn paint_band_canvas(
                         size: sz,
                         join_idxs,
                     } => {
-                        let col = connector_ink(filter.alpha_for(join_idxs, &[]));
+                        let col = filter.color_for(join_idxs, &[]);
                         let cx = snap_px(bx + *x + *sz * 0.5);
                         let y_t = snap_px(by + *y);
                         let y_b = snap_px(by + *y + *sz);
@@ -293,7 +327,11 @@ fn paint_port_shafts_canvas(shafts: Vec<PortShaft>, tile: f32) -> gpui_kit::Canv
 
             for sh in &shafts {
                 let _ = sh.hot;
-                let col = connector_ink(sh.alpha);
+                let col = if sh.is_error {
+                    error_connector_ink(sh.alpha)
+                } else {
+                    connector_ink(sh.alpha)
+                };
                 let cx = snap_px(origin_x + sh.rel_x.unwrap_or(half_w));
                 let line_y0 = if sh.arrow_up { (y0 + trim).min(y1) } else { y0 };
                 let line_y1 = if sh.arrow_down { (y1 - trim).max(line_y0) } else { y1 };
@@ -357,12 +395,23 @@ pub fn paint_ports_gap_flex(min_h: f32, tile: f32, shafts: Vec<PortShaft>) -> An
 }
 
 /// Paints a pixel-exact vertical riser span inside the LBA grid for cross-join outbound ports.
-pub fn paint_vertical_riser(x: f32, y0: f32, y1: f32, tile: f32, alpha: f32) -> AnyElement {
+pub fn paint_vertical_riser(
+    x: f32,
+    y0: f32,
+    y1: f32,
+    tile: f32,
+    alpha: f32,
+    is_error: bool,
+) -> AnyElement {
     let snapped_x = snap_px(x);
     let sy0 = snap_px(y0);
     let sy1 = snap_px(y1);
     let h = (sy1 - sy0).max(1.0);
-    let col = connector_ink(alpha);
+    let col = if is_error {
+        error_connector_ink(alpha)
+    } else {
+        connector_ink(alpha)
+    };
     let stroke_w = stroke_w_for_tile(tile);
     gpui_kit::div()
         .absolute()
@@ -633,6 +682,7 @@ pub fn paint_pro_gear_half_dock(
     tile: f32,
     gear_fill: Hsla,
     shaft_alpha: f32,
+    shaft_error: bool,
 ) -> AnyElement {
     let stroke_w = stroke_w_for_tile(tile);
     let arrow_hw = (tile * 0.24).clamp(2.2, 6.0);
@@ -648,7 +698,11 @@ pub fn paint_pro_gear_half_dock(
             let y1 = snap_px(f32::from(bounds.origin.y) + f32::from(bounds.size.height));
             let cy = snap_px(y0 + gear_top_offset + gear_size * 0.5);
             let col_cx = snap_px(x0 + col_cx_rel);
-            let line_col = connector_ink(shaft_alpha);
+            let line_col = if shaft_error {
+                error_connector_ink(shaft_alpha)
+            } else {
+                connector_ink(shaft_alpha)
+            };
             let gear_col = hsla(gear_fill.h, gear_fill.s, gear_fill.l, gear_fill.a * shaft_alpha);
             let seam_x = if is_left { f32::from(bounds.origin.x) + w } else { f32::from(bounds.origin.x) };
             let gear_edge_x = if is_left {
@@ -872,6 +926,8 @@ mod tests {
             focus_fade: 0.2,
             active_joins: BitSet::with_capacity(8),
             active_cards,
+            error_joins: BitSet::default(),
+            error_local_edges: HashSet::new(),
         };
         assert!(
             (filter.alpha_for(&[], &[1, 2]) - 0.2).abs() < 1e-6,

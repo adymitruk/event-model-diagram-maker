@@ -4,12 +4,14 @@ use crate::connectors_view::{
     paint_flex_scrub_canvas, paint_pin_icon, paint_ports_gap_fixed, paint_ports_gap_flex,
     paint_pro_gear_full, paint_pro_gear_half_dock, paint_vertical_riser, paint_wfl_arrow,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::mcp_bridge::McpBridgeHandle;
 use crate::modules::ModuleRegistry;
 use crate::popovers::{
     AstAction, AstViewerState, ExportAction, MergePopoutItem, SettingsAction, SettingsViewData,
-    collect_clipped_cues, render_ast_popover, render_clipped_end_cues, render_export_popover,
-    render_help_popover, render_merge_popout, render_settings_popover, render_unlock_bar,
-    word_bounds_at,
+    collect_clipped_cues, render_analyzer_popover, render_ast_popover, render_clipped_end_cues,
+    render_export_popover, render_help_popover, render_merge_popout, render_module_help_popover,
+    render_settings_popover, render_unlock_bar, word_bounds_at,
 };
 use crate::rmo_scrubber::{
     ActiveReplay, paint_clock_icon, render_card_data_body_interactive, render_rmo_scrubber,
@@ -23,10 +25,12 @@ use crate::theme::{
 };
 use crate::wireframe::render_wireframe_interactive;
 use emd_core::state::kebab;
+#[cfg(not(target_arch = "wasm32"))]
+use emd_core::{Collection, render_state_to_board_html};
 use emd_core::{
-    BitSet, BoardEvent, BoardState, Card, EventHistory, EventLog, GwtCard, Prop, PropGraph,
-    RmoReplayIndex, UbaGapMode, WireNode, describe_event, same_title_instances,
-    state_to_emd_markdown,
+    AnalysisReport, BitSet, BoardEvent, BoardState, Card, EventHistory, EventLog, GwtCard, Prop,
+    PropGraph, RmoReplayIndex, UbaGapMode, WireNode, analyze_board, describe_event,
+    same_title_instances, state_to_emd_markdown,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use emd_core::{
@@ -189,6 +193,13 @@ pub struct EmdBoardView {
     help_open: bool,
     ast_open: bool,
     export_open: bool,
+    analyzer_open: bool,
+    module_help_open: Option<usize>,
+    analysis: AnalysisReport,
+    #[cfg(not(target_arch = "wasm32"))]
+    mcp_bridge: Option<McpBridgeHandle>,
+    #[cfg(not(target_arch = "wasm32"))]
+    mcp_connected_last: bool,
     ast_state: AstViewerState,
     header_open: bool,
     header_pinned: bool,
@@ -260,7 +271,35 @@ impl EmdBoardView {
         let replay_index = RmoReplayIndex::build(&state);
         let prop_graph = PropGraph::build(&state);
         let layout = BoardLayout::compute(&state, &replay_index, &config);
+        let analysis = analyze_board(&state);
         let last_layout_us = finish_timer_us(t0);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let mcp_bridge = if modules.is_enabled("mcp") {
+            Some(McpBridgeHandle::start(state.title.clone()))
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let mcp_connected_last = mcp_bridge.as_ref().is_some_and(|b| b.is_connected());
+
+        #[cfg(not(target_arch = "wasm32"))]
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(40))
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        this.poll_mcp_bridge(cx);
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         Self {
             #[cfg(not(target_arch = "wasm32"))]
@@ -301,6 +340,13 @@ impl EmdBoardView {
             help_open: false,
             ast_open: false,
             export_open: false,
+            analyzer_open: false,
+            module_help_open: None,
+            analysis,
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_bridge,
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_connected_last,
             ast_state: AstViewerState::default(),
             header_open: false,
             header_pinned: false,
@@ -332,6 +378,11 @@ impl EmdBoardView {
         self.replay_index = RmoReplayIndex::build(&self.state);
         self.prop_graph = PropGraph::build(&self.state);
         self.layout = BoardLayout::compute(&self.state, &self.replay_index, &self.config);
+        self.analysis = analyze_board(&self.state);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(b) = &self.mcp_bridge {
+            b.update_title(self.state.title.clone());
+        }
         self.last_layout_us = finish_timer_us(t0);
         self.clamp_scroll();
     }
@@ -1224,6 +1275,8 @@ impl EmdBoardView {
             || self.ast_open
             || self.export_open
             || self.help_open
+            || self.analyzer_open
+            || self.module_help_open.is_some()
             || self.history_list_open
             || self.history_heads_open
             || self.card_editor.is_some()
@@ -1839,9 +1892,8 @@ impl EmdBoardView {
                 cx.notify();
             }
             SettingsAction::ToggleModule(idx) => {
-                let toggled = self.modules.toggle(idx).map(|m| (m.id.clone(), m.enabled));
-                if let Some((id, enabled)) = toggled {
-                    if !enabled && id == "edit" {
+                if self.modules.toggle(idx).is_some() {
+                    if !self.modules.is_enabled("edit") {
                         self.editing = false;
                         self.inline_edit = None;
                         self.card_editor = None;
@@ -1850,11 +1902,36 @@ impl EmdBoardView {
                         self.history_list_open = false;
                         self.history_heads_open = false;
                         self.history_dragging = None;
-                    } else if !enabled && id == "export" {
+                    }
+                    if !self.modules.is_enabled("export") {
                         self.export_open = false;
+                    }
+                    if !self.modules.is_enabled("analyzer") {
+                        self.analyzer_open = false;
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let want_mcp = self.modules.is_enabled("mcp");
+                        if want_mcp && self.mcp_bridge.is_none() {
+                            let h = McpBridgeHandle::start(self.state.title.clone());
+                            self.mcp_connected_last = h.is_connected();
+                            self.mcp_bridge = Some(h);
+                        } else if !want_mcp && let Some(mut b) = self.mcp_bridge.take() {
+                            b.stop();
+                            self.mcp_connected_last = false;
+                        }
                     }
                     cx.notify();
                 }
+            }
+            SettingsAction::ShowModuleHelp(idx) => {
+                if self.module_help_open == Some(idx) {
+                    self.module_help_open = None;
+                } else {
+                    self.module_help_open = Some(idx);
+                    self.clear_hover_state();
+                }
+                cx.notify();
             }
             SettingsAction::ExportMarkdown => {
                 if !self.modules.is_enabled("export") {
@@ -2203,6 +2280,18 @@ impl EmdBoardView {
 
     /// Computes active highlight bitsets + optional property/MAP hot-sets for O(1) repaint.
     fn current_highlight(&self) -> (HighlightFilter, Option<HashSet<(usize, String, String)>>, HashSet<usize>) {
+        let an_on = self.modules.is_enabled("analyzer");
+        let error_joins = if an_on {
+            self.analysis.error_joins.clone()
+        } else {
+            BitSet::default()
+        };
+        let error_local_edges = if an_on {
+            self.analysis.error_local_edges.clone()
+        } else {
+            HashSet::new()
+        };
+
         if let Some(ar) = &self.active_replay
             && let Some(fam) = self.replay_index.get(ar.rmo_card_idx)
             && let Some(st) = fam.steps.get(ar.step_idx)
@@ -2213,6 +2302,8 @@ impl EmdBoardView {
                     focus_fade: self.focus_fade,
                     active_joins: st.active_joins.clone(),
                     active_cards: st.active_cards.clone(),
+                    error_joins,
+                    error_local_edges,
                 },
                 None,
                 HashSet::new(),
@@ -2234,6 +2325,8 @@ impl EmdBoardView {
                             focus_fade: self.focus_fade,
                             active_joins,
                             active_cards,
+                            error_joins,
+                            error_local_edges,
                         },
                         None,
                         HashSet::new(),
@@ -2251,6 +2344,8 @@ impl EmdBoardView {
                             focus_fade: self.focus_fade,
                             active_joins: trace.active_joins,
                             active_cards: trace.active_cards,
+                            error_joins,
+                            error_local_edges,
                         },
                         Some(trace.hot_sites),
                         trace.hot_maps,
@@ -2264,6 +2359,8 @@ impl EmdBoardView {
                             focus_fade: self.focus_fade,
                             active_joins: trace.active_joins,
                             active_cards: trace.active_cards,
+                            error_joins,
+                            error_local_edges,
                         },
                         Some(trace.hot_sites),
                         trace.hot_maps,
@@ -2289,6 +2386,8 @@ impl EmdBoardView {
                             focus_fade: self.focus_fade,
                             active_joins,
                             active_cards,
+                            error_joins,
+                            error_local_edges,
                         },
                         None,
                         HashSet::new(),
@@ -2303,6 +2402,8 @@ impl EmdBoardView {
                 focus_fade: self.focus_fade,
                 active_joins: BitSet::default(),
                 active_cards: BitSet::default(),
+                error_joins,
+                error_local_edges,
             },
             None,
             HashSet::new(),
@@ -2721,6 +2822,10 @@ impl EmdBoardView {
                         }
                     }
                 }
+                let error_sites = self
+                    .modules
+                    .is_enabled("analyzer")
+                    .then_some(&self.analysis.error_sites);
                 let wf = render_wireframe_interactive(
                     card_idx,
                     wire,
@@ -2728,6 +2833,7 @@ impl EmdBoardView {
                     view_interactive,
                     hot_sites,
                     (!err_props.is_empty()).then_some(&err_props),
+                    error_sites,
                     cx,
                     |this, hovered, ci, prop, val, _window, cx| {
                         if !this.hover_values {
@@ -2780,6 +2886,10 @@ impl EmdBoardView {
                     .children(render_rmo_snapshot_body(snap, s_scale)),
             );
         } else {
+            let error_sites = self
+                .modules
+                .is_enabled("analyzer")
+                .then_some(&self.analysis.error_sites);
             let body_nodes = render_card_data_body_interactive(
                 card_idx,
                 &card.props,
@@ -2787,6 +2897,7 @@ impl EmdBoardView {
                 s_scale,
                 view_interactive,
                 hot_sites,
+                error_sites,
                 cx,
                 |this, hovered, ci, prop, val, _window, cx| {
                     if !this.hover_values {
@@ -2847,6 +2958,37 @@ impl EmdBoardView {
         let mut out = Vec::new();
         let s_scale = self.config.scale;
         let tile = self.config.tile;
+        let an_on = self.modules.is_enabled("analyzer");
+        let port_is_err = |join_idx: Option<usize>| -> bool {
+            an_on && join_idx.is_some_and(|j| self.analysis.error_joins.contains(j))
+        };
+        let upper_local_err = |slc: usize, uba_cards: &[usize]| -> bool {
+            if !an_on {
+                return false;
+            }
+            let Some(mba_cards) = self.layout.cell_cards.get(&(slc, 1, String::new())) else {
+                return false;
+            };
+            uba_cards.iter().any(|&uc| {
+                mba_cards
+                    .iter()
+                    .any(|&mc| self.analysis.is_local_edge_error(uc, mc))
+            })
+        };
+        let lower_local_err = |slc: usize| -> bool {
+            if !an_on {
+                return false;
+            }
+            let Some(mba_cards) = self.layout.cell_cards.get(&(slc, 1, String::new())) else {
+                return false;
+            };
+            self.state
+                .cards
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.slc == slc && c.band == "lba")
+                .any(|(li, _)| mba_cards.iter().any(|&mc| self.analysis.is_local_edge_error(mc, li)))
+        };
         let upper_corridor_alpha = |slc: usize| -> f32 {
             if !filter.active {
                 return 1.0;
@@ -3074,6 +3216,11 @@ impl EmdBoardView {
                                 tile,
                                 gear_fill,
                                 pro_alpha,
+                                an_on && self
+                                    .state
+                                    .card_by_id
+                                    .get(if is_left { &pair.rmo_id } else { &pair.com_id })
+                                    .is_some_and(|&pi| self.analysis.is_local_edge_error(c_idx, pi)),
                             ))
                             .into_any_element(),
                     );
@@ -3098,6 +3245,7 @@ impl EmdBoardView {
                                 arrow_down: false,
                                 alpha: shaft_alpha,
                                 hot: false,
+                                is_error: upper_local_err(s, cards_here),
                             });
                         }
                         for port in u_inbound.iter().chain(l_uba_inbound.iter()) {
@@ -3109,6 +3257,7 @@ impl EmdBoardView {
                                     arrow_down: false,
                                     alpha: pa,
                                     hot: phot,
+                                    is_error: port_is_err(port.join_idx),
                                 });
                             }
                         }
@@ -3324,6 +3473,7 @@ impl EmdBoardView {
                             bridge_y1,
                             tile,
                             pa,
+                            port_is_err(port.join_idx),
                         ));
                     }
                     if self.editing && matches!(slice_type, None | Some("blank")) {
@@ -3393,12 +3543,21 @@ impl EmdBoardView {
 
                 let mut top_shafts = Vec::new();
                 if has_uba_card && (c.kind == "com" || c.kind == "rmo") {
+                    let slc_uba_cards: Vec<usize> = self
+                        .state
+                        .cards
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, u)| u.slc == s && u.band == "uba" && (u.kind == "scr" || u.kind == "pro"))
+                        .map(|(i, _)| i)
+                        .collect();
                     top_shafts.push(PortShaft {
                         rel_x: Some(self.layout.col_cx(si) - col_x_start),
                         arrow_up: false,
                         arrow_down: is_com,
                         alpha: top_alpha,
                         hot: false,
+                        is_error: upper_local_err(s, &slc_uba_cards),
                     });
                 }
                 for port in self
@@ -3415,6 +3574,7 @@ impl EmdBoardView {
                         arrow_down: false,
                         alpha: pa,
                         hot: phot,
+                        is_error: port_is_err(port.join_idx),
                     });
                 }
                 if top_shafts.is_empty() {
@@ -3544,6 +3704,7 @@ impl EmdBoardView {
                         arrow_down: false,
                         alpha: bot_alpha,
                         hot: false,
+                        is_error: lower_local_err(s),
                     });
                 }
                 for port in self
@@ -3565,6 +3726,7 @@ impl EmdBoardView {
                         arrow_down: false,
                         alpha: pa,
                         hot: phot,
+                        is_error: port_is_err(port.join_idx),
                     });
                 }
                 if !bot_shafts.is_empty() {
@@ -3598,7 +3760,14 @@ impl EmdBoardView {
                 let y0 = lba_top_y - oy;
                 let y1 = svc_y + tile * 2.0 - oy;
                 let (pa, _) = port_style(port.join_idx);
-                out.push(paint_vertical_riser(port.x - ox, y0, y1, tile, pa));
+                out.push(paint_vertical_riser(
+                    port.x - ox,
+                    y0,
+                    y1,
+                    tile,
+                    pa,
+                    port_is_err(port.join_idx),
+                ));
             }
         }
 
@@ -3650,6 +3819,7 @@ impl EmdBoardView {
                                 arrow_down: false,
                                 alpha: shaft_alpha,
                                 hot: false,
+                                is_error: lower_local_err(s),
                             }],
                         ));
                     }
@@ -3669,6 +3839,7 @@ impl EmdBoardView {
                                 arrow_down: true,
                                 alpha: shaft_alpha,
                                 hot: false,
+                                is_error: lower_local_err(s),
                             }],
                         ));
                     } else {
@@ -3710,6 +3881,7 @@ impl EmdBoardView {
                                         arrow_down: true,
                                         alpha: 1.0,
                                         hot: false,
+                                        is_error: false,
                                     }],
                                 ));
                             }
@@ -4146,6 +4318,8 @@ impl EmdBoardView {
             || self.help_open
             || self.ast_open
             || self.export_open
+            || self.analyzer_open
+            || self.module_help_open.is_some()
             || self.history_dragging.is_some()
             || matches!(
                 self.inline_edit.as_ref().map(|e| &e.target),
@@ -4246,6 +4420,8 @@ impl EmdBoardView {
                         this.help_open = false;
                         this.ast_open = false;
                         this.export_open = false;
+                        this.analyzer_open = false;
+                        this.module_help_open = None;
                         this.hud_tooltip = None;
                         cx.notify();
                     }),
@@ -4269,6 +4445,8 @@ impl EmdBoardView {
                         this.help_open = false;
                         this.ast_open = false;
                         this.export_open = false;
+                        this.analyzer_open = false;
+                        this.module_help_open = None;
                         this.hud_tooltip = None;
                         if this.settings_open {
                             this.clear_hover_state();
@@ -4305,6 +4483,8 @@ impl EmdBoardView {
                     this.help_open = false;
                     this.ast_open = false;
                     this.export_open = false;
+                    this.analyzer_open = false;
+                    this.module_help_open = None;
                     this.hud_tooltip = None;
                     cx.notify();
                 }),
@@ -4385,6 +4565,7 @@ impl EmdBoardView {
 
         let edit_enabled = self.modules.is_enabled("edit");
         let export_enabled = self.modules.is_enabled("export");
+        let analyzer_enabled = self.modules.is_enabled("analyzer");
 
         if self.history_open && edit_enabled {
             let full_desc = if self.cursor == 0 {
@@ -4738,6 +4919,8 @@ impl EmdBoardView {
                                         this.history_heads_open = false;
                                         this.help_open = false;
                                         this.export_open = false;
+                                        this.analyzer_open = false;
+                                        this.module_help_open = None;
                                         this.hud_tooltip = None;
                                         if this.ast_open {
                                             this.clear_hover_state();
@@ -4782,6 +4965,8 @@ impl EmdBoardView {
                                             this.history_heads_open = false;
                                             this.ast_open = false;
                                             this.help_open = false;
+                                            this.analyzer_open = false;
+                                            this.module_help_open = None;
                                             this.hud_tooltip = None;
                                             if this.export_open {
                                                 this.clear_hover_state();
@@ -4808,6 +4993,8 @@ impl EmdBoardView {
                                         this.history_heads_open = false;
                                         this.ast_open = false;
                                         this.export_open = false;
+                                        this.analyzer_open = false;
+                                        this.module_help_open = None;
                                         this.hud_tooltip = None;
                                         if this.help_open {
                                             this.clear_hover_state();
@@ -4846,7 +5033,74 @@ impl EmdBoardView {
                                 .child(board_title),
                         ),
                 )
-                .child(pin_btn);
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .when(analyzer_enabled, |d| {
+                            let issue_count = self.analysis.issues.len();
+                            let has_err = issue_count > 0;
+                            let badge_lbl = if has_err {
+                                format!("⚠ {issue_count}")
+                            } else {
+                                "✓ 0".to_string()
+                            };
+                            d.child(Self::with_hud_tooltip(
+                                div()
+                                    .id("hud-analyzer")
+                                    .h(px(28.0))
+                                    .px(px(8.0))
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(if self.analyzer_open {
+                                        wfl_blue()
+                                    } else if has_err {
+                                        err_hdr()
+                                    } else {
+                                        rmo_hdr()
+                                    })
+                                    .bg(if has_err { err_bg() } else { rmo_bg() })
+                                    .shadow_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .text_color(if has_err {
+                                        hsla(0.0, 0.78, 0.48, 1.0)
+                                    } else {
+                                        text_primary()
+                                    })
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.analyzer_open = !this.analyzer_open;
+                                            this.settings_open = false;
+                                            this.module_help_open = None;
+                                            this.history_open = false;
+                                            this.history_list_open = false;
+                                            this.history_heads_open = false;
+                                            this.ast_open = false;
+                                            this.help_open = false;
+                                            this.export_open = false;
+                                            this.hud_tooltip = None;
+                                            if this.analyzer_open {
+                                                this.clear_hover_state();
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(badge_lbl),
+                                "Information Correctness Analyzer",
+                                cx,
+                            ))
+                        })
+                        .child(pin_btn),
+                );
         }
 
         bar.into_any_element()
@@ -5458,6 +5712,10 @@ impl EmdBoardView {
             let native_export_enabled = true;
             #[cfg(target_arch = "wasm32")]
             let native_export_enabled = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            let mcp_connected = self.mcp_bridge.as_ref().is_some_and(|b| b.is_connected());
+            #[cfg(target_arch = "wasm32")]
+            let mcp_connected = false;
             header_popovers.push(render_settings_popover(
                 SettingsViewData {
                     title: self.state.title.clone(),
@@ -5477,12 +5735,61 @@ impl EmdBoardView {
                     edit_enabled: self.modules.is_enabled("edit"),
                     export_enabled: self.modules.is_enabled("export"),
                     viewport_h: self.viewport_h + self.header_offset_y(),
+                    mcp_connected,
                     modules: self.modules.modules.clone(),
                 },
                 cx,
                 |this, act, window, cx| {
                     this.focus_handle.focus(window, cx);
                     this.handle_settings_action(act, cx);
+                },
+            ));
+        }
+
+        if let Some(mod_idx) = self.module_help_open
+            && let Some(meta) = self.modules.modules.get(mod_idx)
+        {
+            let dep_names: Vec<String> = meta
+                .dependencies
+                .iter()
+                .map(|d| self.modules.name_for(d))
+                .collect();
+            let dependent_names = self.modules.dependents_of(&meta.id);
+            header_popovers.push(render_module_help_popover(
+                meta,
+                &dep_names,
+                &dependent_names,
+                self.viewport_w,
+                self.viewport_h + self.header_offset_y(),
+                cx,
+                |this, _window, cx| {
+                    this.module_help_open = None;
+                    this.maybe_collapse_header();
+                    cx.notify();
+                },
+            ));
+        }
+
+        if self.modules.is_enabled("analyzer") && self.analyzer_open {
+            header_popovers.push(render_analyzer_popover(
+                &self.analysis.issues,
+                self.viewport_w,
+                self.viewport_h + self.header_offset_y(),
+                cx,
+                |this, card_idx, slc, _window, cx| {
+                    if let Some(ci) = card_idx {
+                        this.center_on_card(ci);
+                    } else if slc > 0 && slc <= this.layout.col_x.len() {
+                        let gutter = this.layout.config.lane_gutter;
+                        this.scroll_x = (this.layout.col_x[slc - 1] - gutter - 40.0).max(0.0);
+                        this.clamp_scroll();
+                    }
+                    cx.notify();
+                },
+                |this, _window, cx| {
+                    this.analyzer_open = false;
+                    this.maybe_collapse_header();
+                    cx.notify();
                 },
             ));
         }
@@ -6450,6 +6757,8 @@ impl Render for EmdBoardView {
                     this.help_open = false;
                     this.ast_open = false;
                     this.export_open = false;
+                    this.analyzer_open = false;
+                    this.module_help_open = None;
                     this.ast_state.selecting = false;
                     this.maybe_collapse_header();
                     cx.notify();
@@ -6603,6 +6912,8 @@ impl Render for EmdBoardView {
                         this.help_open = false;
                         this.ast_open = false;
                         this.export_open = false;
+                        this.analyzer_open = false;
+                        this.module_help_open = None;
                         this.ast_state.selecting = false;
                         this.maybe_collapse_header();
                         cx.notify();
@@ -6665,5 +6976,840 @@ impl Render for EmdBoardView {
                     .when_some(clipped_cues_overlay, |d, el| d.child(el)),
             )
             .children(header_popovers)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EmdBoardView {
+    fn poll_mcp_bridge(&mut self, cx: &mut Context<Self>) {
+        if !self.modules.is_enabled("mcp") {
+            return;
+        }
+        let mut pending = Vec::new();
+        let connected_now = if let Some(b) = &self.mcp_bridge {
+            while let Some(call) = b.try_recv() {
+                pending.push(call);
+            }
+            b.is_connected()
+        } else {
+            false
+        };
+        let mut changed = connected_now != self.mcp_connected_last;
+        self.mcp_connected_last = connected_now;
+
+        for call in pending {
+            let res = self.handle_mcp_call(&call.method, &call.params, cx);
+            call.reply(res);
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn view_prefs_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "theme": match self.theme_mode {
+                ThemeMode::System => "system",
+                ThemeMode::Light => "light",
+                ThemeMode::Dark => "dark",
+            },
+            "scale": self.config.scale,
+            "fade": self.focus_fade,
+            "tile": self.config.tile,
+            "usrSpace": self.config.uba_row_h,
+            "mergedConnectors": self.config.merged_connectors,
+            "hoverConnectors": self.hover_connectors,
+            "hoverValues": self.hover_values,
+            "hoverCards": self.hover_cards,
+            "hoverClippedEnds": self.clipped_ends_cue,
+            "hoverDelay": (self.hover_delay_ms as f64) / 1000.0,
+        })
+    }
+
+    fn hover_lock_json(&self) -> serde_json::Value {
+        match &self.lock_target {
+            None => serde_json::Value::Null,
+            Some(target) => {
+                let mut obj = serde_json::json!({
+                    "locked": true,
+                    "label": self.lock_label(),
+                    "index": self.lock_instance_idx,
+                    "count": self.lock_instances.len(),
+                });
+                match target {
+                    FocusTarget::Card { card_idx } => {
+                        if let Some(c) = self.state.cards.get(*card_idx) {
+                            obj["cardId"] = serde_json::json!(c.id);
+                        }
+                    }
+                    FocusTarget::Prop {
+                        card_idx,
+                        prop,
+                        value,
+                    } => {
+                        if let Some(c) = self.state.cards.get(*card_idx) {
+                            obj["cardId"] = serde_json::json!(c.id);
+                        }
+                        obj["prop"] = serde_json::json!(prop);
+                        obj["value"] = serde_json::json!(value);
+                    }
+                    FocusTarget::Map { slc } => {
+                        obj["slc"] = serde_json::json!(slc);
+                    }
+                    FocusTarget::Connector { .. } => {}
+                }
+                obj
+            }
+        }
+    }
+
+    fn mcp_parse_props(val: &serde_json::Value) -> Result<Vec<Prop>, String> {
+        serde_json::from_value::<Vec<Prop>>(val.clone())
+            .map_err(|e| format!("Invalid props array: {e}"))
+    }
+
+    fn mcp_parse_collections(val: &serde_json::Value) -> Result<Vec<Collection>, String> {
+        serde_json::from_value::<Vec<Collection>>(val.clone())
+            .map_err(|e| format!("Invalid collections array: {e}"))
+    }
+
+    fn mcp_parse_wire(val: &serde_json::Value) -> Result<Option<WireNode>, String> {
+        if val.is_null() {
+            return Ok(None);
+        }
+        serde_json::from_value::<WireNode>(val.clone())
+            .map(Some)
+            .map_err(|e| format!("Invalid wire object: {e}"))
+    }
+
+    fn handle_mcp_call(
+        &mut self,
+        method: &str,
+        params: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let p = params.as_object();
+        let require_edit = |this: &Self| -> Result<(), String> {
+            if !this.modules.is_enabled("edit") {
+                return Err("Edit module is disabled on this desktop board.".to_string());
+            }
+            Ok(())
+        };
+
+        match method {
+            "get_ast" | "export_ast" => Ok(serde_json::json!(state_to_emd_markdown(&self.state))),
+            "get_board_html" => Ok(serde_json::json!(render_state_to_board_html(&self.state))),
+            "list_workflows" => {
+                let list: Vec<_> = self
+                    .state
+                    .wfls
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| {
+                        serde_json::json!({
+                            "wfl": i + 1,
+                            "goal": w.goal,
+                            "start": w.start,
+                            "end": w.end,
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::json!(list))
+            }
+            "list_slices" => {
+                let list: Vec<_> = (1..=self.state.slices)
+                    .map(|slc| {
+                        let st = self
+                            .state
+                            .slice_types
+                            .get(&slc)
+                            .map(|s| s.to_uppercase())
+                            .unwrap_or_else(|| {
+                                if self
+                                    .state
+                                    .cards
+                                    .iter()
+                                    .any(|c| c.slc == slc && c.kind == "com")
+                                {
+                                    "COM".to_string()
+                                } else if self
+                                    .state
+                                    .cards
+                                    .iter()
+                                    .any(|c| c.slc == slc && c.kind == "rmo")
+                                {
+                                    "RMO".to_string()
+                                } else {
+                                    "NAV".to_string()
+                                }
+                            });
+                        let has_err = self
+                            .state
+                            .cards
+                            .iter()
+                            .any(|c| c.slc == slc && c.kind == "err");
+                        let wfl = self
+                            .state
+                            .wfls
+                            .iter()
+                            .position(|w| slc >= w.start && slc <= w.end)
+                            .map(|i| i + 1);
+                        serde_json::json!({
+                            "slc": slc,
+                            "type": st,
+                            "hasErr": has_err,
+                            "wfl": wfl,
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::json!(list))
+            }
+            "list_users" => {
+                let list: Vec<_> = self
+                    .state
+                    .usrs
+                    .iter()
+                    .map(|u| serde_json::json!({ "name": u.name, "lane": u.lane }))
+                    .collect();
+                Ok(serde_json::json!(list))
+            }
+            "list_services" => {
+                let list: Vec<_> = self
+                    .state
+                    .svcs
+                    .iter()
+                    .map(|s| serde_json::json!({ "name": s.name, "lane": s.lane }))
+                    .collect();
+                Ok(serde_json::json!(list))
+            }
+            "list_cards" => {
+                let kind_f = p.and_then(|o| o.get("kind")).and_then(|v| v.as_str()).map(|s| s.to_lowercase());
+                let slc_f = p.and_then(|o| o.get("slc")).and_then(|v| v.as_u64()).map(|n| n as usize);
+                let lane_f = p.and_then(|o| o.get("lane")).and_then(|v| v.as_str()).map(|s| s.to_string());
+                let title_f = p.and_then(|o| o.get("title")).and_then(|v| v.as_str()).map(|s| s.to_lowercase());
+                let list: Vec<_> = self
+                    .state
+                    .cards
+                    .iter()
+                    .filter(|c| {
+                        kind_f.as_ref().is_none_or(|k| &c.kind == k)
+                            && slc_f.is_none_or(|s| c.slc == s)
+                            && lane_f.as_ref().is_none_or(|l| &c.lane == l)
+                            && title_f.as_ref().is_none_or(|t| c.title.to_lowercase().contains(t))
+                    })
+                    .map(|c| {
+                        serde_json::json!({
+                            "id": c.id,
+                            "kind": c.kind.to_uppercase(),
+                            "title": c.title,
+                            "slc": c.slc,
+                            "band": c.band,
+                            "lane": c.lane,
+                            "props": c.props,
+                            "collections": c.collections,
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::json!(list))
+            }
+            "list_joins" => {
+                let list: Vec<_> = self
+                    .state
+                    .joins
+                    .iter()
+                    .map(|j| {
+                        let fc = self.state.card(&j.from_id);
+                        let tc = self.state.card(&j.to_id);
+                        let band = if tc.is_some_and(|c| c.band == "uba") {
+                            "upper"
+                        } else {
+                            "lower"
+                        };
+                        serde_json::json!({
+                            "fromId": j.from_id,
+                            "toId": j.to_id,
+                            "fromSlc": fc.map(|c| c.slc),
+                            "toSlc": tc.map(|c| c.slc),
+                            "fromTitle": fc.map(|c| c.title.as_str()).unwrap_or(""),
+                            "toTitle": tc.map(|c| c.title.as_str()).unwrap_or(""),
+                            "band": band,
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::json!(list))
+            }
+            "get_property_flow" => {
+                let prop_f = p.and_then(|o| o.get("prop")).and_then(|v| v.as_str());
+                let card_f = p.and_then(|o| o.get("cardId")).and_then(|v| v.as_str());
+                let mut nodes = Vec::new();
+                for (ci, c) in self.state.cards.iter().enumerate() {
+                    if let Some(cid) = card_f
+                        && c.id != cid
+                    {
+                        continue;
+                    }
+                    for s in self.prop_graph.card_sites(ci) {
+                        if let Some(pf) = prop_f
+                            && s.prop != pf
+                        {
+                            continue;
+                        }
+                        nodes.push(serde_json::json!({
+                            "cardId": c.id,
+                            "slc": c.slc,
+                            "kind": c.kind.to_uppercase(),
+                            "title": c.title,
+                            "prop": s.prop,
+                            "value": s.value,
+                        }));
+                    }
+                }
+                let joins_json: Vec<_> = self
+                    .state
+                    .joins
+                    .iter()
+                    .map(|j| serde_json::json!({ "fromId": j.from_id, "toId": j.to_id }))
+                    .collect();
+                let maps_json: Vec<_> = self
+                    .state
+                    .maps
+                    .iter()
+                    .map(|m| serde_json::json!({ "slc": m.slc, "text": m.text }))
+                    .collect();
+                Ok(serde_json::json!({
+                    "nodes": nodes,
+                    "joins": joins_json,
+                    "maps": maps_json,
+                }))
+            }
+            "analyze_board" => {
+                let report = analyze_board(&self.state);
+                Ok(serde_json::json!({
+                    "ok": report.issues.is_empty(),
+                    "issueCount": report.issues.len(),
+                    "issues": report.issues,
+                }))
+            }
+            "get_view_prefs" => Ok(self.view_prefs_json()),
+            "set_view_prefs" => {
+                let mut relayout = false;
+                if let Some(o) = p {
+                    if let Some(t) = o.get("theme").and_then(|v| v.as_str()) {
+                        self.theme_mode = match t {
+                            "light" => ThemeMode::Light,
+                            "dark" => ThemeMode::Dark,
+                            _ => ThemeMode::System,
+                        };
+                    }
+                    if let Some(s) = o.get("scale").and_then(|v| v.as_f64()) {
+                        self.config.scale = (s as f32).clamp(0.2, 3.0);
+                        relayout = true;
+                    }
+                    if let Some(f) = o.get("fade").and_then(|v| v.as_f64()) {
+                        self.focus_fade = (f as f32).clamp(0.0, 1.0);
+                    }
+                    if let Some(t) = o.get("tile").and_then(|v| v.as_f64()) {
+                        self.config.tile = (t as f32).clamp(4.0, 32.0);
+                        relayout = true;
+                    }
+                    if let Some(u) = o.get("usrSpace").and_then(|v| v.as_f64()) {
+                        self.config.uba_row_h = (u as f32).clamp(48.0, 160.0);
+                        relayout = true;
+                    }
+                    if let Some(m) = o.get("mergedConnectors").and_then(|v| v.as_bool()) {
+                        self.config.merged_connectors = m;
+                        relayout = true;
+                    }
+                    if let Some(b) = o.get("hoverConnectors").and_then(|v| v.as_bool()) {
+                        self.hover_connectors = b;
+                    }
+                    if let Some(b) = o.get("hoverValues").and_then(|v| v.as_bool()) {
+                        self.hover_values = b;
+                    }
+                    if let Some(b) = o.get("hoverCards").and_then(|v| v.as_bool()) {
+                        self.hover_cards = b;
+                    }
+                    if let Some(b) = o.get("hoverClippedEnds").and_then(|v| v.as_bool()) {
+                        self.clipped_ends_cue = b;
+                    }
+                    if let Some(d) = o.get("hoverDelay").and_then(|v| v.as_f64()) {
+                        self.hover_delay_ms = ((d * 1000.0).round() as i64).clamp(0, 5000) as u32;
+                    }
+                }
+                if relayout {
+                    self.recompute_layout();
+                }
+                cx.notify();
+                Ok(self.view_prefs_json())
+            }
+            "get_hover_lock" => Ok(self.hover_lock_json()),
+            "set_hover_lock" => {
+                if p.and_then(|o| o.get("clear")).and_then(|v| v.as_bool()) == Some(true) {
+                    self.clear_lock(cx);
+                    return Ok(serde_json::Value::Null);
+                }
+                if let Some(slc) = p.and_then(|o| o.get("slc")).and_then(|v| v.as_u64()) {
+                    self.toggle_lock(FocusTarget::Map { slc: slc as usize }, cx);
+                    return Ok(self.hover_lock_json());
+                }
+                if let Some(cid) = p.and_then(|o| o.get("cardId")).and_then(|v| v.as_str()) {
+                    let &ci = self
+                        .state
+                        .card_by_id
+                        .get(cid)
+                        .ok_or_else(|| format!("Card not found: {cid}"))?;
+                    if let Some(prop) = p.and_then(|o| o.get("prop")).and_then(|v| v.as_str()) {
+                        let val = p
+                            .and_then(|o| o.get("value"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        self.toggle_lock(
+                            FocusTarget::Prop {
+                                card_idx: ci,
+                                prop: prop.to_string(),
+                                value: val,
+                            },
+                            cx,
+                        );
+                    } else {
+                        self.toggle_lock(FocusTarget::Card { card_idx: ci }, cx);
+                    }
+                    return Ok(self.hover_lock_json());
+                }
+                Err("Specify clear, cardId, or slc.".to_string())
+            }
+            "focus_locked_instance" => {
+                let dir = p
+                    .and_then(|o| o.get("dir"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(1) as isize;
+                self.step_lock_instance(dir, cx);
+                Ok(self.hover_lock_json())
+            }
+            "open_rmo_replayer" => {
+                if p.and_then(|o| o.get("close")).and_then(|v| v.as_bool()) == Some(true) {
+                    self.active_replay = None;
+                    cx.notify();
+                    return Ok(serde_json::json!({ "open": false }));
+                }
+                let cid = p
+                    .and_then(|o| o.get("cardId"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("cardId is required")?;
+                let &ci = self
+                    .state
+                    .card_by_id
+                    .get(cid)
+                    .ok_or_else(|| format!("Card not found: {cid}"))?;
+                self.open_rmo_replay(ci, cx);
+                let step = self.active_replay.as_ref().map(|r| r.step_idx);
+                Ok(serde_json::json!({
+                    "open": self.active_replay.is_some(),
+                    "cardId": cid,
+                    "step": step,
+                }))
+            }
+            "seek_rmo_replayer" => {
+                let step = p
+                    .and_then(|o| o.get("step"))
+                    .and_then(|v| v.as_u64())
+                    .ok_or("step is required")? as usize;
+                self.seek_replay_step(step, cx);
+                Ok(serde_json::json!({
+                    "open": self.active_replay.is_some(),
+                    "step": self.active_replay.as_ref().map(|r| r.step_idx),
+                }))
+            }
+            "scroll_connector_end" => {
+                let cid = p
+                    .and_then(|o| o.get("cardId"))
+                    .and_then(|v| v.as_str())
+                    .or_else(|| p.and_then(|o| o.get("toId")).and_then(|v| v.as_str()))
+                    .or_else(|| p.and_then(|o| o.get("fromId")).and_then(|v| v.as_str()))
+                    .ok_or("cardId, fromId, or toId required")?;
+                let &ci = self
+                    .state
+                    .card_by_id
+                    .get(cid)
+                    .ok_or_else(|| format!("Card not found: {cid}"))?;
+                self.center_on_card(ci);
+                cx.notify();
+                Ok(serde_json::json!({ "scrolled": true, "cardId": cid }))
+            }
+            "edit_set_board_title" => {
+                require_edit(self)?;
+                let title = p
+                    .and_then(|o| o.get("title"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("title is required")?
+                    .to_string();
+                self.append_events(vec![BoardEvent::BoardTitleSet { title: title.clone() }], cx);
+                Ok(serde_json::json!({ "title": title }))
+            }
+            "edit_add_workflow" => {
+                require_edit(self)?;
+                let goal = p
+                    .and_then(|o| o.get("goal"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("New workflow")
+                    .to_string();
+                let next_slc = self.state.slices + 1;
+                self.append_events(vec![BoardEvent::WorkflowAdded { goal: goal.clone() }], cx);
+                Ok(serde_json::json!({ "slc": next_slc, "goal": goal }))
+            }
+            "edit_rename_workflow" => {
+                require_edit(self)?;
+                let wfl_index = p
+                    .and_then(|o| o.get("wflIndex"))
+                    .and_then(|v| v.as_u64())
+                    .ok_or("wflIndex is required")? as usize;
+                let goal = p
+                    .and_then(|o| o.get("goal"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("goal is required")?
+                    .to_string();
+                if wfl_index >= self.state.wfls.len() {
+                    return Err(format!("Workflow index {wfl_index} out of bounds"));
+                }
+                self.append_events(
+                    vec![BoardEvent::WorkflowRenamed {
+                        wfl_index,
+                        goal: goal.clone(),
+                    }],
+                    cx,
+                );
+                Ok(serde_json::json!({ "wflIndex": wfl_index, "goal": goal }))
+            }
+            "edit_add_user" => {
+                require_edit(self)?;
+                let name = p
+                    .and_then(|o| o.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("name is required")?
+                    .to_string();
+                self.append_events(
+                    vec![BoardEvent::UserAdded {
+                        name: name.clone(),
+                        lane: None,
+                    }],
+                    cx,
+                );
+                Ok(serde_json::json!({ "name": name }))
+            }
+            "edit_add_service" => {
+                require_edit(self)?;
+                let name = p
+                    .and_then(|o| o.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("name is required")?
+                    .to_string();
+                self.append_events(
+                    vec![BoardEvent::ServiceAdded {
+                        name: name.clone(),
+                        lane: None,
+                    }],
+                    cx,
+                );
+                Ok(serde_json::json!({ "name": name }))
+            }
+            "edit_rename_lane" => {
+                require_edit(self)?;
+                let band = p
+                    .and_then(|o| o.get("band"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_lowercase())
+                    .ok_or("band ('usr'|'svc') is required")?;
+                let lane = p
+                    .and_then(|o| o.get("lane"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("lane is required")?
+                    .to_string();
+                let name = p
+                    .and_then(|o| o.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("name is required")?
+                    .to_string();
+                self.append_events(
+                    vec![BoardEvent::LaneRenamed {
+                        band: band.clone(),
+                        lane: lane.clone(),
+                        name: name.clone(),
+                    }],
+                    cx,
+                );
+                Ok(serde_json::json!({ "band": band, "lane": lane, "name": name }))
+            }
+            "edit_add_slice" => {
+                require_edit(self)?;
+                let wfl_idx = p
+                    .and_then(|o| o.get("wflIndex"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize);
+                let at = p
+                    .and_then(|o| o.get("at"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize);
+                if let Some(pos) = at
+                    && self.state.is_pro_seam(pos)
+                {
+                    return Err("Cannot insert a slice between halves of a locked PRO unit.".to_string());
+                }
+                let st = p
+                    .and_then(|o| o.get("type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("blank")
+                    .to_lowercase();
+                let insert_at = at.unwrap_or(self.state.slices + 1);
+                self.add_typed_slice(wfl_idx, &st, at, cx);
+                if st == "pro" {
+                    Ok(serde_json::json!({ "slc": insert_at, "rightSlc": insert_at + 1, "type": st }))
+                } else {
+                    Ok(serde_json::json!({ "slc": insert_at, "type": st }))
+                }
+            }
+            "edit_remove_slice" => {
+                require_edit(self)?;
+                let slc = p
+                    .and_then(|o| o.get("slc"))
+                    .and_then(|v| v.as_u64())
+                    .ok_or("slc is required")? as usize;
+                self.append_events(vec![BoardEvent::SliceRemoved { slc }], cx);
+                Ok(serde_json::json!({ "removedSlc": slc }))
+            }
+            "edit_add_card" => {
+                require_edit(self)?;
+                let slc = p
+                    .and_then(|o| o.get("slc"))
+                    .and_then(|v| v.as_u64())
+                    .ok_or("slc is required")? as usize;
+                let kind = p
+                    .and_then(|o| o.get("kind"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("kind is required")?
+                    .to_lowercase();
+                let title = p
+                    .and_then(|o| o.get("title"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("title is required")?
+                    .to_string();
+                let band = p
+                    .and_then(|o| o.get("band"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| {
+                        if kind == "scr" || kind == "pro" {
+                            "uba".to_string()
+                        } else if kind == "evt" || kind == "err" {
+                            "lba".to_string()
+                        } else {
+                            "mba".to_string()
+                        }
+                    });
+                let lane = p
+                    .and_then(|o| o.get("lane"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let mut reserved = HashSet::new();
+                let id = p
+                    .and_then(|o| o.get("id"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| self.unique_card_id_with(&kind, &title, &mut reserved));
+                let props = match p.and_then(|o| o.get("props")) {
+                    Some(v) => Self::mcp_parse_props(v)?,
+                    None => Vec::new(),
+                };
+                let collections = match p.and_then(|o| o.get("collections")) {
+                    Some(v) => Self::mcp_parse_collections(v)?,
+                    None => Vec::new(),
+                };
+                let wire = match p.and_then(|o| o.get("wire")) {
+                    Some(v) => Self::mcp_parse_wire(v)?,
+                    None => None,
+                };
+                self.append_events(
+                    vec![BoardEvent::CardAdded {
+                        id: Some(id.clone()),
+                        slc: Some(slc),
+                        band: Some(band.clone()),
+                        lane: lane.clone(),
+                        kind: Some(kind.clone()),
+                        title: title.clone(),
+                        props,
+                        collections,
+                        wire,
+                        emd_gwt_id: None,
+                    }],
+                    cx,
+                );
+                Ok(serde_json::json!({
+                    "id": id,
+                    "slc": slc,
+                    "band": band,
+                    "lane": lane.unwrap_or_default(),
+                    "kind": kind,
+                    "title": title,
+                }))
+            }
+            "edit_update_card" => {
+                require_edit(self)?;
+                let card_id = p
+                    .and_then(|o| o.get("cardId"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("cardId is required")?
+                    .to_string();
+                if self.state.card(&card_id).is_none() {
+                    return Err(format!("Card not found: {card_id}"));
+                }
+                let mut evs = Vec::new();
+                if let Some(o) = p {
+                    if let Some(title) = o.get("title").and_then(|v| v.as_str()) {
+                        evs.push(BoardEvent::CardRenamed {
+                            card_id: card_id.clone(),
+                            title: title.to_string(),
+                        });
+                    }
+                    if let Some(lane) = o.get("lane").and_then(|v| v.as_str()) {
+                        evs.push(BoardEvent::CardMovedLane {
+                            card_id: card_id.clone(),
+                            lane: lane.to_string(),
+                        });
+                    }
+                    if let Some(props_val) = o.get("props") {
+                        evs.push(BoardEvent::CardPropsSet {
+                            card_id: card_id.clone(),
+                            props: Self::mcp_parse_props(props_val)?,
+                        });
+                    }
+                    if let Some(cols_val) = o.get("collections") {
+                        evs.push(BoardEvent::CardCollectionsSet {
+                            card_id: card_id.clone(),
+                            collections: Self::mcp_parse_collections(cols_val)?,
+                        });
+                    }
+                    if let Some(wire_val) = o.get("wire") {
+                        evs.push(BoardEvent::ScreenWireSet {
+                            card_id: card_id.clone(),
+                            wire: Self::mcp_parse_wire(wire_val)?,
+                        });
+                    }
+                }
+                if evs.is_empty() {
+                    return Err("No update fields provided.".to_string());
+                }
+                let count = evs.len();
+                self.append_events(evs, cx);
+                Ok(serde_json::json!({ "cardId": card_id, "updatedEvents": count }))
+            }
+            "edit_remove_card" => {
+                require_edit(self)?;
+                let card_id = p
+                    .and_then(|o| o.get("cardId"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("cardId is required")?
+                    .to_string();
+                if self.state.card(&card_id).is_none() {
+                    return Err(format!("Card not found: {card_id}"));
+                }
+                self.append_events(vec![BoardEvent::CardRemoved { card_id: card_id.clone() }], cx);
+                Ok(serde_json::json!({ "removedCardId": card_id }))
+            }
+            "edit_add_join" => {
+                require_edit(self)?;
+                let from_id = p
+                    .and_then(|o| o.get("fromId"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("fromId is required")?
+                    .to_string();
+                let to_id = p
+                    .and_then(|o| o.get("toId"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("toId is required")?
+                    .to_string();
+                if self.state.card(&to_id).is_some_and(|c| c.kind == "rmo") {
+                    self.state.can_join_evt_to_rmo(&from_id, &to_id)?;
+                }
+                self.append_events(
+                    vec![BoardEvent::JoinAdded {
+                        from_id: from_id.clone(),
+                        to_id: to_id.clone(),
+                    }],
+                    cx,
+                );
+                Ok(serde_json::json!({ "fromId": from_id, "toId": to_id }))
+            }
+            "edit_set_joins" => {
+                require_edit(self)?;
+                let target_id = p
+                    .and_then(|o| o.get("targetId"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("targetId is required")?
+                    .to_string();
+                let source_ids: Vec<String> = p
+                    .and_then(|o| o.get("sourceIds"))
+                    .and_then(|v| v.as_array())
+                    .ok_or("sourceIds array is required")?
+                    .iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+                if self.state.card(&target_id).is_some_and(|c| c.kind == "rmo") {
+                    let mut svc_lanes = HashSet::new();
+                    for sid in &source_ids {
+                        if let Some(c) = self.state.card(sid)
+                            && c.kind == "evt"
+                            && !c.lane.is_empty()
+                        {
+                            svc_lanes.insert(c.lane.clone());
+                        }
+                    }
+                    if svc_lanes.len() > 1 {
+                        return Err("RMOs may only project EVTs from one SVC; use a PRO unit to cross services.".to_string());
+                    }
+                }
+                self.append_events(
+                    vec![BoardEvent::JoinsSet {
+                        target_id: target_id.clone(),
+                        source_ids: source_ids.clone(),
+                    }],
+                    cx,
+                );
+                Ok(serde_json::json!({ "targetId": target_id, "sourceIds": source_ids }))
+            }
+            "edit_add_map" => {
+                require_edit(self)?;
+                let slc = p
+                    .and_then(|o| o.get("slc"))
+                    .and_then(|v| v.as_u64())
+                    .ok_or("slc is required")? as usize;
+                let text = p
+                    .and_then(|o| o.get("text"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("text is required")?
+                    .to_string();
+                self.append_events(
+                    vec![BoardEvent::MapAdded {
+                        slc,
+                        text: text.clone(),
+                    }],
+                    cx,
+                );
+                Ok(serde_json::json!({ "slc": slc, "text": text }))
+            }
+            other => Err(format!("Unknown MCP method: {other}")),
+        }
     }
 }

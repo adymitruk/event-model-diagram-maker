@@ -646,29 +646,8 @@
         '<li><strong>Hover</strong> a card, connector piece (tile/shaft — not empty gap), or property value to keep that path lit. A value isolates that example (same name and value) across COM / EVT / RMO / SCR, including carried-forward screen fields; MAP renames still follow. On a COM slice, lighting the COM→EVT write also lights the SCR↔COM upper shaft in that column. On a horizontal connector, if either end is off-screen, a title chip appears left or right of the pointer (toggle with <strong>Off-screen ends</strong> in Settings).</li>' +
         '<li><strong>Lock</strong> — click the hovered value, card, or MAP. The top-right padlock bar names what is locked; ‹ › centers other instances without changing the label. Release with the padlock, click elsewhere, or Escape. Connectors never lock (click only scrolls clipped ends into view).</li>' +
         '<li><strong>RMO replayer</strong> — hover an MBA RMO for a replay control; click opens a floating EVT tape pinned beside that card. Wheel or drag free-scrolls the tape with momentum under a fixed pin. Click a step or Arrow Up/Down to seek.</li>' +
-        '<li><strong>Settings (gear)</strong> — theme (System / Light / Dark), scale, fade, connector tile size, hover delay (0–5s), hover toggles, and modules. <strong>AST</strong> opens the read-only Markdown AST viewer with copy and download; <strong>↗ Export</strong> copies native payloads for Lucidchart, Google Drawings, Miro, draw.io, Excalidraw, Mermaid, and SVG.</li>' +
-        '</ul>' +
-        '<h3>MCP actions</h3>' +
-        '<p class="emd-help-note">Tools exposed by <code>modules/mcp</code> (live bridge via <code>window.emd</code> or offline on <code>.emd.html</code> files).</p>' +
-        '<ul class="emd-help-mcp">' +
-        '<li><code>export_ast</code> — return / download <code>EMD.md</code> for the current board</li>' +
-        '<li><code>set_view_prefs</code> — scale, fade, tile size, hover delay, highlight toggles, theme</li>' +
-        '<li><code>set_hover_lock</code> — lock or clear a hovered value, card, or MAP</li>' +
-        '<li><code>focus_locked_instance</code> — step ‹ › among locked instances</li>' +
-        '<li><code>open_rmo_replayer</code> / <code>seek_rmo_replayer</code> — open or seek an MBA RMO history tape</li>' +
-        '<li><code>scroll_connector_end</code> — bring a clipped connector end into view</li>' +
-        '</ul>' +
-        '<h3>MCP reports</h3>' +
-        '<ul class="emd-help-mcp">' +
-        '<li><code>get_ast</code> — full <code>EMD.md</code> AST for the drawing</li>' +
-        '<li><code>get_board_html</code> — current <code>main.emd</code> markup</li>' +
-        '<li><code>list_workflows</code> / <code>list_slices</code> — WFL goals and slice types</li>' +
-        '<li><code>list_users</code> / <code>list_services</code> — UBA and LBA lanes</li>' +
-        '<li><code>list_cards</code> — SCR / PRO / COM / RMO / EVT / ERR by slice</li>' +
-        '<li><code>list_joins</code> — <code>data-joins</code> pairs with titles and slice indices</li>' +
-        '<li><code>get_property_flow</code> — value travel graph (same-name / MAP paths)</li>' +
-        '<li><code>get_view_prefs</code> — current Settings values</li>' +
-        '<li><code>get_hover_lock</code> — what is locked, if anything</li>' +
+        '<li><strong>Settings (gear)</strong> — theme (System / Light / Dark), scale, fade, connector tile size, USR lane space, merged connectors, hover delay (0–5s), hover toggles, and modules. <strong>AST</strong> opens the read-only Markdown AST viewer with copy and download.</li>' +
+        '<li><strong>Modules</strong> — optional capabilities live in <strong>Settings → Modules</strong>. Click <strong>?</strong> beside any module to see what it does and which modules it requires.</li>' +
         '</ul>';
 
       document.body.appendChild(headerBar);
@@ -728,7 +707,7 @@
             const ref = document.querySelector('script[src*="settings.js"]')?.src;
             if (ref) {
               const s = document.createElement('script');
-              s.src = new URL('ast.js?v=ast2', ref).href;
+              s.src = new URL('ast.js?v=mod3', ref).href;
               s.dataset.emdAst = '1';
               s.addEventListener('load', openLoaded, { once: true });
               document.head.appendChild(s);
@@ -905,29 +884,36 @@
   (function loadSiblings() {
     const src = document.currentScript && document.currentScript.src;
     if (!src) return;
-    if (!window.emdBuilder && !document.querySelector('script[data-emd-builder], script[src*="builder.js"]')) {
-      const builderScript = document.createElement('script');
-      builderScript.src = new URL('builder.js?v=ast2', src).href;
-      builderScript.dataset.emdBuilder = '1';
-      document.head.appendChild(builderScript);
+    function inject() {
+      if (!window.emdBuilder && !document.querySelector('script[data-emd-builder], script[src*="builder.js"]')) {
+        const builderScript = document.createElement('script');
+        builderScript.src = new URL('builder.js?v=mod3', src).href;
+        builderScript.dataset.emdBuilder = '1';
+        document.head.appendChild(builderScript);
+      }
+      if (!window.emdAst && !document.querySelector('script[data-emd-ast], script[src*="ast.js"]')) {
+        const astScript = document.createElement('script');
+        astScript.src = new URL('ast.js?v=mod3', src).href;
+        astScript.dataset.emdAst = '1';
+        document.head.appendChild(astScript);
+      }
+      if (!window.emdCompile && !document.querySelector('script[data-emd-compile], script[src*="compile.js"]')) {
+        const compileScript = document.createElement('script');
+        compileScript.src = new URL('compile.js?v=mod3', src).href;
+        compileScript.dataset.emdCompile = '1';
+        document.head.appendChild(compileScript);
+      }
+      if (!window.emdModules && !document.querySelector('script[data-emd-modules], script[src*="modules.js"]')) {
+        const modScript = document.createElement('script');
+        modScript.src = new URL('modules.js?v=mod3', src).href;
+        modScript.dataset.emdModules = '1';
+        document.head.appendChild(modScript);
+      }
     }
-    if (!window.emdAst && !document.querySelector('script[data-emd-ast], script[src*="ast.js"]')) {
-      const astScript = document.createElement('script');
-      astScript.src = new URL('ast.js?v=ast2', src).href;
-      astScript.dataset.emdAst = '1';
-      document.head.appendChild(astScript);
-    }
-    if (!window.emdCompile && !document.querySelector('script[data-emd-compile], script[src*="compile.js"]')) {
-      const compileScript = document.createElement('script');
-      compileScript.src = new URL('compile.js?v=ast2', src).href;
-      compileScript.dataset.emdCompile = '1';
-      document.head.appendChild(compileScript);
-    }
-    if (!window.emdModules && !document.querySelector('script[data-emd-modules], script[src*="modules.js"]')) {
-      const modScript = document.createElement('script');
-      modScript.src = new URL('modules.js?v=ast2', src).href;
-      modScript.dataset.emdModules = '1';
-      document.head.appendChild(modScript);
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', inject, { once: true });
+    } else {
+      inject();
     }
   })();
 

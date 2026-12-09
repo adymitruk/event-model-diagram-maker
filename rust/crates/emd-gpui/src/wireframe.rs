@@ -220,6 +220,7 @@ struct WireRenderCtx<'a, 'b, V, H, C> {
     has_explicit_props: bool,
     hot_sites: Option<&'a HashSet<(usize, String, String)>>,
     err_props: Option<&'a HashSet<(String, String)>>,
+    error_sites: Option<&'a HashSet<(usize, String, String)>>,
     next_id: usize,
     cx: &'a mut Context<'b, V>,
     on_hover_prop: H,
@@ -266,10 +267,19 @@ where
         let is_hot = self
             .hot_sites
             .is_some_and(|set| set.contains(&(self.card_idx, prop.clone(), val.clone())));
+        let is_err = self
+            .error_sites
+            .is_some_and(|set| set.contains(&(self.card_idx, prop.clone(), val.clone())));
         let dimmed = self.hot_sites.is_some() && !is_hot;
 
         let mut styled = el
-            .when(is_hot, |d| d.bg(prop_hot_bg()))
+            .when(is_err, |d| {
+                d.bg(gpui_kit::hsla(0.0, 0.85, 0.55, 0.2))
+                    .border_1()
+                    .border_color(gpui_kit::hsla(0.0, 0.78, 0.52, 0.95))
+                    .text_color(gpui_kit::hsla(0.0, 0.78, 0.52, 1.0))
+            })
+            .when(is_hot && !is_err, |d| d.bg(prop_hot_bg()))
             .when(dimmed, |d| d.opacity(0.35));
 
         if self.interactive {
@@ -557,6 +567,7 @@ pub fn render_wireframe_interactive<V: Render + 'static>(
     interactive: bool,
     hot_sites: Option<&HashSet<(usize, String, String)>>,
     err_props: Option<&HashSet<(String, String)>>,
+    error_sites: Option<&HashSet<(usize, String, String)>>,
     cx: &mut Context<V>,
     on_hover_prop: impl Fn(&mut V, bool, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
     on_click_prop: impl Fn(&mut V, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
@@ -568,6 +579,7 @@ pub fn render_wireframe_interactive<V: Render + 'static>(
         has_explicit_props: has_explicit,
         hot_sites,
         err_props,
+        error_sites,
         next_id: 0,
         cx,
         on_hover_prop,

@@ -1,3 +1,4 @@
+pub mod analyzer;
 pub mod ast;
 pub mod events;
 pub mod export;
@@ -8,6 +9,7 @@ pub mod state;
 pub mod store;
 pub mod trace;
 
+pub use analyzer::{AnalysisIssue, AnalysisReport, analyze_board};
 pub use ast::state_to_emd_markdown;
 pub use events::{
     BoardEvent, Collection, GwtCard, Prop, StoredEvent, TableCell, WireNode, describe_event,
