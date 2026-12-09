@@ -5,9 +5,10 @@ use crate::connectors_view::{
     paint_pro_gear_full, paint_pro_gear_half_dock, paint_vertical_riser, paint_wfl_arrow,
 };
 use crate::popovers::{
-    AstAction, AstViewerState, ExportAction, SettingsAction, SettingsViewData,
+    AstAction, AstViewerState, ExportAction, MergePopoutItem, SettingsAction, SettingsViewData,
     collect_clipped_cues, render_ast_popover, render_clipped_end_cues, render_export_popover,
-    render_help_popover, render_settings_popover, render_unlock_bar, word_bounds_at,
+    render_help_popover, render_merge_popout, render_settings_popover, render_unlock_bar,
+    word_bounds_at,
 };
 use crate::rmo_scrubber::{
     ActiveReplay, paint_clock_icon, render_card_data_body_interactive, render_rmo_scrubber,
@@ -139,6 +140,14 @@ enum ScrubTrackKind {
     Popover,
 }
 
+#[derive(Clone)]
+struct MergePopoutState {
+    join_idxs: Vec<usize>,
+    anchor: (f32, f32),
+    hovered_join: Option<usize>,
+    pointer_in_popout: bool,
+}
+
 pub struct EmdBoardView {
     #[cfg(not(target_arch = "wasm32"))]
     store: Option<FlatFileEventStore>,
@@ -193,6 +202,8 @@ pub struct EmdBoardView {
     hover_card_raw: Option<usize>,
     hover_gen: u64,
     hover_pointer: (f32, f32),
+    merge_popout: Option<MergePopoutState>,
+    merge_popout_gen: u64,
     last_revealed_end: HashMap<Vec<usize>, usize>,
     panning: bool,
     pan_last: (f32, f32),
@@ -301,6 +312,8 @@ impl EmdBoardView {
             hover_card_raw: None,
             hover_gen: 0,
             hover_pointer: (0.0, 0.0),
+            merge_popout: None,
+            merge_popout_gen: 0,
             last_revealed_end: HashMap::new(),
             panning: false,
             pan_last: (0.0, 0.0),
@@ -1216,6 +1229,36 @@ impl EmdBoardView {
         self.hover_target = None;
         self.hover_card_raw = None;
         self.hover_gen = self.hover_gen.wrapping_add(1);
+        self.merge_popout = None;
+        self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
+    }
+
+    fn schedule_close_merge_popout(&mut self, cx: &mut Context<Self>) {
+        if self.merge_popout.is_none() {
+            return;
+        }
+        self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
+        let gen_id = self.merge_popout_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(180))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.merge_popout_gen == gen_id
+                    && !this
+                        .merge_popout
+                        .as_ref()
+                        .is_some_and(|p| p.pointer_in_popout)
+                {
+                    this.merge_popout = None;
+                    if matches!(this.hover_target, Some(FocusTarget::Connector { .. })) {
+                        this.hover_target = None;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn schedule_hover(&mut self, target: Option<FocusTarget>, cx: &mut Context<Self>) {
@@ -1457,10 +1500,38 @@ impl EmdBoardView {
         {
             return;
         }
+        if self
+            .merge_popout
+            .as_ref()
+            .is_some_and(|p| p.pointer_in_popout)
+        {
+            return;
+        }
         let board_x = pos_x + self.scroll_x;
         let board_y = pos_y + self.scroll_y;
         let tol = (self.config.tile * 0.6).max(6.0);
         if let Some(hit) = band.hit_test(board_x, board_y, tol) {
+            if self.config.merged_connectors && hit.join_idxs.len() >= 2 && self.lock_target.is_none() {
+                self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
+                let mut sorted_jids = hit.join_idxs.clone();
+                sorted_jids.sort_unstable();
+                sorted_jids.dedup();
+                let same_pop = self
+                    .merge_popout
+                    .as_ref()
+                    .is_some_and(|p| p.join_idxs == sorted_jids);
+                if !same_pop {
+                    self.merge_popout = Some(MergePopoutState {
+                        join_idxs: sorted_jids,
+                        anchor: (pos_x, pos_y),
+                        hovered_join: None,
+                        pointer_in_popout: false,
+                    });
+                }
+            } else {
+                self.merge_popout = None;
+                self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
+            }
             let next = FocusTarget::Connector {
                 join_idxs: hit.join_idxs,
                 is_horizontal: hit.is_horizontal,
@@ -1472,6 +1543,8 @@ impl EmdBoardView {
             } else {
                 self.schedule_hover(Some(next), cx);
             }
+        } else if self.merge_popout.is_some() {
+            self.schedule_close_merge_popout(cx);
         } else if matches!(self.hover_target, Some(FocusTarget::Connector { .. })) {
             self.schedule_hover(None, cx);
         }
@@ -1709,6 +1782,22 @@ impl EmdBoardView {
             }
             SettingsAction::TileSet(v) => {
                 self.config.tile = v.clamp(4.0, 32.0);
+                self.recompute_layout();
+                cx.notify();
+            }
+            SettingsAction::UbaRowHDelta(d) => {
+                self.config.uba_row_h = (self.config.uba_row_h + d).clamp(48.0, 160.0);
+                self.recompute_layout();
+                cx.notify();
+            }
+            SettingsAction::UbaRowHSet(v) => {
+                self.config.uba_row_h = v.clamp(48.0, 160.0);
+                self.recompute_layout();
+                cx.notify();
+            }
+            SettingsAction::ToggleMergedConnectors => {
+                self.config.merged_connectors = !self.config.merged_connectors;
+                self.clear_hover_state();
                 self.recompute_layout();
                 cx.notify();
             }
@@ -2727,21 +2816,25 @@ impl EmdBoardView {
             if !filter.active {
                 return 1.0;
             }
-            let lit = self.state.cards.iter().enumerate().any(|(i, c)| {
-                c.slc == slc
-                    && (c.band == "uba" || c.band == "mba")
-                    && filter.active_cards.contains(i)
+            let has_uba = self.state.cards.iter().enumerate().any(|(i, c)| {
+                c.slc == slc && c.band == "uba" && filter.active_cards.contains(i)
             });
-            if lit { 1.0 } else { self.focus_fade }
+            let has_mba = self.state.cards.iter().enumerate().any(|(i, c)| {
+                c.slc == slc && c.band == "mba" && filter.active_cards.contains(i)
+            });
+            if has_uba && has_mba { 1.0 } else { self.focus_fade }
         };
         let lower_corridor_alpha = |slc: usize| -> f32 {
             if !filter.active {
                 return 1.0;
             }
-            let lit = self.state.cards.iter().enumerate().any(|(i, c)| {
+            let has_com = self.state.cards.iter().enumerate().any(|(i, c)| {
                 c.slc == slc && c.band == "mba" && c.kind == "com" && filter.active_cards.contains(i)
             });
-            if lit { 1.0 } else { self.focus_fade }
+            let has_lba = self.state.cards.iter().enumerate().any(|(i, c)| {
+                c.slc == slc && c.band == "lba" && filter.active_cards.contains(i)
+            });
+            if has_com && has_lba { 1.0 } else { self.focus_fade }
         };
 
         // Slice headers + WFL spans (sticky Y at top = 0)
@@ -5330,6 +5423,8 @@ impl EmdBoardView {
                     theme_mode: self.theme_mode,
                     scale: self.config.scale,
                     tile: self.config.tile,
+                    uba_row_h: self.config.uba_row_h,
+                    merged_connectors: self.config.merged_connectors,
                     focus_fade: self.focus_fade,
                     hover_connectors: self.hover_connectors,
                     hover_values: self.hover_values,
@@ -5666,8 +5761,12 @@ impl Render for EmdBoardView {
                 .h(px(upper_h))
                 .when(conn_hover_active, |d| d.cursor_pointer())
                 .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                    if !*hovered && matches!(this.hover_target, Some(FocusTarget::Connector { .. })) {
-                        this.schedule_hover(None, cx);
+                    if !*hovered {
+                        if this.merge_popout.is_some() {
+                            this.schedule_close_merge_popout(cx);
+                        } else if matches!(this.hover_target, Some(FocusTarget::Connector { .. })) {
+                            this.schedule_hover(None, cx);
+                        }
                     }
                 }))
                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _window, cx| {
@@ -5719,8 +5818,12 @@ impl Render for EmdBoardView {
                 .h(px(lower_h))
                 .when(conn_hover_active, |d| d.cursor_pointer())
                 .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
-                    if !*hovered && matches!(this.hover_target, Some(FocusTarget::Connector { .. })) {
-                        this.schedule_hover(None, cx);
+                    if !*hovered {
+                        if this.merge_popout.is_some() {
+                            this.schedule_close_merge_popout(cx);
+                        } else if matches!(this.hover_target, Some(FocusTarget::Connector { .. })) {
+                            this.schedule_hover(None, cx);
+                        }
                     }
                 }))
                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _window, cx| {
@@ -5764,7 +5867,20 @@ impl Render for EmdBoardView {
             slice_elements.push(lower_el);
         }
 
+        let hide_multi_cues = self
+            .merge_popout
+            .as_ref()
+            .is_some_and(|p| p.hovered_join.is_none());
+        let cue_pointer = if self.merge_popout.is_some() {
+            (
+                self.last_window_mouse_x,
+                (self.last_window_mouse_y - self.header_offset_y()).max(0.0),
+            )
+        } else {
+            self.hover_pointer
+        };
         let clipped_cues_overlay = if self.clipped_ends_cue
+            && !hide_multi_cues
             && self.lock_target.is_none()
             && !self.editing
             && self.active_replay.is_none()
@@ -5778,7 +5894,7 @@ impl Render for EmdBoardView {
                 &self.state,
                 &self.layout,
                 join_idxs,
-                self.hover_pointer.0,
+                cue_pointer.0,
                 ox,
                 oy,
                 self.viewport_w,
@@ -5786,7 +5902,93 @@ impl Render for EmdBoardView {
                 self.layout.config.lane_gutter,
                 self.layout.config.wfl_h,
             );
-            render_clipped_end_cues(&cues, self.hover_pointer, self.viewport_w, self.viewport_h)
+            render_clipped_end_cues(&cues, cue_pointer, self.viewport_w, self.viewport_h)
+        } else {
+            None
+        };
+
+        let merge_popout_overlay = if !self.editing
+            && self.lock_target.is_none()
+            && self.active_replay.is_none()
+            && !self.has_menu_dialog_open()
+            && let Some(pop) = &self.merge_popout
+        {
+            let mut items: Vec<MergePopoutItem> = pop
+                .join_idxs
+                .iter()
+                .filter_map(|&jid| {
+                    let j = self.state.joins.get(jid)?;
+                    let fc = self
+                        .state
+                        .card_by_id
+                        .get(&j.from_id)
+                        .and_then(|&i| self.state.cards.get(i))?;
+                    let tc = self
+                        .state
+                        .card_by_id
+                        .get(&j.to_id)
+                        .and_then(|&i| self.state.cards.get(i))?;
+                    Some(MergePopoutItem {
+                        join_idx: jid,
+                        from_slc: fc.slc,
+                        from_kind: fc.kind.clone(),
+                        from_title: if fc.title.trim().is_empty() {
+                            fc.kind.to_uppercase()
+                        } else {
+                            fc.title.clone()
+                        },
+                        to_title: if tc.title.trim().is_empty() {
+                            tc.kind.to_uppercase()
+                        } else {
+                            tc.title.clone()
+                        },
+                    })
+                })
+                .collect();
+            items.sort_by_key(|it| (it.from_slc, it.join_idx));
+            render_merge_popout(
+                &items,
+                pop.hovered_join,
+                pop.anchor,
+                self.viewport_w,
+                self.viewport_h,
+                cx,
+                |this, inside, _w, cx| {
+                    if let Some(p) = &mut this.merge_popout {
+                        p.pointer_in_popout = inside;
+                        if inside {
+                            this.merge_popout_gen = this.merge_popout_gen.wrapping_add(1);
+                        } else {
+                            p.hovered_join = None;
+                            this.schedule_close_merge_popout(cx);
+                        }
+                    }
+                },
+                |this, jid_opt, _w, cx| {
+                    let all_jids = if let Some(p) = &mut this.merge_popout {
+                        p.hovered_join = jid_opt;
+                        Some(p.join_idxs.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(jid) = jid_opt {
+                        this.hover_target = Some(FocusTarget::Connector {
+                            join_idxs: vec![jid],
+                            is_horizontal: true,
+                        });
+                        cx.notify();
+                    } else if let Some(jids) = all_jids {
+                        this.hover_target = Some(FocusTarget::Connector {
+                            join_idxs: jids,
+                            is_horizontal: true,
+                        });
+                        cx.notify();
+                    }
+                },
+                |this, jid, _w, cx| {
+                    this.reveal_join_endpoints(&[jid], cx);
+                },
+            )
         } else {
             None
         };
@@ -6411,6 +6613,7 @@ impl Render for EmdBoardView {
                     .children(stage_hud)
                     .when_some(connect_overlay, |d, el| d.child(el))
                     .when_some(replay_overlay, |d, el| d.child(el))
+                    .when_some(merge_popout_overlay, |d, el| d.child(el))
                     .when_some(clipped_cues_overlay, |d, el| d.child(el)),
             )
             .children(header_popovers)

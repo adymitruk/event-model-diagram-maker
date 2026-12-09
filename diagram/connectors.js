@@ -24,6 +24,8 @@
 
   function drawJoins(emd) {
     emd._propGraph = null; // DOM / joins may have changed
+    const mergedConnectors = document.documentElement.dataset.emdMergedConnectors === '1';
+    if (typeof emd._hideMergePopout === 'function') emd._hideMergePopout();
     const TILE = tileSize();
     // Remove legacy absolute layer if present.
     const sheet = emd.querySelector('.sheet') || emd;
@@ -236,14 +238,17 @@
       return false;
     }
 
+    function bundleConflictsDisjoint(aFrom, aTo, o) {
+      return !(aTo < o.from.si || o.to.si < aFrom);
+    }
+
     function assignBands(crossList) {
       const bandOf = new Map();
       const bandMembers = [];
       let leftnessFloor = 0;
 
       // Bundle joins that share a destination (e.g. many EVTs → one RMO) onto
-      // consecutive bands. Bundle leftness = first source + destination
-      // (earliest EVT with that RMO), so unrelated joins cannot wedge between.
+      // consecutive bands (unmerged) or one shared horizontal bus (merged).
       const byTo = new Map();
       for (const j of crossList) {
         const key = j.toId || `\0${j.id}`;
@@ -256,11 +261,12 @@
             a.from.si - b.from.si || a.to.si - b.to.si || a.id - b.id
         );
         const first = sorted[0];
+        const maxTo = sorted.reduce((acc, m) => Math.max(acc, m.to.si), first.to.si);
         return {
           members: sorted,
           leftness: leftnessOf(first),
           fromSi: first.from.si,
-          toSi: first.to.si,
+          toSi: maxTo,
           id: first.id,
         };
       });
@@ -278,32 +284,48 @@
         return existing.every((o) => !bandConflicts(join, o));
       }
 
-      bundles.forEach((bundle) => {
-        const n = bundle.members.length;
-        let placedAt = -1;
-        const searchEnd = bandMembers.length + n + 1;
-        for (let b = leftnessFloor; b < searchEnd; b++) {
-          let ok = true;
-          for (let k = 0; k < n; k++) {
-            if (!bandFreeFor(b + k, bundle.members[k])) {
-              ok = false;
+      if (mergedConnectors) {
+        bundles.forEach((bundle) => {
+          let band = bandMembers.findIndex(
+            (existing) =>
+              !existing ||
+              existing.every((o) => !bundleConflictsDisjoint(bundle.fromSi, bundle.toSi, o))
+          );
+          if (band < 0) band = bandMembers.length;
+          if (!bandMembers[band]) bandMembers[band] = [];
+          bundle.members.forEach((m) => {
+            bandMembers[band].push(m);
+            bandOf.set(m.id, band);
+          });
+        });
+      } else {
+        bundles.forEach((bundle) => {
+          const n = bundle.members.length;
+          let placedAt = -1;
+          const searchEnd = bandMembers.length + n + 1;
+          for (let b = leftnessFloor; b < searchEnd; b++) {
+            let ok = true;
+            for (let k = 0; k < n; k++) {
+              if (!bandFreeFor(b + k, bundle.members[k])) {
+                ok = false;
+                break;
+              }
+            }
+            if (ok) {
+              placedAt = b;
               break;
             }
           }
-          if (ok) {
-            placedAt = b;
-            break;
+          if (placedAt < 0) placedAt = Math.max(leftnessFloor, bandMembers.length);
+          for (let k = 0; k < n; k++) {
+            const band = placedAt + k;
+            if (!bandMembers[band]) bandMembers[band] = [];
+            bandMembers[band].push(bundle.members[k]);
+            bandOf.set(bundle.members[k].id, band);
           }
-        }
-        if (placedAt < 0) placedAt = Math.max(leftnessFloor, bandMembers.length);
-        for (let k = 0; k < n; k++) {
-          const band = placedAt + k;
-          if (!bandMembers[band]) bandMembers[band] = [];
-          bandMembers[band].push(bundle.members[k]);
-          bandOf.set(bundle.members[k].id, band);
-        }
-        leftnessFloor = placedAt;
-      });
+          leftnessFloor = placedAt;
+        });
+      }
 
       const nBands = bandMembers.length;
       const middleTiles = Math.max(3, nBands + 2);
@@ -333,12 +355,28 @@
         leftnessOf(a) - leftnessOf(b) || a.from.si - b.from.si || a.id - b.id;
       outFrom.forEach((list) => list.sort(byLeftness));
       inTo.forEach((list) => list.sort(byLeftness));
+      const inGroups = inTo.map((list) => {
+        if (!mergedConnectors) {
+          return list.map((j) => ({ band: bandOf.get(j.id), toId: j.toId, toEl: j.toEl, ids: [j.id] }));
+        }
+        const groups = [];
+        for (const j of list) {
+          const b = bandOf.get(j.id);
+          const existing = groups.find((g) => g.band === b && g.toId === j.toId);
+          if (existing) {
+            if (!existing.ids.includes(j.id)) existing.ids.push(j.id);
+          } else {
+            groups.push({ band: b, toId: j.toId, toEl: j.toEl, ids: [j.id] });
+          }
+        }
+        return groups;
+      });
       return {
         bandOf,
         nBands,
         middleH,
         outFrom,
-        inTo,
+        inTo: inGroups,
         localList: localList || [],
         vertArr: vertArr || Array(sliceCount).fill(null),
         cellByIdx: bandPrep.cellByIdx,
@@ -1341,7 +1379,9 @@
       const pt = emd._hoverPointer;
       if (!pt) return false;
       const el = document.elementFromPoint(pt.x, pt.y);
-      if (!el || !emd.contains(el)) return false;
+      if (!el) return false;
+      if (el.closest('.emd-merge-popout')) return true;
+      if (!emd.contains(el)) return false;
       if (
         el.closest(
           'article.scr, article.com, article.rmo, article.evt, article.err, .mba > .map'
@@ -1374,7 +1414,7 @@
           return;
         }
         emd._hoverClearPending = false;
-        if (pointerOverHoverTarget()) return;
+        if (emd._mergePopoutPointerIn || pointerOverHoverTarget()) return;
         clearConnectionHighlight();
         restoreReplayHighlight();
       }, ms);
@@ -1388,6 +1428,7 @@
       cancelHoverShow();
       cancelHoverClear();
       emd._hoverClearPending = false;
+      hideMergePopout();
       clearConnectionHighlight();
       hideClippedEndCues();
       emd.querySelectorAll('.emd-rmo-replay-btn.is-visible').forEach((btn) => {
@@ -1420,7 +1461,7 @@
 
     function clearHoverHighlight() {
       cancelHoverShow();
-      if (focusLock() || emd._rmoReplay) return;
+      if (focusLock() || emd._rmoReplay || emd._mergePopoutPointerIn) return;
       // Content slides under the pointer (and pointer-events drop) while
       // scrolling — remember to clear after scroll settles.
       if (emd._scrolling) {
@@ -1758,6 +1799,7 @@
       emd.classList.remove('focus-locked');
       const bar = document.querySelector('.emd-unlock-focus');
       if (bar) bar.hidden = true;
+      hideMergePopout();
       clearConnectionHighlight();
       restoreReplayHighlight();
     }
@@ -2605,14 +2647,163 @@
       return document.documentElement.dataset.emdHoverClippedEnds !== '0';
     }
 
-    /** Horizontal run pieces only — shafts, hops, elbows (not vertical stubs). */
+    /** Horizontal run pieces only — shafts, hops, elbows, merges (not vertical stubs). */
     function isHorizontalHoverTarget(el) {
       if (!el) return false;
       const t = el.dataset.tile || '';
       if (t === 'shaft-h' || el.classList.contains('shaft-h')) return true;
       if (t === 'hop' || el.classList.contains('hop')) return true;
+      if (t === 'merge-br' || el.classList.contains('merge-br')) return true;
       if (t.indexOf('elbow') === 0) return true;
       return false;
+    }
+
+    function ensureMergePopout() {
+      let pop = document.querySelector('.emd-merge-popout');
+      if (pop) return pop;
+      pop = document.createElement('div');
+      pop.className = 'emd-merge-popout';
+      pop.hidden = true;
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', 'Merged connections');
+      pop.addEventListener('mouseenter', () => {
+        emd._mergePopoutPointerIn = true;
+        cancelMergePopoutHide();
+        cancelHoverClear();
+      });
+      pop.addEventListener('mouseleave', () => {
+        emd._mergePopoutPointerIn = false;
+        scheduleMergePopoutHide();
+      });
+      pop.addEventListener('click', (e) => e.stopPropagation());
+      document.body.appendChild(pop);
+      return pop;
+    }
+
+    function cancelMergePopoutHide() {
+      if (emd._mergePopoutHideTimer != null) {
+        clearTimeout(emd._mergePopoutHideTimer);
+        emd._mergePopoutHideTimer = null;
+      }
+    }
+
+    function hideMergePopout() {
+      cancelMergePopoutHide();
+      emd._mergePopoutPointerIn = false;
+      emd._mergePopoutKey = '';
+      const pop = document.querySelector('.emd-merge-popout');
+      if (pop) {
+        pop.hidden = true;
+        pop.replaceChildren();
+      }
+    }
+    emd._hideMergePopout = hideMergePopout;
+
+    function scheduleMergePopoutHide() {
+      cancelMergePopoutHide();
+      emd._mergePopoutHideTimer = setTimeout(() => {
+        emd._mergePopoutHideTimer = null;
+        if (emd._mergePopoutPointerIn) return;
+        const pt = emd._hoverPointer;
+        if (pt) {
+          const under = document.elementFromPoint(pt.x, pt.y);
+          if (under && under.closest && under.closest('.emd-merge-popout')) return;
+        }
+        hideMergePopout();
+        if (!focusLock() && !emd._rmoReplay) {
+          clearConnectionHighlight();
+          restoreReplayHighlight();
+        }
+      }, 220);
+    }
+
+    function showMergePopout(joinIdsCsv, pointer) {
+      if (!mergedConnectors || focusLock() || emd._rmoReplay || hasMenuDialogOpen()) {
+        hideMergePopout();
+        return;
+      }
+      const idSet = new Set(String(joinIdsCsv || '').split(',').filter(Boolean));
+      const items = joins
+        .filter((j) => idSet.has(String(j.id)))
+        .sort((a, b) => a.from.si - b.from.si || a.id - b.id);
+      if (items.length < 2) {
+        hideMergePopout();
+        return;
+      }
+      const key = items.map((j) => j.id).join(',');
+      const pop = ensureMergePopout();
+      cancelMergePopoutHide();
+      if (emd._mergePopoutKey === key && !pop.hidden) return;
+      emd._mergePopoutKey = key;
+
+      const destCard = items[0].toEl;
+      const destTitle = cardTitleOf(destCard) || cardKindOf(destCard) || 'Target';
+
+      const head = document.createElement('div');
+      head.className = 'emd-merge-popout-head';
+      const headTitle = document.createElement('span');
+      headTitle.textContent = '→ ' + destTitle;
+      const headCount = document.createElement('span');
+      headCount.className = 'emd-merge-popout-count';
+      headCount.textContent = items.length + ' lines';
+      head.append(headTitle, headCount);
+
+      const list = document.createElement('div');
+      list.className = 'emd-merge-popout-list';
+
+      items.forEach((j) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'emd-merge-popout-row';
+        row.dataset.tile = 'shaft-h';
+
+        const swatch = document.createElement('span');
+        swatch.className = 'emd-merge-popout-line';
+
+        const slcSpan = document.createElement('span');
+        slcSpan.className = 'emd-merge-popout-slc';
+        slcSpan.textContent = 'SLC' + (j.fromSi || j.from.si + 1);
+
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'emd-merge-popout-title';
+        titleSpan.textContent = cardTitleOf(j.fromEl) || cardKindOf(j.fromEl) || j.fromId;
+
+        row.append(swatch, slcSpan, titleSpan);
+        row.addEventListener('mouseenter', (ev) => {
+          emd._hoverPointer = { x: ev.clientX, y: ev.clientY };
+          list.querySelectorAll('.emd-merge-popout-row.is-active').forEach((r) => r.classList.remove('is-active'));
+          row.classList.add('is-active');
+          highlightByJoinIds(String(j.id), { connectorHover: true });
+          armClippedEndCues(row, String(j.id));
+        });
+        row.addEventListener('mouseleave', () => {
+          row.classList.remove('is-active');
+          if (emd._mergePopoutPointerIn && !focusLock() && !emd._rmoReplay) {
+            highlightByJoinIds(joinIdsCsv, { connectorHover: true });
+            hideClippedEndCues();
+          }
+        });
+        row.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          revealJoinEndpointSlices(String(j.id), row);
+          if (focusLock()) focusLock().apply();
+        });
+        list.appendChild(row);
+      });
+
+      pop.replaceChildren(head, list);
+      pop.hidden = false;
+      const x = pointer ? pointer.x : emd._hoverPointer ? emd._hoverPointer.x : 200;
+      const y = pointer ? pointer.y : emd._hoverPointer ? emd._hoverPointer.y : 200;
+      const popW = pop.offsetWidth || 320;
+      const popH = pop.offsetHeight || 200;
+      const leftPx = Math.max(8, Math.min(x - 24, window.innerWidth - popW - 8));
+      const topPx =
+        y + 8 + popH <= window.innerHeight - 8
+          ? y + 6
+          : Math.max(48, y - popH - 6);
+      pop.style.left = Math.round(leftPx) + 'px';
+      pop.style.top = Math.round(topPx) + 'px';
     }
 
     function hideClippedEndCues() {
@@ -2695,6 +2886,10 @@
 
       const GAP = 14;
       const STACK = 6;
+      const popEl = document.querySelector('.emd-merge-popout:not([hidden])');
+      const popRect = popEl ? popEl.getBoundingClientRect() : null;
+      const anchorL = popRect ? popRect.left : x;
+      const anchorR = popRect ? popRect.right : x;
       const placeSide = (cards, side) => {
         const cues = cards.map((card) => {
           const cue = document.createElement('div');
@@ -2719,7 +2914,7 @@
           const h = heights[i];
           const w = cue.offsetWidth || 120;
           let leftPx =
-            side === 'left' ? x - GAP - w : x + GAP;
+            side === 'left' ? anchorL - GAP - w : anchorR + GAP;
           // Keep chips inside the window.
           leftPx = Math.max(8, Math.min(leftPx, window.innerWidth - w - 8));
           top = Math.max(8, Math.min(top, window.innerHeight - h - 8));
@@ -2767,20 +2962,33 @@
     function bindConnectorHover(el) {
       if (!el.dataset.joinIds) return;
       if (el._joinHover) {
-        el.removeEventListener('mouseenter', el._joinHover.enter);
+        el.removeEventListener('mouseenter', el._joinHover.over || el._joinHover.enter);
         el.removeEventListener('mouseleave', el._joinHover.leave);
         el.removeEventListener('click', el._joinHover.click);
       }
       const enter = () => {
         if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay || hasMenuDialogOpen() || !hoverOn('connectors')) return;
         const ids = joinIdsForConnector(el);
+        const idList = String(ids || '').split(',').filter(Boolean);
         scheduleHoverHighlight(() => {
-          highlightByJoinIds(ids, { connectorHover: true });
-          armClippedEndCues(el, ids);
+          if (mergedConnectors && isHorizontalHoverTarget(el) && idList.length >= 2) {
+            highlightByJoinIds(ids, { connectorHover: true });
+            hideClippedEndCues();
+            showMergePopout(ids, emd._hoverPointer);
+          } else {
+            hideMergePopout();
+            highlightByJoinIds(ids, { connectorHover: true });
+            armClippedEndCues(el, ids);
+          }
         });
       };
       const leave = () => {
         if (emd.classList.contains('emd-editing') || emd._rmoReplay) return;
+        const pop = document.querySelector('.emd-merge-popout');
+        if (pop && !pop.hidden) {
+          scheduleMergePopoutHide();
+          return;
+        }
         clearHoverHighlight();
       };
       const click = (e) => {
@@ -3170,6 +3378,7 @@
           return;
         }
         if (e.key !== 'Escape') return;
+        if (typeof emd._hideMergePopout === 'function') emd._hideMergePopout();
         if (emd._rmoReplay) {
           closeRmoReplay();
           return;
@@ -3239,9 +3448,9 @@
             if (oi === skipOutOi) return;
             if (bandOf.get(j.id) < b) obstacles.push(outXs[oi]);
           });
-          inTo[si].forEach((j, ii) => {
+          inTo[si].forEach((grp, ii) => {
             if (ii === skipInIi) return;
-            if (bandOf.get(j.id) > b) obstacles.push(inXs[ii]);
+            if (grp.band > b) obstacles.push(inXs[ii]);
           });
           return obstacles;
         }
@@ -3255,8 +3464,8 @@
               if (bandOf.get(j.id) !== b) return;
               if (outXs[oi] + TILE <= x + 0.5 && x < w) covers = true;
             });
-            inTo[si].forEach((j, ii) => {
-              if (bandOf.get(j.id) !== b) return;
+            inTo[si].forEach((grp, ii) => {
+              if (grp.band !== b) return;
               if (x < inXs[ii]) covers = true;
             });
             if (covers) ys.push(bands[b]);
@@ -3283,8 +3492,8 @@
           outFrom[si].forEach((j, oi) => {
             if (Math.abs(outXs[oi] - x) < 0.5) ids.push(j.id);
           });
-          inTo[si].forEach((j, ii) => {
-            if (Math.abs(inXs[ii] - x) < 0.5) ids.push(j.id);
+          inTo[si].forEach((grp, ii) => {
+            if (Math.abs(inXs[ii] - x) < 0.5) ids.push(...grp.ids);
           });
           return ids;
         }
@@ -3294,15 +3503,13 @@
           placeShaftVHopped(middle, cx, 0, stubY + TILE, hopYsAt(cx), vertJoinIds);
         }
 
-        // Outbound from below the band (EVT or RMO) up into the stub row.
+        // Outbound vertical risers from below the band (EVT or RMO) up into the band row.
+        const outByBand = new Map();
         outFrom[si].forEach((j, oi) => {
           const band = bandOf.get(j.id);
-          const y = bands[band];
           const ox = outXs[oi];
           const ids = [j.id];
           const hops = new Set(hopYsAt(ox));
-          // Drop straight down to the EVT (no stub-row jog/elbow). Aim a hair
-          // past the card top so the shaft meets the edge.
           const mr = middle.getBoundingClientRect();
           const fromTop =
             Math.round(j.fromEl.getBoundingClientRect().top - mr.top) + 2;
@@ -3314,19 +3521,60 @@
             if (hops.has(bands[b])) continue;
             placeTile(middle, 'vline', ox, bands[b], ids);
           }
-          placeTile(middle, 'elbow-br', ox, y, ids);
-          placeShaftHHopped(
-            middle,
-            y,
-            ox + TILE,
-            w,
-            obstaclesOnBand(band, { skipOutOi: oi }),
-            ids,
-            vJoinIdsAt
-          );
+          if (!outByBand.has(band)) outByBand.set(band, []);
+          outByBand.get(band).push({ j, oi });
+        });
+
+        const mergedOutBands = new Set();
+        outByBand.forEach((entries, band) => {
+          const y = bands[band];
+          if (!mergedConnectors) {
+            entries.forEach(({ j, oi }) => {
+              const ox = outXs[oi];
+              const ids = [j.id];
+              placeTile(middle, 'elbow-br', ox, y, ids);
+              placeShaftHHopped(
+                middle,
+                y,
+                ox + TILE,
+                w,
+                obstaclesOnBand(band, { skipOutOi: oi }),
+                ids,
+                vJoinIdsAt
+              );
+            });
+            return;
+          }
+
+          mergedOutBands.add(band);
+          const runningIds = [...(throughByBand.get(band) || [])];
+          let curX = 0;
+          const obs = obstaclesOnBand(band);
+          entries.forEach(({ j, oi }, idxInBand) => {
+            const ox = outXs[oi];
+            const ids = [j.id];
+            if (idxInBand === 0 && runningIds.length === 0) {
+              placeTile(middle, 'elbow-br', ox, y, ids);
+            } else {
+              placeShaftHHopped(middle, y, curX, ox, obs, runningIds, vJoinIdsAt);
+              const mTile = placeTile(
+                middle,
+                'merge-br',
+                ox,
+                y,
+                [...new Set([...runningIds, ...ids])]
+              );
+              mTile.dataset.hJoinIds = runningIds.join(',');
+              mTile.dataset.branchJoinIds = ids.join(',');
+            }
+            if (!runningIds.includes(j.id)) runningIds.push(j.id);
+            curX = ox + TILE;
+          });
+          placeShaftHHopped(middle, y, curX, w, obs, runningIds, vJoinIdsAt);
         });
 
         for (const b of throughBands) {
+          if (mergedConnectors && mergedOutBands.has(b)) continue;
           placeShaftHHopped(
             middle,
             bands[b],
@@ -3339,16 +3587,16 @@
         }
 
         // Inbound rises into targets above the band (RMO or SCR).
-        inTo[si].forEach((j, ii) => {
-          const band = bandOf.get(j.id);
+        inTo[si].forEach((grp, ii) => {
+          const band = grp.band;
           const y = bands[band];
           const ax = inXs[ii];
-          const ids = [j.id];
+          const ids = grp.ids;
           const hops = hopYsAt(ax);
           const mr = middle.getBoundingClientRect();
           // Overlap the card slightly so the arrow-up tip seats on the edge.
           const toBottom =
-            Math.round(j.toEl.getBoundingClientRect().bottom - mr.top) - 2;
+            Math.round(grp.toEl.getBoundingClientRect().bottom - mr.top) - 2;
 
           placeShaftHHopped(
             middle,

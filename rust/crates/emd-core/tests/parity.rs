@@ -183,12 +183,39 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
         assert_eq!(s_cp.joins.len(), s_full.joins.len());
     }
 
-    // 434/434 corridor parity against reference unconference HTML
+    // 448/448 corridor parity against reference unconference HTML
     let state = log.current_state();
-    assert_eq!(state.slices, 62);
-    assert_eq!(state.joins.len(), 85);
+    assert_eq!(state.slices, 64);
+    assert_eq!(state.joins.len(), 90);
     assert_eq!(state.pro_pairs().len(), 3);
     assert!(state.rmo_svc_violations().is_empty());
+    let pending_rows: Vec<(usize, Vec<String>)> = state
+        .cards
+        .iter()
+        .filter(|c| c.title == "Pending Payments")
+        .map(|c| {
+            let rows = c
+                .collections
+                .first()
+                .map(|col| {
+                    col.rows
+                        .iter()
+                        .filter_map(|r| r.first().map(|cell| cell.value_str().to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (c.slc, rows)
+        })
+        .collect();
+    assert_eq!(
+        pending_rows,
+        vec![
+            (14, vec!["P-1".to_string()]),
+            (20, vec!["P-2".to_string()]),
+            (28, vec!["P-3".to_string()]),
+        ],
+        "Pending Payments TODO list should clear processed payments via EVT Payment Processed"
+    );
     let rust_html = render_state_to_board_html(state);
     let ref_html = std::fs::read_to_string(
         repo_root().join("projects/unconference-organizer/unconference-organizer.emd.html"),
@@ -197,7 +224,7 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
 
     let ref_corridors = extract_cell_corridors(&ref_html);
     let rust_corridors = extract_cell_corridors(&rust_html);
-    assert_eq!(ref_corridors.len(), 434);
+    assert_eq!(ref_corridors.len(), 448);
     for (k, expected) in &ref_corridors {
         assert_eq!(
             rust_corridors.get(k),
@@ -206,9 +233,9 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
         );
     }
 
-    // RMO Replay Index finds all 11 MBA RMOs
+    // RMO Replay Index finds all 13 MBA RMOs
     let replay_idx = RmoReplayIndex::build(state);
-    assert_eq!(replay_idx.by_rmo_card_idx.len(), 11);
+    assert_eq!(replay_idx.by_rmo_card_idx.len(), 13);
     for fam in replay_idx.by_rmo_card_idx.values() {
         assert!(fam.steps.len() >= 2, "expected replay steps for {}", fam.title);
         let last_step = fam.steps.last().unwrap();

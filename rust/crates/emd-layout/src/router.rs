@@ -71,6 +71,13 @@ pub enum ConnectorPrimitive {
         v_join_idxs: Vec<usize>,
         v_local_cards: Vec<usize>,
     },
+    Merge {
+        x: f32,
+        y: f32,
+        size: f32,
+        h_join_idxs: Vec<usize>,
+        branch_join_idxs: Vec<usize>,
+    },
     ArrowHead {
         up: bool,
         x: f32,
@@ -87,6 +94,7 @@ impl ConnectorPrimitive {
             ConnectorPrimitive::VShaft { x, .. } => *x - 2.0,
             ConnectorPrimitive::Elbow { x, .. }
             | ConnectorPrimitive::Hop { x, .. }
+            | ConnectorPrimitive::Merge { x, .. }
             | ConnectorPrimitive::ArrowHead { x, .. } => *x,
         }
     }
@@ -97,6 +105,7 @@ impl ConnectorPrimitive {
             ConnectorPrimitive::VShaft { x, .. } => *x + 2.0,
             ConnectorPrimitive::Elbow { x, size, .. }
             | ConnectorPrimitive::Hop { x, size, .. }
+            | ConnectorPrimitive::Merge { x, size, .. }
             | ConnectorPrimitive::ArrowHead { x, size, .. } => *x + *size,
         }
     }
@@ -183,6 +192,33 @@ impl ConnectorBand {
             }
         }
         for prim in self.visible_primitives(board_x - tol, board_x + tol) {
+            if let ConnectorPrimitive::Merge {
+                x,
+                y,
+                size,
+                h_join_idxs,
+                branch_join_idxs,
+            } = prim
+                && board_x >= *x - tol * 0.5
+                && board_x <= *x + *size + tol * 0.5
+                && board_y >= *y - tol * 0.5
+                && board_y <= *y + *size + tol * 0.5
+            {
+                let mut join_idxs = h_join_idxs.clone();
+                for &jid in branch_join_idxs {
+                    if !join_idxs.contains(&jid) {
+                        join_idxs.push(jid);
+                    }
+                }
+                if !join_idxs.is_empty() {
+                    return Some(ConnectorHit {
+                        join_idxs,
+                        is_horizontal: true,
+                    });
+                }
+            }
+        }
+        for prim in self.visible_primitives(board_x - tol, board_x + tol) {
             if let ConnectorPrimitive::Elbow {
                 x,
                 y,
@@ -258,6 +294,11 @@ fn band_conflicts(a: &RoutedJoin, b: &RoutedJoin) -> bool {
         || through_slice(b.from_si, b.to_si, a.from_si)
 }
 
+#[inline]
+fn bundle_conflicts_disjoint(a_from: usize, a_to: usize, o: &RoutedJoin) -> bool {
+    !(a_to < o.from_si || o.to_si < a_from)
+}
+
 pub fn route_band(
     slice_count: usize,
     tile: f32,
@@ -265,12 +306,14 @@ pub fn route_band(
     y_top: f32,
     mut cross: Vec<RoutedJoin>,
     locals: &[LocalVertical],
+    merged: bool,
 ) -> ConnectorBand {
     if slice_count == 0 {
         return ConnectorBand::default();
     }
 
-    // Group cross joins by destination `to_id` so bundles stay on consecutive bands.
+    // Group cross joins by destination `to_id` so bundles stay on consecutive bands (unmerged)
+    // or share one horizontal bus band (merged).
     let mut by_to: HashMap<String, Vec<RoutedJoin>> = HashMap::new();
     for (idx, mut j) in cross.drain(..).enumerate() {
         j.band = idx; // temporary tiebreaker id
@@ -295,10 +338,11 @@ pub fn route_band(
         .map(|mut members| {
             members.sort_by_key(|m| (m.from_si, m.to_si, m.band));
             let first = &members[0];
+            let max_to = members.iter().map(|m| m.to_si).max().unwrap_or(first.to_si);
             Bundle {
                 leftness: first.from_si + first.to_si,
                 from_si: first.from_si,
-                to_si: first.to_si,
+                to_si: max_to,
                 first_id: first.band,
                 members,
             }
@@ -311,36 +355,60 @@ pub fn route_band(
     let mut leftness_floor = 0usize;
     let mut placed_joins = Vec::new();
 
-    for mut bundle in bundles {
-        let n = bundle.members.len();
-        let search_end = band_members.len() + n + 1;
-        let mut placed_at = None;
-        for b in leftness_floor..search_end {
-            let mut ok = true;
-            for k in 0..n {
-                if let Some(existing) = band_members.get(b + k)
-                    && !existing.iter().all(|o| !band_conflicts(&bundle.members[k], o))
+    if merged {
+        for mut bundle in bundles {
+            let mut placed_at = None;
+            for (b, existing) in band_members.iter().enumerate() {
+                if existing
+                    .iter()
+                    .all(|o| !bundle_conflicts_disjoint(bundle.from_si, bundle.to_si, o))
                 {
-                    ok = false;
+                    placed_at = Some(b);
                     break;
                 }
             }
-            if ok {
-                placed_at = Some(b);
-                break;
-            }
-        }
-        let b0 = placed_at.unwrap_or_else(|| leftness_floor.max(band_members.len()));
-        for (k, mut j) in bundle.members.drain(..).enumerate() {
-            let band = b0 + k;
-            j.band = band;
+            let band = placed_at.unwrap_or(band_members.len());
             if band >= band_members.len() {
                 band_members.resize_with(band + 1, Vec::new);
             }
-            band_members[band].push(j.clone());
-            placed_joins.push(j);
+            for mut j in bundle.members.drain(..) {
+                j.band = band;
+                band_members[band].push(j.clone());
+                placed_joins.push(j);
+            }
         }
-        leftness_floor = b0;
+    } else {
+        for mut bundle in bundles {
+            let n = bundle.members.len();
+            let search_end = band_members.len() + n + 1;
+            let mut placed_at = None;
+            for b in leftness_floor..search_end {
+                let mut ok = true;
+                for k in 0..n {
+                    if let Some(existing) = band_members.get(b + k)
+                        && !existing.iter().all(|o| !band_conflicts(&bundle.members[k], o))
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    placed_at = Some(b);
+                    break;
+                }
+            }
+            let b0 = placed_at.unwrap_or_else(|| leftness_floor.max(band_members.len()));
+            for (k, mut j) in bundle.members.drain(..).enumerate() {
+                let band = b0 + k;
+                j.band = band;
+                if band >= band_members.len() {
+                    band_members.resize_with(band + 1, Vec::new);
+                }
+                band_members[band].push(j.clone());
+                placed_joins.push(j);
+            }
+            leftness_floor = b0;
+        }
     }
 
     let n_bands = band_members.len();
@@ -401,10 +469,40 @@ pub fn route_band(
             .map(|list| list.iter().filter_map(|lv| lv.join_idx).collect())
             .unwrap_or_default();
 
-        let in_count = in_to[si].len();
+        struct InGroup {
+            band: usize,
+            to_id: String,
+            join_idxs: Vec<usize>,
+            member_idxs: Vec<usize>,
+        }
+        let mut in_groups: Vec<InGroup> = Vec::new();
+        for &j_idx in &in_to[si] {
+            let j = &placed_joins[j_idx];
+            if merged
+                && let Some(g) = in_groups
+                    .iter_mut()
+                    .find(|g| g.band == j.band && g.to_id == j.to_id)
+            {
+                if let Some(ji) = j.join_idx
+                    && !g.join_idxs.contains(&ji)
+                {
+                    g.join_idxs.push(ji);
+                }
+                g.member_idxs.push(j_idx);
+                continue;
+            }
+            in_groups.push(InGroup {
+                band: j.band,
+                to_id: j.to_id.clone(),
+                join_idxs: j.join_idx.into_iter().collect(),
+                member_idxs: vec![j_idx],
+            });
+        }
+
+        let in_count = in_groups.len();
         let out_count = out_from[si].len();
 
-        // Exact web tile placement (diagram/connectors.js lines 3042-3048):
+        // Exact web tile placement (diagram/connectors.js):
         // Outbound slots sit right of local vertical (`outBase = hasVert ? 1 : 0`);
         // Inbound slots center around `cx_tile`.
         let out_base = if has_vert { 1.0 } else { 0.0 };
@@ -427,11 +525,13 @@ pub fn route_band(
             if through_slice(j.from_si, j.to_si, si)
                 && let Some(ji) = j.join_idx
             {
-                through_by_band.entry(j.band).or_default().push(ji);
+                let entry = through_by_band.entry(j.band).or_default();
+                if !entry.contains(&ji) {
+                    entry.push(ji);
+                }
             }
         }
 
-        // Exact web `obstaclesOnBand(b, { skipOutOi, skipInIi })` (diagram/connectors.js lines 3058-3070)
         let obstacles_on_band =
             |b: usize, skip_out_oi: Option<usize>, skip_in_ii: Option<usize>| -> Vec<VerticalObstacle> {
                 let mut obs = Vec::new();
@@ -455,15 +555,14 @@ pub fn route_band(
                         });
                     }
                 }
-                for (ii, &j_idx) in in_to[si].iter().enumerate() {
+                for (ii, grp) in in_groups.iter().enumerate() {
                     if Some(ii) == skip_in_ii {
                         continue;
                     }
-                    let pj = &placed_joins[j_idx];
-                    if pj.band > b {
+                    if grp.band > b {
                         obs.push(VerticalObstacle {
                             tile_x: in_xs[ii],
-                            v_join_idxs: pj.join_idx.into_iter().collect(),
+                            v_join_idxs: grp.join_idxs.clone(),
                             v_local_cards: Vec::new(),
                         });
                     }
@@ -471,7 +570,6 @@ pub fn route_band(
                 obs
             };
 
-        // Exact web `hopYsAt(x)` (diagram/connectors.js lines 3072-3088)
         let hop_ys_at = |tile_x: f32| -> Vec<f32> {
             let mut ys = Vec::new();
             for b in 0..n_bands {
@@ -490,8 +588,8 @@ pub fn route_band(
                     }
                 }
                 if !covers {
-                    for (ii, &j_idx) in in_to[si].iter().enumerate() {
-                        if placed_joins[j_idx].band == b
+                    for (ii, grp) in in_groups.iter().enumerate() {
+                        if grp.band == b
                             && tile_x + tile > x_left + 0.5
                             && tile_x < in_xs[ii] - 0.5
                         {
@@ -521,7 +619,8 @@ pub fn route_band(
             );
         }
 
-        // Outbound verticals + bottom-right elbow + right HRun to slice right edge.
+        // Outbound verticals + bottom-right elbow / curved merge + HRuns to slice right edge.
+        let mut out_by_band: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
         for (oi, &j_idx) in out_from[si].iter().enumerate() {
             let j = &placed_joins[j_idx];
             let by = y_top + (j.band as f32 + 1.0) * tile;
@@ -542,30 +641,101 @@ pub fn route_band(
                 y_top + band_height,
                 &hop_ys_at(ox_left),
                 tile,
-                jids.clone(),
+                jids,
                 Vec::new(),
             );
-            primitives.push(ConnectorPrimitive::Elbow {
-                kind: ElbowKind::BottomRight,
-                x: ox_left,
-                y: by,
-                size: tile,
-                join_idxs: jids.clone(),
-            });
-            let obs = obstacles_on_band(j.band, Some(oi), None);
+            out_by_band.entry(j.band).or_default().push((oi, j_idx));
+        }
+
+        let mut merged_out_bands: Vec<usize> = Vec::new();
+        for (b, entries) in out_by_band {
+            let by = y_top + (b as f32 + 1.0) * tile;
+            if !merged {
+                for (oi, j_idx) in entries {
+                    let j = &placed_joins[j_idx];
+                    let ox_left = out_xs[oi];
+                    let jids: Vec<usize> = j.join_idx.into_iter().collect();
+                    primitives.push(ConnectorPrimitive::Elbow {
+                        kind: ElbowKind::BottomRight,
+                        x: ox_left,
+                        y: by,
+                        size: tile,
+                        join_idxs: jids.clone(),
+                    });
+                    let obs = obstacles_on_band(b, Some(oi), None);
+                    emit_hopped_hrun(
+                        &mut primitives,
+                        by + tile * 0.5,
+                        ox_left + tile,
+                        x_right,
+                        tile,
+                        &jids,
+                        &obs,
+                    );
+                }
+                continue;
+            }
+
+            merged_out_bands.push(b);
+            let mut running_jids = through_by_band.get(&b).cloned().unwrap_or_default();
+            let mut cur_x = x_left;
+            let obs = obstacles_on_band(b, None, None);
+
+            for (idx_in_band, (oi, j_idx)) in entries.into_iter().enumerate() {
+                let j = &placed_joins[j_idx];
+                let ox_left = out_xs[oi];
+                let jids: Vec<usize> = j.join_idx.into_iter().collect();
+
+                if idx_in_band == 0 && running_jids.is_empty() {
+                    primitives.push(ConnectorPrimitive::Elbow {
+                        kind: ElbowKind::BottomRight,
+                        x: ox_left,
+                        y: by,
+                        size: tile,
+                        join_idxs: jids.clone(),
+                    });
+                } else {
+                    emit_hopped_hrun(
+                        &mut primitives,
+                        by + tile * 0.5,
+                        cur_x,
+                        ox_left,
+                        tile,
+                        &running_jids,
+                        &obs,
+                    );
+                    primitives.push(ConnectorPrimitive::Merge {
+                        x: ox_left,
+                        y: by,
+                        size: tile,
+                        h_join_idxs: running_jids.clone(),
+                        branch_join_idxs: jids.clone(),
+                    });
+                }
+                for jid in jids {
+                    if !running_jids.contains(&jid) {
+                        running_jids.push(jid);
+                    }
+                }
+                cur_x = ox_left + tile;
+            }
+
             emit_hopped_hrun(
                 &mut primitives,
                 by + tile * 0.5,
-                ox_left + tile,
+                cur_x,
                 x_right,
                 tile,
-                &jids,
+                &running_jids,
                 &obs,
             );
         }
 
         // Pass-through horizontal bands crossing this slice (from_si < si < to_si).
         for (&b, jids) in &through_by_band {
+            if merged && merged_out_bands.contains(&b) {
+                continue;
+            }
             let by = y_top + (b as f32 + 1.0) * tile;
             let obs = obstacles_on_band(b, None, None);
             emit_hopped_hrun(
@@ -580,27 +750,27 @@ pub fn route_band(
         }
 
         // Inbound HRun from slice left edge + top-left elbow + vertical to band top.
-        for (ii, &j_idx) in in_to[si].iter().enumerate() {
-            let j = &placed_joins[j_idx];
-            let by = y_top + (j.band as f32 + 1.0) * tile;
+        for (ii, grp) in in_groups.iter().enumerate() {
+            let by = y_top + (grp.band as f32 + 1.0) * tile;
             let ax_left = in_xs[ii];
             let ax_mid = ax_left + tile * 0.5;
-            let jids: Vec<usize> = j.join_idx.into_iter().collect();
-
-            inbound_ports.push(BandPort {
-                si,
-                x: ax_mid,
-                card_idx: j.to_card_idx,
-                join_idx: j.join_idx,
-            });
-            let obs = obstacles_on_band(j.band, None, Some(ii));
+            for &m_idx in &grp.member_idxs {
+                let mj = &placed_joins[m_idx];
+                inbound_ports.push(BandPort {
+                    si,
+                    x: ax_mid,
+                    card_idx: mj.to_card_idx,
+                    join_idx: mj.join_idx,
+                });
+            }
+            let obs = obstacles_on_band(grp.band, None, Some(ii));
             emit_hopped_hrun(
                 &mut primitives,
                 by + tile * 0.5,
                 x_left,
                 ax_left,
                 tile,
-                &jids,
+                &grp.join_idxs,
                 &obs,
             );
             primitives.push(ConnectorPrimitive::Elbow {
@@ -608,7 +778,7 @@ pub fn route_band(
                 x: ax_left,
                 y: by,
                 size: tile,
-                join_idxs: jids.clone(),
+                join_idxs: grp.join_idxs.clone(),
             });
             emit_hopped_vshaft(
                 &mut primitives,
@@ -617,7 +787,7 @@ pub fn route_band(
                 by,
                 &hop_ys_at(ax_left),
                 tile,
-                jids,
+                grp.join_idxs.clone(),
                 Vec::new(),
             );
         }
@@ -810,5 +980,63 @@ mod tests {
             })
         );
         assert_eq!(band.hit_test(10.0, 410.0, 4.0), None);
+    }
+
+    #[test]
+    fn merged_routing_shares_one_band_and_emits_curved_merge_tiles() {
+        let col_x: Vec<f32> = (0..=6).map(|i| i as f32 * 200.0).collect();
+        let make_joins = || {
+            (0..5)
+                .map(|i| RoutedJoin {
+                    join_idx: Some(i),
+                    from_si: i,
+                    to_si: 5,
+                    from_id: format!("evt-{i}"),
+                    to_id: "rmo-target".into(),
+                    from_card_idx: Some(i),
+                    to_card_idx: Some(10),
+                    band: 0,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let unmerged = route_band(6, 16.0, &col_x, 0.0, make_joins(), &[], false);
+        assert_eq!(unmerged.band_count, 5);
+
+        let merged = route_band(6, 16.0, &col_x, 0.0, make_joins(), &[], true);
+        assert_eq!(merged.band_count, 1, "5 EVTs to 1 RMO must share 1 band");
+
+        let merges: Vec<_> = merged
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ConnectorPrimitive::Merge {
+                    h_join_idxs,
+                    branch_join_idxs,
+                    ..
+                } => Some((h_join_idxs.clone(), branch_join_idxs.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(merges.len(), 4, "slices 1..=4 each join via Merge tile");
+        assert_eq!(merges[0], (vec![0], vec![1]));
+        assert_eq!(merges[3], (vec![0, 1, 2, 3], vec![4]));
+
+        let br_elbows = merged
+            .primitives
+            .iter()
+            .filter(|p| matches!(p, ConnectorPrimitive::Elbow { kind: ElbowKind::BottomRight, .. }))
+            .count();
+        let tl_elbows = merged
+            .primitives
+            .iter()
+            .filter(|p| matches!(p, ConnectorPrimitive::Elbow { kind: ElbowKind::TopLeft, .. }))
+            .count();
+        assert_eq!(br_elbows, 1, "leftmost EVT uses BottomRight elbow");
+        assert_eq!(tl_elbows, 1, "destination RMO uses single TopLeft elbow");
+
+        let hit = merged.hit_test(950.0, 24.0, 6.0).expect("hit merged bus near RMO");
+        assert_eq!(hit.join_idxs, vec![0, 1, 2, 3, 4]);
+        assert!(hit.is_horizontal);
     }
 }

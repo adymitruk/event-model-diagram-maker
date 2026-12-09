@@ -736,6 +736,39 @@
       return;
     }
 
+    if (rmoTitle === "Pending Payments") {
+      const col = snap.collections[0];
+      if (eTitle === "Payment Submitted" && col) {
+        col.rows.push([
+          { name: "paymentId", value: propsMap.get("paymentId") || "" },
+          { name: "attendeeId", value: propsMap.get("attendeeId") || "" },
+          { name: "name", value: propsMap.get("name") || "" },
+          { name: "eventId", value: propsMap.get("eventId") || "" },
+          { name: "amount", value: propsMap.get("amount") || "" },
+          { name: "cardLast4", value: propsMap.get("cardLast4") || "" },
+        ]);
+      } else if (eTitle === "Payment Processed" && col) {
+        const pid = propsMap.get("paymentId") || "";
+        col.rows = col.rows.filter((r) => !(r[0] && r[0].value === pid));
+      }
+      return;
+    }
+
+    if (rmoTitle === "Payment Confirmation") {
+      if (eTitle === "Payment Processed") {
+        snap.props = [
+          { name: "paymentId", value: propsMap.get("paymentId") || "" },
+          { name: "attendeeId", value: propsMap.get("attendeeId") || "" },
+          { name: "name", value: propsMap.get("name") || "" },
+          { name: "eventId", value: propsMap.get("eventId") || "" },
+          { name: "amount", value: propsMap.get("amount") || "" },
+          { name: "cardLast4", value: propsMap.get("cardLast4") || "" },
+          { name: "status", value: propsMap.get("status") || "Paid" },
+        ];
+      }
+      return;
+    }
+
     if (isBallot) {
       const ballot = snap.collections.find((c) => c.caption === "Topic Ballot") || snap.collections[0];
       const lookups = snap.collections.find((c) => c.caption === "lookups");

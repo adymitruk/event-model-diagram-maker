@@ -740,6 +740,7 @@ fn layout_geometry_is_even_integer_aligned() {
                         ConnectorPrimitive::VShaft { x, .. } => (*x - port.x).abs() < 1e-4,
                         ConnectorPrimitive::Elbow { x, size, .. }
                         | ConnectorPrimitive::Hop { x, size, .. }
+                        | ConnectorPrimitive::Merge { x, size, .. }
                         | ConnectorPrimitive::ArrowHead { x, size, .. } => {
                             ((*x + *size * 0.5) - port.x).abs() < 1e-4
                         }

@@ -41,7 +41,8 @@ impl HighlightFilter {
             return 1.0;
         }
         let lit = join_idxs.iter().any(|&j| self.active_joins.contains(j))
-            || local_cards.iter().any(|&c| self.active_cards.contains(c));
+            || (!local_cards.is_empty()
+                && local_cards.iter().all(|&c| self.active_cards.contains(c)));
         if lit { 1.0 } else { self.focus_fade }
     }
 }
@@ -187,6 +188,58 @@ pub fn paint_band_canvas(
                         pb.line_to(Point::new(px(x_r), px(hy)));
                         if let Ok(path) = pb.build() {
                             window.paint_path(path, hcol);
+                        }
+                    }
+                    ConnectorPrimitive::Merge {
+                        x,
+                        y,
+                        size: sz,
+                        h_join_idxs,
+                        branch_join_idxs,
+                    } => {
+                        let mut union_joins = h_join_idxs.clone();
+                        for &jid in branch_join_idxs {
+                            if !union_joins.contains(&jid) {
+                                union_joins.push(jid);
+                            }
+                        }
+                        let half = *sz * 0.5;
+                        let r = (*sz * 0.25).min(half);
+                        let x_l = snap_px(bx + *x);
+                        let x_r = snap_px(bx + *x + *sz);
+                        let y_b = snap_px(by + *y + *sz);
+                        let cx = snap_px(bx + *x + half);
+                        let cy = snap_px(by + *y + half);
+
+                        let h_col_left = connector_ink(filter.alpha_for(h_join_idxs, &[]));
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: Point::new(px(x_l), px(cy - stroke_w * 0.5)),
+                                size: size(px((cx - x_l).max(1.0)), px(stroke_w)),
+                            },
+                            h_col_left,
+                        ));
+
+                        let h_col_right = connector_ink(filter.alpha_for(&union_joins, &[]));
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: Point::new(px(cx), px(cy - stroke_w * 0.5)),
+                                size: size(px((x_r - cx).max(1.0)), px(stroke_w)),
+                            },
+                            h_col_right,
+                        ));
+
+                        let b_col = connector_ink(filter.alpha_for(branch_join_idxs, &[]));
+                        let mut pb = PathBuilder::stroke(px(stroke_w));
+                        pb.move_to(Point::new(px(cx), px(y_b)));
+                        pb.line_to(Point::new(px(cx), px(cy + r)));
+                        pb.curve_to(
+                            Point::new(px(cx + r), px(cy)),
+                            Point::new(px(cx), px(cy)),
+                        );
+                        pb.line_to(Point::new(px(x_r), px(cy)));
+                        if let Ok(path) = pb.build() {
+                            window.paint_path(path, b_col);
                         }
                     }
                     ConnectorPrimitive::ArrowHead {
@@ -803,4 +856,33 @@ pub fn paint_flex_scrub_canvas(
     )
     .size_full()
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_vertical_requires_both_endpoints_active() {
+        let mut active_cards = BitSet::with_capacity(8);
+        // Only the LBA EVT (card 2) is active (e.g., during RMO history replay); COM (card 1) is NOT.
+        active_cards.set(2);
+        let filter = HighlightFilter {
+            active: true,
+            focus_fade: 0.2,
+            active_joins: BitSet::with_capacity(8),
+            active_cards,
+        };
+        assert!(
+            (filter.alpha_for(&[], &[1, 2]) - 0.2).abs() < 1e-6,
+            "COM->EVT local vertical must stay faded when only EVT is active"
+        );
+
+        let mut both = filter.clone();
+        both.active_cards.set(1);
+        assert!(
+            (both.alpha_for(&[], &[1, 2]) - 1.0).abs() < 1e-6,
+            "COM->EVT local vertical must light up when both COM and EVT are active"
+        );
+    }
 }

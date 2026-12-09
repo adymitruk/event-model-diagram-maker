@@ -6,6 +6,8 @@
 (function () {
   const FADE_KEY = 'emd-focus-fade';
   const TILE_KEY = 'emd-tile';
+  const USR_SPACE_KEY = 'emd-usr-space';
+  const MERGED_CONNECTORS_KEY = 'emd-merged-connectors';
   const SCALE_KEY = 'emd-scale';
   const THEME_KEY = 'emd-theme';
   const HOVER_CONNECTORS_KEY = 'emd-hover-connectors';
@@ -50,6 +52,9 @@
   const TILE_DEFAULT = 16;
   const TILE_MIN = 4;
   const TILE_MAX = 32;
+  const USR_SPACE_DEFAULT = 72;
+  const USR_SPACE_MIN = 48;
+  const USR_SPACE_MAX = 160;
   const SCALE_DEFAULT = 1;
   const SCALE_MIN = 0.2;
   const SCALE_MAX = 3;
@@ -100,6 +105,22 @@
     const v = Math.round(clamp(px, TILE_MIN, TILE_MAX));
     document.documentElement.style.setProperty('--tile', v + 'px');
     localStorage.setItem(TILE_KEY, String(v));
+    if (retile) window.dispatchEvent(new Event('emd:retile'));
+    return v;
+  }
+
+  function applyUsrSpace(px, retile) {
+    const v = Math.round(clamp(px, USR_SPACE_MIN, USR_SPACE_MAX));
+    document.documentElement.style.setProperty('--uba-row-base', v + 'px');
+    localStorage.setItem(USR_SPACE_KEY, String(v));
+    if (retile) window.dispatchEvent(new Event('emd:retile'));
+    return v;
+  }
+
+  function applyMergedConnectors(on, retile) {
+    const v = !!on;
+    localStorage.setItem(MERGED_CONNECTORS_KEY, v ? '1' : '0');
+    document.documentElement.dataset.emdMergedConnectors = v ? '1' : '0';
     if (retile) window.dispatchEvent(new Event('emd:retile'));
     return v;
   }
@@ -325,6 +346,8 @@
       scale: readNum(SCALE_KEY, SCALE_DEFAULT),
       fade: readNum(FADE_KEY, FADE_DEFAULT),
       tile: readNum(TILE_KEY, TILE_DEFAULT),
+      usrSpace: readNum(USR_SPACE_KEY, USR_SPACE_DEFAULT),
+      mergedConnectors: readBool(MERGED_CONNECTORS_KEY, false),
       hoverDelay: readNum(HOVER_DELAY_KEY, HOVER_DELAY_DEFAULT),
       hoverConnectors: readBool(HOVER_CONNECTORS_KEY, true),
       hoverValues: readBool(HOVER_VALUES_KEY, true),
@@ -349,6 +372,14 @@
     const tileOut = document.getElementById('emd-tile-out');
     if (tileInput) tileInput.value = String(p.tile);
     if (tileOut) tileOut.textContent = p.tile + 'px';
+
+    const usrSpaceInput = document.getElementById('emd-usr-space');
+    const usrSpaceOut = document.getElementById('emd-usr-space-out');
+    if (usrSpaceInput) usrSpaceInput.value = String(p.usrSpace);
+    if (usrSpaceOut) usrSpaceOut.textContent = p.usrSpace + 'px';
+
+    const mc = document.getElementById('emd-merged-connectors');
+    if (mc) mc.checked = p.mergedConnectors;
 
     const hc = document.getElementById('emd-hover-connectors');
     if (hc) hc.checked = p.hoverConnectors;
@@ -383,6 +414,14 @@
     }
     if (typeof prefs.tile === 'number' && Number.isFinite(prefs.tile)) {
       applyTile(prefs.tile, false);
+      needsRetile = true;
+    }
+    if (typeof prefs.usrSpace === 'number' && Number.isFinite(prefs.usrSpace)) {
+      applyUsrSpace(prefs.usrSpace, false);
+      needsRetile = true;
+    }
+    if (typeof prefs.mergedConnectors === 'boolean') {
+      applyMergedConnectors(prefs.mergedConnectors, false);
       needsRetile = true;
     }
     if (typeof prefs.hoverDelay === 'number' && Number.isFinite(prefs.hoverDelay)) {
@@ -426,6 +465,8 @@
 
     const fade0 = applyFade(readNum(FADE_KEY, FADE_DEFAULT));
     const tile0 = applyTile(readNum(TILE_KEY, TILE_DEFAULT), false);
+    const usrSpace0 = applyUsrSpace(readNum(USR_SPACE_KEY, USR_SPACE_DEFAULT), false);
+    const mergedConnectors0 = applyMergedConnectors(readBool(MERGED_CONNECTORS_KEY, false), false);
     const scale0 = applyScale(readNum(SCALE_KEY, SCALE_DEFAULT), false);
     const hoverConnectors0 = applyHoverPref(
       HOVER_CONNECTORS_KEY,
@@ -547,6 +588,21 @@
         tile0 +
         '">' +
         '</label>' +
+        '<label class="emd-settings-field">' +
+        '<span class="emd-settings-label">USR lane space <output id="emd-usr-space-out">' +
+        usrSpace0 +
+        'px</output></span>' +
+        '<input id="emd-usr-space" type="range" min="' +
+        USR_SPACE_MIN +
+        '" max="' +
+        USR_SPACE_MAX +
+        '" step="4" value="' +
+        usrSpace0 +
+        '">' +
+        '</label>' +
+        '<label class="emd-settings-check"><input id="emd-merged-connectors" type="checkbox"' +
+        (mergedConnectors0 ? ' checked' : '') +
+        '> Merge connectors</label>' +
         '<fieldset class="emd-settings-fieldset">' +
         '<legend>Highlight on hover</legend>' +
         '<label class="emd-settings-check"><input id="emd-hover-connectors" type="checkbox"' +
@@ -695,6 +751,9 @@
       const fadeOut = settingsPopEl.querySelector('#emd-fade-out');
       const tileInput = settingsPopEl.querySelector('#emd-tile');
       const tileOut = settingsPopEl.querySelector('#emd-tile-out');
+      const usrSpaceInput = settingsPopEl.querySelector('#emd-usr-space');
+      const usrSpaceOut = settingsPopEl.querySelector('#emd-usr-space-out');
+      const mergedConnectorsInput = settingsPopEl.querySelector('#emd-merged-connectors');
       const hoverConnectorsInput = settingsPopEl.querySelector('#emd-hover-connectors');
       const hoverValuesInput = settingsPopEl.querySelector('#emd-hover-values');
       const hoverCardsInput = settingsPopEl.querySelector('#emd-hover-cards');
@@ -729,6 +788,18 @@
         tileOut.textContent = v + 'px';
         clearTimeout(tileTimer);
         tileTimer = setTimeout(() => window.dispatchEvent(new Event('emd:retile')), 60);
+      });
+
+      let usrTimer = 0;
+      usrSpaceInput.addEventListener('input', () => {
+        const v = applyUsrSpace(parseInt(usrSpaceInput.value, 10), false);
+        usrSpaceOut.textContent = v + 'px';
+        clearTimeout(usrTimer);
+        usrTimer = setTimeout(() => window.dispatchEvent(new Event('emd:retile')), 60);
+      });
+
+      mergedConnectorsInput.addEventListener('change', () => {
+        applyMergedConnectors(mergedConnectorsInput.checked, true);
       });
 
       hoverConnectorsInput.addEventListener('change', () => {

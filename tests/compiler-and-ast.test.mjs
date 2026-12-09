@@ -59,23 +59,28 @@ test("compile.js compiles illustrations/EMD.md into a complete 5-slice board", (
   assert.match(roundTripAst, /WFL1 Finish a todo: SLC1–SLC5/);
 });
 
-test("compile.js compiles unconference-organizer/EMD.md (62 slices, 85 joins)", () => {
+test("compile.js compiles unconference-organizer/EMD.md (64 slices, 90 joins)", () => {
   const md = fs.readFileSync(
     path.join(repoRoot, "projects", "unconference-organizer", "EMD.md"),
     "utf8"
   );
   const parsed = parseEmd(md);
-  assert.equal(parsed.slices, 62);
+  assert.equal(parsed.slices, 64);
   assert.equal(parsed.wfls.length, 7);
   assert.equal(parsed.usrs.length, 4);
   assert.equal(parsed.svcs.length, 2);
 
   const html = compileHtml(md);
-  assert.equal(listSlices(html).length, 62);
+  assert.equal(listSlices(html).length, 64);
   assert.equal(listWorkflows(html).length, 7);
   assert.equal(listUsers(html).length, 4);
   assert.equal(listServices(html).length, 2);
-  assert.equal(listJoins(html).length, 85);
+  assert.equal(listJoins(html).length, 90);
+
+  const confirmations = listCards(html, { kind: "SCR" }).filter(
+    (c) => c.title === "Payment Confirmation"
+  );
+  assert.deepEqual(confirmations.map((c) => c.lane), ["pat", "riley", "jordan"]);
 
   const pros = listCards(html, { kind: "PRO" });
   assert.equal(pros.length, 6);

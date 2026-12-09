@@ -9,7 +9,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Bounds, Context, Font, FontWeight, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, ShapedLine,
-    Styled, TextAlign, TextRun, Window, canvas, deferred, div, fill, px, size,
+    StatefulInteractiveElement, Styled, TextAlign, TextRun, Window, canvas, deferred, div, fill,
+    px, size,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -960,6 +961,8 @@ pub struct SettingsViewData {
     pub theme_mode: ThemeMode,
     pub scale: f32,
     pub tile: f32,
+    pub uba_row_h: f32,
+    pub merged_connectors: bool,
     pub focus_fade: f32,
     pub hover_connectors: bool,
     pub hover_values: bool,
@@ -977,6 +980,9 @@ pub enum SettingsAction {
     ScaleSet(f32),
     TileDelta(f32),
     TileSet(f32),
+    UbaRowHDelta(f32),
+    UbaRowHSet(f32),
+    ToggleMergedConnectors,
     FadeDelta(f32),
     ToggleHoverConnectors,
     ToggleHoverValues,
@@ -1114,9 +1120,27 @@ pub fn render_settings_popover<V: Render + 'static>(
         })
         .collect();
 
+    let b_u_dn = small_btn(("usr-dn", 1), "−".into(), false, SettingsAction::UbaRowHDelta(-4.0), cx);
+    let b_u_up = small_btn(("usr-up", 1), "+".into(), false, SettingsAction::UbaRowHDelta(4.0), cx);
+    let u_presets: Vec<AnyElement> = [52u16, 72, 96, 120]
+        .into_iter()
+        .enumerate()
+        .map(|(i, sz)| {
+            small_btn(
+                ("usr-p", i),
+                format!("{sz}px"),
+                (data.uba_row_h - sz as f32).abs() < 1.5,
+                SettingsAction::UbaRowHSet(sz as f32),
+                cx,
+            )
+            .into_any_element()
+        })
+        .collect();
+
     let b_f_dn = small_btn(("fade-dn", 1), "−".into(), false, SettingsAction::FadeDelta(-0.05), cx);
     let b_f_up = small_btn(("fade-up", 1), "+".into(), false, SettingsAction::FadeDelta(0.05), cx);
 
+    let chk_merged = check_row(("chk-merged", 5), "Merge connectors", data.merged_connectors, SettingsAction::ToggleMergedConnectors, cx);
     let chk_conn = check_row(("chk-conn", 1), "Connectors", data.hover_connectors, SettingsAction::ToggleHoverConnectors, cx);
     let chk_vals = check_row(("chk-vals", 2), "Values", data.hover_values, SettingsAction::ToggleHoverValues, cx);
     let chk_cards = check_row(("chk-cards", 3), "Cards", data.hover_cards, SettingsAction::ToggleHoverCards, cx);
@@ -1214,6 +1238,23 @@ pub fn render_settings_popover<V: Render + 'static>(
                             .child(div().flex().flex_row().gap(px(4.0)).child(b_t_dn).child(b_t_up)),
                     )
                     .child(div().flex().flex_row().flex_wrap().gap(px(4.0)).children(t_presets)),
+            )
+            .child(div().flex().flex_row().child(chk_merged))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_size(px(11.5)).child(format!("USR lane space: {:.0}px", data.uba_row_h)))
+                            .child(div().flex().flex_row().gap(px(4.0)).child(b_u_dn).child(b_u_up)),
+                    )
+                    .child(div().flex().flex_row().flex_wrap().gap(px(4.0)).children(u_presets)),
             )
             .child(
                 div()
@@ -1472,4 +1513,186 @@ pub fn render_export_popover<V: Render + 'static>(
     )
     .with_priority(22)
     .into_any_element()
+}
+
+#[derive(Clone)]
+pub struct MergePopoutItem {
+    pub join_idx: usize,
+    pub from_slc: usize,
+    pub from_kind: String,
+    pub from_title: String,
+    pub to_title: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_merge_popout<V: Render + 'static>(
+    items: &[MergePopoutItem],
+    hovered_join: Option<usize>,
+    anchor: (f32, f32),
+    viewport_w: f32,
+    viewport_h: f32,
+    cx: &mut Context<V>,
+    on_popout_hover: impl Fn(&mut V, bool, &mut Window, &mut Context<V>) + Copy + 'static,
+    on_row_hover: impl Fn(&mut V, Option<usize>, &mut Window, &mut Context<V>) + Copy + 'static,
+    on_row_click: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + Copy + 'static,
+) -> Option<AnyElement> {
+    if items.is_empty() {
+        return None;
+    }
+    let pop_w = 320.0f32.min((viewport_w - 24.0).max(200.0));
+    let row_h = 28.0f32;
+    let list_max_h = 252.0f32;
+    let est_h = (32.0 + (items.len() as f32) * row_h + 12.0).min(list_max_h + 44.0);
+    let left_px = (anchor.0 - 24.0).clamp(8.0, (viewport_w - pop_w - 8.0).max(8.0));
+    let top_px = if anchor.1 + 8.0 + est_h <= viewport_h - 8.0 {
+        anchor.1 + 6.0
+    } else {
+        (anchor.1 - est_h - 6.0).clamp(48.0, (viewport_h - est_h - 8.0).max(48.0))
+    };
+    let dest_title = items
+        .first()
+        .map(|i| i.to_title.clone())
+        .unwrap_or_default();
+    let count = items.len();
+
+    let rows: Vec<AnyElement> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let jid = item.join_idx;
+            let active = hovered_join == Some(jid);
+            let (hdr_bg, _body_bg) = card_colors(&item.from_kind);
+            div()
+                .id(("merge-pop-row", idx))
+                .w_full()
+                .px(px(7.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(if active {
+                    accent_border()
+                } else {
+                    gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)
+                })
+                .bg(if active {
+                    accent_bg_soft()
+                } else {
+                    gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)
+                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    on_row_hover(this, if *hovered { Some(jid) } else { None }, window, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        on_row_click(this, jid, window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(hdr_bg)
+                        .child("━━▶"),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded(px(3.0))
+                        .bg(surface_elevated())
+                        .border_1()
+                        .border_color(border_subtle())
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(text_muted())
+                        .child(format!("SLC{}", item.from_slc)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text_primary())
+                        .truncate()
+                        .child(item.from_title.clone()),
+                )
+                .into_any_element()
+        })
+        .collect();
+
+    Some(
+        deferred(
+            div()
+                .id("emd-merge-popout")
+                .absolute()
+                .left(px(left_px))
+                .top(px(top_px))
+                .w(px(pop_w))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(popover_border())
+                .bg(surface_bg())
+                .text_color(text_primary())
+                .shadow_lg()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    on_popout_hover(this, *hovered, window, cx);
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .px(px(9.0))
+                        .py(px(6.0))
+                        .bg(surface_elevated())
+                        .border_b_1()
+                        .border_color(divider_color())
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::BOLD)
+                                .truncate()
+                                .child(format!("→ {dest_title}")),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.0))
+                                .text_color(text_muted())
+                                .child(format!("{count} lines")),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("emd-merge-popout-list")
+                        .p(px(4.0))
+                        .max_h(px(list_max_h))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .children(rows),
+                ),
+        )
+        .with_priority(22)
+        .into_any_element(),
+    )
 }

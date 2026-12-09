@@ -21,6 +21,8 @@ pub struct LayoutConfig {
     pub lane_gutter: f32,
     pub wfl_h: f32,
     pub gap_shaft_h: f32,
+    pub uba_row_h: f32,
+    pub merged_connectors: bool,
 }
 
 impl Default for LayoutConfig {
@@ -33,6 +35,8 @@ impl Default for LayoutConfig {
             lane_gutter: 136.0,
             wfl_h: 44.0,
             gap_shaft_h: 36.0,
+            uba_row_h: 72.0,
+            merged_connectors: false,
         }
     }
 }
@@ -394,6 +398,8 @@ impl BoardLayout {
         let mut lower_out = vec![0usize; slices];
         let mut upper_in = vec![0usize; slices];
         let mut upper_out = vec![0usize; slices];
+        let mut lower_in_targets: Vec<std::collections::HashSet<usize>> = vec![Default::default(); slices];
+        let mut upper_in_targets: Vec<std::collections::HashSet<usize>> = vec![Default::default(); slices];
         for j in &state.joins {
             let Some(&fi) = state.card_by_id.get(&j.from_id) else {
                 continue;
@@ -409,10 +415,24 @@ impl BoardLayout {
             }
             if fc.kind == "rmo" && (tc.kind == "scr" || tc.kind == "pro") {
                 upper_out[fc.slc - 1] += 1;
-                upper_in[tc.slc - 1] += 1;
+                if config.merged_connectors {
+                    upper_in_targets[tc.slc - 1].insert(ti);
+                } else {
+                    upper_in[tc.slc - 1] += 1;
+                }
             } else {
                 lower_out[fc.slc - 1] += 1;
-                lower_in[tc.slc - 1] += 1;
+                if config.merged_connectors {
+                    lower_in_targets[tc.slc - 1].insert(ti);
+                } else {
+                    lower_in[tc.slc - 1] += 1;
+                }
+            }
+        }
+        if config.merged_connectors {
+            for si in 0..slices {
+                lower_in[si] = lower_in_targets[si].len();
+                upper_in[si] = upper_in_targets[si].len();
             }
         }
         let mut has_lower_vert = vec![false; slices];
@@ -500,7 +520,7 @@ impl BoardLayout {
 
         // Measure row heights: USR rows stay a constant compact height while UIs extend downward
         // past empty lanes; upper_conn_y sits below the bottom-most UI element across the board.
-        let uba_step = (52.0 * s_scale).max(40.0).ceil();
+        let uba_step = (config.uba_row_h * s_scale).max(40.0).ceil();
         let uba_y: Vec<f32> = (0..state.usrs.len())
             .map(|u| (wfl_h + (u as f32) * uba_step).ceil())
             .collect();
@@ -686,14 +706,30 @@ impl BoardLayout {
         // Prefix-sum Y positions.
         let wfl_y = 0.0;
         let upper_conn_y = max_uba_card_bottom.ceil();
-        let upper_band = route_band(slices, tile, &col_x, upper_conn_y, cross_upper, &local_upper);
+        let upper_band = route_band(
+            slices,
+            tile,
+            &col_x,
+            upper_conn_y,
+            cross_upper,
+            &local_upper,
+            config.merged_connectors,
+        );
         let mut cur_y = upper_conn_y + upper_band.band_height;
 
         let mba_y = cur_y;
         cur_y += mba_h;
 
         let lower_conn_y = cur_y;
-        let lower_band = route_band(slices, tile, &col_x, lower_conn_y, cross_lower, &local_lower);
+        let lower_band = route_band(
+            slices,
+            tile,
+            &col_x,
+            lower_conn_y,
+            cross_lower,
+            &local_lower,
+            config.merged_connectors,
+        );
         cur_y += lower_band.band_height;
 
         let mut lba_y = Vec::with_capacity(state.svcs.len());
