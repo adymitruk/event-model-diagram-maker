@@ -707,7 +707,7 @@
             const ref = document.querySelector('script[src*="settings.js"]')?.src;
             if (ref) {
               const s = document.createElement('script');
-              s.src = new URL('ast.js?v=mod4', ref).href;
+              s.src = new URL('ast.js?v=mod6', ref).href;
               s.dataset.emdAst = '1';
               s.addEventListener('load', openLoaded, { once: true });
               document.head.appendChild(s);
@@ -887,25 +887,25 @@
     function inject() {
       if (!window.emdBuilder && !document.querySelector('script[data-emd-builder], script[src*="builder.js"]')) {
         const builderScript = document.createElement('script');
-        builderScript.src = new URL('builder.js?v=mod4', src).href;
+        builderScript.src = new URL('builder.js?v=mod6', src).href;
         builderScript.dataset.emdBuilder = '1';
         document.head.appendChild(builderScript);
       }
       if (!window.emdAst && !document.querySelector('script[data-emd-ast], script[src*="ast.js"]')) {
         const astScript = document.createElement('script');
-        astScript.src = new URL('ast.js?v=mod4', src).href;
+        astScript.src = new URL('ast.js?v=mod6', src).href;
         astScript.dataset.emdAst = '1';
         document.head.appendChild(astScript);
       }
       if (!window.emdCompile && !document.querySelector('script[data-emd-compile], script[src*="compile.js"]')) {
         const compileScript = document.createElement('script');
-        compileScript.src = new URL('compile.js?v=mod4', src).href;
+        compileScript.src = new URL('compile.js?v=mod6', src).href;
         compileScript.dataset.emdCompile = '1';
         document.head.appendChild(compileScript);
       }
       if (!window.emdModules && !document.querySelector('script[data-emd-modules], script[src*="modules.js"]')) {
         const modScript = document.createElement('script');
-        modScript.src = new URL('modules.js?v=mod4', src).href;
+        modScript.src = new URL('modules.js?v=mod6', src).href;
         modScript.dataset.emdModules = '1';
         document.head.appendChild(modScript);
       }

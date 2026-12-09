@@ -46,10 +46,11 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
             name: "MCP Bridge".to_string(),
             description: "Connect this board to the local EMD MCP server for live inspection and control.".to_string(),
             dependencies: Vec::new(),
-            optional_dependencies: vec!["edit".to_string(), "analyzer".to_string()],
+            optional_dependencies: vec!["edit".to_string(), "analyzer".to_string(), "export".to_string()],
             optional_dependency_effects: vec![
-                ("edit".to_string(), "Enables live edit_* MCP tools so Hermes, Antigravity, or other MCP clients can mutate the diagram in real time.".to_string()),
+                ("edit".to_string(), "Enables live edit_*, history/branching, and atomic slice macro MCP tools so Hermes, Antigravity, or other MCP clients can mutate the diagram in real time.".to_string()),
                 ("analyzer".to_string(), "Enables the analyze_board MCP API so assistants can check the Event Model for Information Correctness violations.".to_string()),
+                ("export".to_string(), "Enables export_diagram MCP API for Mermaid, SVG, draw.io, Excalidraw, Miro, and Lucidchart output.".to_string()),
             ],
             help_summary: "Connects the live board (HTML browser or Rust desktop) over WebSocket (ws://127.0.0.1:4789/ws) to external assistants such as Hermes or Antigravity via modules/mcp/server.mjs.".to_string(),
             help_details: vec![

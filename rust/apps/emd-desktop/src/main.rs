@@ -13,6 +13,7 @@ struct CliArgs {
     seed_html: Option<PathBuf>,
     export_html: Option<PathBuf>,
     export_md: Option<PathBuf>,
+    mcp_url: Option<String>,
 }
 
 fn parse_cli() -> CliArgs {
@@ -24,6 +25,7 @@ fn parse_cli() -> CliArgs {
         seed_html: None,
         export_html: None,
         export_md: None,
+        mcp_url: None,
     };
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -33,6 +35,7 @@ fn parse_cli() -> CliArgs {
             "--seed-html" => out.seed_html = args.next().map(PathBuf::from),
             "--export-html" => out.export_html = args.next().map(PathBuf::from),
             "--export-md" => out.export_md = args.next().map(PathBuf::from),
+            "--mcp-url" => out.mcp_url = args.next(),
             _ => {}
         }
     }
@@ -108,6 +111,7 @@ fn main() {
         store_dir,
         modules_dir: cli.modules_dir,
         store_label: None,
+        mcp_url: cli.mcp_url,
     };
 
     gpui_kit::application().run(move |cx| {

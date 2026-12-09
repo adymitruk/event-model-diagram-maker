@@ -115,6 +115,7 @@ pub struct BoardLaunchOptions {
     pub store_dir: Option<PathBuf>,
     pub modules_dir: Option<PathBuf>,
     pub store_label: Option<String>,
+    pub mcp_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +210,8 @@ pub struct EmdBoardView {
     mcp_bridge: Option<McpBridgeHandle>,
     #[cfg(not(target_arch = "wasm32"))]
     mcp_connected_last: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    mcp_url: Option<String>,
     ai_chat: AiChatState,
     #[cfg(not(target_arch = "wasm32"))]
     ai_rx: Option<std::sync::mpsc::Receiver<AiWorkerResult>>,
@@ -287,14 +290,22 @@ impl EmdBoardView {
         let last_layout_us = finish_timer_us(t0);
 
         #[cfg(not(target_arch = "wasm32"))]
+        let mcp_url = opts.mcp_url.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let mcp_bridge = if modules.is_enabled("mcp") {
-            Some(McpBridgeHandle::start_with_caps(
+            let caps = crate::mcp_bridge::McpCapabilities {
+                edit: modules.is_enabled("edit"),
+                analyzer: modules.is_enabled("analyzer"),
+                export: modules.is_enabled("export"),
+                ai: modules.is_enabled("ai"),
+            };
+            let url = mcp_url
+                .clone()
+                .unwrap_or_else(McpBridgeHandle::configured_url);
+            Some(McpBridgeHandle::start_with_url_and_caps(
+                url,
                 state.title.clone(),
-                crate::mcp_bridge::McpCapabilities {
-                    edit: modules.is_enabled("edit"),
-                    analyzer: modules.is_enabled("analyzer"),
-                    ai: modules.is_enabled("ai"),
-                },
+                caps,
             ))
         } else {
             None
@@ -367,6 +378,8 @@ impl EmdBoardView {
             mcp_bridge,
             #[cfg(not(target_arch = "wasm32"))]
             mcp_connected_last,
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp_url,
             ai_chat: AiChatState::default(),
             #[cfg(not(target_arch = "wasm32"))]
             ai_rx: None,
@@ -1948,11 +1961,20 @@ impl EmdBoardView {
                         let caps = crate::mcp_bridge::McpCapabilities {
                             edit: self.modules.is_enabled("edit"),
                             analyzer: self.modules.is_enabled("analyzer"),
+                            export: self.modules.is_enabled("export"),
                             ai: self.modules.is_enabled("ai"),
                         };
                         let want_mcp = self.modules.is_enabled("mcp");
                         if want_mcp && self.mcp_bridge.is_none() {
-                            let h = McpBridgeHandle::start_with_caps(self.state.title.clone(), caps);
+                            let url = self
+                                .mcp_url
+                                .clone()
+                                .unwrap_or_else(McpBridgeHandle::configured_url);
+                            let h = McpBridgeHandle::start_with_url_and_caps(
+                                url,
+                                self.state.title.clone(),
+                                caps,
+                            );
                             self.mcp_connected_last = h.is_connected();
                             self.mcp_bridge = Some(h);
                         } else if !want_mcp && let Some(mut b) = self.mcp_bridge.take() {
@@ -7277,6 +7299,14 @@ impl EmdBoardView {
             if !this.modules.is_enabled("edit") {
                 return Err("Edit module is disabled on this desktop board.".to_string());
             }
+            if let Some(exp) = p.and_then(|o| o.get("expectedCursor")).and_then(|v| v.as_u64())
+                && this.cursor != exp as usize
+            {
+                return Err(format!(
+                    "Cursor conflict: expectedCursor={exp}, actual={}.",
+                    this.cursor
+                ));
+            }
             Ok(())
         };
 
@@ -7993,7 +8023,569 @@ impl EmdBoardView {
                     }],
                     cx,
                 );
-                Ok(serde_json::json!({ "slc": slc, "text": text }))
+                Ok(serde_json::json!({ "slc": slc, "text": text, "cursor": self.cursor }))
+            }
+            "list_events" => {
+                let events = self.active_log().events();
+                let off = p
+                    .and_then(|o| o.get("offset"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let lim = p
+                    .and_then(|o| o.get("limit"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .filter(|&n| n > 0)
+                    .unwrap_or(events.len());
+                let slice: Vec<_> = events.iter().skip(off).take(lim).cloned().collect();
+                Ok(serde_json::json!({
+                    "headId": self.history.active_head_id(),
+                    "cursor": self.cursor,
+                    "total": events.len(),
+                    "events": slice,
+                }))
+            }
+            "list_branches" => {
+                let heads: Vec<_> = self
+                    .history
+                    .heads()
+                    .iter()
+                    .map(|h| {
+                        serde_json::json!({
+                            "id": h.id,
+                            "name": h.name,
+                            "parentId": h.parent_id,
+                            "forkStep": h.fork_step,
+                            "length": h.log.len(),
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::json!({
+                    "headId": self.history.active_head_id(),
+                    "cursor": self.cursor,
+                    "heads": heads,
+                }))
+            }
+            "seek_history" => {
+                require_edit(self)?;
+                let target = p
+                    .and_then(|o| o.get("cursor"))
+                    .and_then(|v| v.as_u64())
+                    .ok_or("cursor is required")? as usize;
+                self.scrub_to(target, cx);
+                Ok(serde_json::json!({
+                    "headId": self.history.active_head_id(),
+                    "cursor": self.cursor,
+                    "max": self.active_log().len(),
+                }))
+            }
+            "fork_branch" => {
+                require_edit(self)?;
+                self.fork_here(cx);
+                if let Some(name) = p
+                    .and_then(|o| o.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let head_id = self.history.active_head_id().to_string();
+                    self.history.rename_head(&head_id, name.to_string());
+                    if let Some(store) = &self.store {
+                        let _ = store.save_heads_manifest(&self.history);
+                    }
+                }
+                Ok(serde_json::json!({
+                    "headId": self.history.active_head_id(),
+                    "name": self.history.active_head().name,
+                    "cursor": self.cursor,
+                }))
+            }
+            "switch_branch" => {
+                require_edit(self)?;
+                let head_id = p
+                    .and_then(|o| o.get("headId"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("headId is required")?
+                    .to_string();
+                self.switch_head(head_id.clone(), cx);
+                Ok(serde_json::json!({
+                    "headId": self.history.active_head_id(),
+                    "cursor": self.cursor,
+                }))
+            }
+            "undo" => {
+                require_edit(self)?;
+                self.scrub_to(self.cursor.saturating_sub(1), cx);
+                Ok(serde_json::json!({
+                    "headId": self.history.active_head_id(),
+                    "cursor": self.cursor,
+                }))
+            }
+            "redo" => {
+                require_edit(self)?;
+                self.scrub_to(self.cursor + 1, cx);
+                Ok(serde_json::json!({
+                    "headId": self.history.active_head_id(),
+                    "cursor": self.cursor,
+                }))
+            }
+            "export_diagram" => {
+                if !self.modules.is_enabled("export") {
+                    return Err("Export module is disabled on this desktop board.".to_string());
+                }
+                let fmt = p
+                    .and_then(|o| o.get("format"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("format is required")?
+                    .to_lowercase();
+                let (mime, content) = match fmt.as_str() {
+                    "svg" => ("image/svg+xml", export_svg(&self.state)),
+                    "mermaid" => ("text/plain", export_mermaid(&self.state)),
+                    "drawio" => ("application/xml", export_drawio_xml(&self.state)),
+                    "excalidraw" => (
+                        "application/json",
+                        export_excalidraw_clipboard_json(&self.state),
+                    ),
+                    "miro_tsv" => (
+                        "text/tab-separated-values",
+                        export_miro_tsv(&self.state),
+                    ),
+                    "miro_csv" => ("text/csv", export_miro_csv(&self.state)),
+                    "lucid_html" => (
+                        "text/html",
+                        export_lucid_clipboard_html(&self.state),
+                    ),
+                    other => return Err(format!("Unsupported export format: {other}")),
+                };
+                Ok(serde_json::json!({
+                    "format": fmt,
+                    "mime": mime,
+                    "content": content,
+                }))
+            }
+            "add_command_slice" => {
+                require_edit(self)?;
+                let command_title = p
+                    .and_then(|o| o.get("commandTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("commandTitle is required")?
+                    .to_string();
+                let screen_title = p
+                    .and_then(|o| o.get("screenTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| command_title.clone());
+                let event_title = p
+                    .and_then(|o| o.get("eventTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("{command_title} Done"));
+                let insert_at = p
+                    .and_then(|o| o.get("at"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(self.state.slices + 1);
+                let mut evs = Vec::new();
+                let target_wfl = if self.state.wfls.is_empty() {
+                    evs.push(BoardEvent::WorkflowAdded {
+                        goal: "Workflow 1".to_string(),
+                    });
+                    0
+                } else {
+                    p.and_then(|o| o.get("wflIndex"))
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .unwrap_or(self.state.wfls.len().saturating_sub(1))
+                };
+                let user_lane = match p.and_then(|o| o.get("userLane")).and_then(|v| v.as_str()) {
+                    Some(l) if !l.trim().is_empty() => l.trim().to_string(),
+                    _ => match self.state.usrs.first() {
+                        Some(u) => u.lane.clone(),
+                        None => {
+                            evs.push(BoardEvent::UserAdded {
+                                name: "User".to_string(),
+                                lane: Some("user".to_string()),
+                            });
+                            "user".to_string()
+                        }
+                    },
+                };
+                let svc_lane = match p.and_then(|o| o.get("serviceLane")).and_then(|v| v.as_str()) {
+                    Some(l) if !l.trim().is_empty() => l.trim().to_string(),
+                    _ => match self.state.svcs.first() {
+                        Some(s) => s.lane.clone(),
+                        None => {
+                            evs.push(BoardEvent::ServiceAdded {
+                                name: "Service".to_string(),
+                                lane: Some("service".to_string()),
+                            });
+                            "service".to_string()
+                        }
+                    },
+                };
+                let props = match p.and_then(|o| o.get("props")) {
+                    Some(v) => Self::mcp_parse_props(v)?,
+                    None => Vec::new(),
+                };
+                let mut reserved = HashSet::new();
+                let scr_id = self.unique_card_id_with("scr", &screen_title, &mut reserved);
+                let com_id = self.unique_card_id_with("com", &command_title, &mut reserved);
+                let evt_id = self.unique_card_id_with("evt", &event_title, &mut reserved);
+                evs.extend([
+                    BoardEvent::SliceAdded {
+                        wfl_index: Some(target_wfl),
+                        slice_type: Some("com".to_string()),
+                        at: Some(insert_at),
+                        auto_placeholder: Some(false),
+                    },
+                    BoardEvent::CardAdded {
+                        id: Some(scr_id.clone()),
+                        slc: Some(insert_at),
+                        band: Some("uba".to_string()),
+                        lane: Some(user_lane),
+                        kind: Some("scr".to_string()),
+                        title: screen_title,
+                        props: Vec::new(),
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: None,
+                    },
+                    BoardEvent::CardAdded {
+                        id: Some(com_id.clone()),
+                        slc: Some(insert_at),
+                        band: Some("mba".to_string()),
+                        lane: Some(String::new()),
+                        kind: Some("com".to_string()),
+                        title: command_title,
+                        props: props.clone(),
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: None,
+                    },
+                    BoardEvent::CardAdded {
+                        id: Some(evt_id.clone()),
+                        slc: Some(insert_at),
+                        band: Some("lba".to_string()),
+                        lane: Some(svc_lane),
+                        kind: Some("evt".to_string()),
+                        title: event_title,
+                        props,
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: None,
+                    },
+                    BoardEvent::JoinAdded {
+                        from_id: scr_id.clone(),
+                        to_id: com_id.clone(),
+                    },
+                    BoardEvent::JoinAdded {
+                        from_id: com_id.clone(),
+                        to_id: evt_id.clone(),
+                    },
+                ]);
+                self.append_events(evs, cx);
+                Ok(serde_json::json!({
+                    "slc": insert_at,
+                    "scrId": scr_id,
+                    "comId": com_id,
+                    "evtId": evt_id,
+                    "cursor": self.cursor,
+                }))
+            }
+            "add_read_model_slice" => {
+                require_edit(self)?;
+                let rmo_title = p
+                    .and_then(|o| o.get("rmoTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("rmoTitle is required")?
+                    .to_string();
+                let insert_at = p
+                    .and_then(|o| o.get("at"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(self.state.slices + 1);
+                let mut evs = Vec::new();
+                let target_wfl = if self.state.wfls.is_empty() {
+                    evs.push(BoardEvent::WorkflowAdded {
+                        goal: "Workflow 1".to_string(),
+                    });
+                    0
+                } else {
+                    p.and_then(|o| o.get("wflIndex"))
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .unwrap_or(self.state.wfls.len().saturating_sub(1))
+                };
+                let props = match p.and_then(|o| o.get("props")) {
+                    Some(v) => Self::mcp_parse_props(v)?,
+                    None => Vec::new(),
+                };
+                let mut reserved = HashSet::new();
+                let rmo_id = self.unique_card_id_with("rmo", &rmo_title, &mut reserved);
+                evs.push(BoardEvent::SliceAdded {
+                    wfl_index: Some(target_wfl),
+                    slice_type: Some("rmo".to_string()),
+                    at: Some(insert_at),
+                    auto_placeholder: Some(false),
+                });
+                evs.push(BoardEvent::CardAdded {
+                    id: Some(rmo_id.clone()),
+                    slc: Some(insert_at),
+                    band: Some("mba".to_string()),
+                    lane: Some(String::new()),
+                    kind: Some("rmo".to_string()),
+                    title: rmo_title,
+                    props,
+                    collections: Vec::new(),
+                    wire: None,
+                    emd_gwt_id: None,
+                });
+                if let Some(arr) = p.and_then(|o| o.get("sourceEventIds")).and_then(|v| v.as_array()) {
+                    for s in arr.iter().filter_map(|v| v.as_str()) {
+                        evs.push(BoardEvent::JoinAdded {
+                            from_id: s.to_string(),
+                            to_id: rmo_id.clone(),
+                        });
+                    }
+                }
+                let scr_id = if let Some(stitle) = p
+                    .and_then(|o| o.get("screenTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let user_lane = match p.and_then(|o| o.get("userLane")).and_then(|v| v.as_str()) {
+                        Some(l) if !l.trim().is_empty() => l.trim().to_string(),
+                        _ => match self.state.usrs.first() {
+                            Some(u) => u.lane.clone(),
+                            None => {
+                                evs.push(BoardEvent::UserAdded {
+                                    name: "User".to_string(),
+                                    lane: Some("user".to_string()),
+                                });
+                                "user".to_string()
+                            }
+                        },
+                    };
+                    let sid = self.unique_card_id_with("scr", stitle, &mut reserved);
+                    evs.push(BoardEvent::CardAdded {
+                        id: Some(sid.clone()),
+                        slc: Some(insert_at),
+                        band: Some("uba".to_string()),
+                        lane: Some(user_lane),
+                        kind: Some("scr".to_string()),
+                        title: stitle.to_string(),
+                        props: Vec::new(),
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: None,
+                    });
+                    evs.push(BoardEvent::JoinAdded {
+                        from_id: rmo_id.clone(),
+                        to_id: sid.clone(),
+                    });
+                    Some(sid)
+                } else {
+                    None
+                };
+                self.append_events(evs, cx);
+                Ok(serde_json::json!({
+                    "slc": insert_at,
+                    "rmoId": rmo_id,
+                    "scrId": scr_id,
+                    "cursor": self.cursor,
+                }))
+            }
+            "add_processor_unit" => {
+                require_edit(self)?;
+                let pro_title = p
+                    .and_then(|o| o.get("processorTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("processorTitle is required")?
+                    .to_string();
+                let com_title = p
+                    .and_then(|o| o.get("commandTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("commandTitle is required")?
+                    .to_string();
+                let todo_title = p
+                    .and_then(|o| o.get("todoTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("Pending {pro_title}"));
+                let evt_title = p
+                    .and_then(|o| o.get("eventTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("{com_title} Done"));
+                let insert_at = p
+                    .and_then(|o| o.get("at"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(self.state.slices + 1);
+                let mut evs = Vec::new();
+                let target_wfl = if self.state.wfls.is_empty() {
+                    evs.push(BoardEvent::WorkflowAdded {
+                        goal: "Workflow 1".to_string(),
+                    });
+                    0
+                } else {
+                    p.and_then(|o| o.get("wflIndex"))
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize)
+                        .unwrap_or(self.state.wfls.len().saturating_sub(1))
+                };
+                let user_lane = match p.and_then(|o| o.get("userLane")).and_then(|v| v.as_str()) {
+                    Some(l) if !l.trim().is_empty() => l.trim().to_string(),
+                    _ => match self.state.usrs.first() {
+                        Some(u) => u.lane.clone(),
+                        None => {
+                            evs.push(BoardEvent::UserAdded {
+                                name: "System".to_string(),
+                                lane: Some("system".to_string()),
+                            });
+                            "system".to_string()
+                        }
+                    },
+                };
+                let svc_lane = match p.and_then(|o| o.get("targetServiceLane")).and_then(|v| v.as_str()) {
+                    Some(l) if !l.trim().is_empty() => l.trim().to_string(),
+                    _ => match self.state.svcs.first() {
+                        Some(s) => s.lane.clone(),
+                        None => {
+                            evs.push(BoardEvent::ServiceAdded {
+                                name: "Service".to_string(),
+                                lane: Some("service".to_string()),
+                            });
+                            "service".to_string()
+                        }
+                    },
+                };
+                let props = match p.and_then(|o| o.get("props")) {
+                    Some(v) => Self::mcp_parse_props(v)?,
+                    None => Vec::new(),
+                };
+                let mut reserved = HashSet::new();
+                let rmo_id = self.unique_card_id_with("rmo", &todo_title, &mut reserved);
+                let pro_l_id = self.unique_card_id_with("pro", &format!("{pro_title}-l"), &mut reserved);
+                let pro_r_id = self.unique_card_id_with("pro", &format!("{pro_title}-r"), &mut reserved);
+                let com_id = self.unique_card_id_with("com", &com_title, &mut reserved);
+                let evt_id = self.unique_card_id_with("evt", &evt_title, &mut reserved);
+                evs.extend([
+                    BoardEvent::SliceAdded {
+                        wfl_index: Some(target_wfl),
+                        slice_type: Some("rmo".to_string()),
+                        at: Some(insert_at),
+                        auto_placeholder: Some(false),
+                    },
+                    BoardEvent::SliceAdded {
+                        wfl_index: Some(target_wfl),
+                        slice_type: Some("com".to_string()),
+                        at: Some(insert_at + 1),
+                        auto_placeholder: Some(false),
+                    },
+                    BoardEvent::CardAdded {
+                        id: Some(rmo_id.clone()),
+                        slc: Some(insert_at),
+                        band: Some("mba".to_string()),
+                        lane: Some(String::new()),
+                        kind: Some("rmo".to_string()),
+                        title: todo_title,
+                        props: props.clone(),
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: None,
+                    },
+                    BoardEvent::CardAdded {
+                        id: Some(pro_l_id.clone()),
+                        slc: Some(insert_at),
+                        band: Some("uba".to_string()),
+                        lane: Some(user_lane.clone()),
+                        kind: Some("pro".to_string()),
+                        title: pro_title.clone(),
+                        props: Vec::new(),
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: None,
+                    },
+                    BoardEvent::CardAdded {
+                        id: Some(pro_r_id.clone()),
+                        slc: Some(insert_at + 1),
+                        band: Some("uba".to_string()),
+                        lane: Some(user_lane),
+                        kind: Some("pro".to_string()),
+                        title: pro_title,
+                        props: Vec::new(),
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: None,
+                    },
+                    BoardEvent::CardAdded {
+                        id: Some(com_id.clone()),
+                        slc: Some(insert_at + 1),
+                        band: Some("mba".to_string()),
+                        lane: Some(String::new()),
+                        kind: Some("com".to_string()),
+                        title: com_title,
+                        props: props.clone(),
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: None,
+                    },
+                    BoardEvent::CardAdded {
+                        id: Some(evt_id.clone()),
+                        slc: Some(insert_at + 1),
+                        band: Some("lba".to_string()),
+                        lane: Some(svc_lane),
+                        kind: Some("evt".to_string()),
+                        title: evt_title,
+                        props,
+                        collections: Vec::new(),
+                        wire: None,
+                        emd_gwt_id: None,
+                    },
+                ]);
+                if let Some(arr) = p.and_then(|o| o.get("sourceEventIds")).and_then(|v| v.as_array()) {
+                    for s in arr.iter().filter_map(|v| v.as_str()) {
+                        evs.push(BoardEvent::JoinAdded {
+                            from_id: s.to_string(),
+                            to_id: rmo_id.clone(),
+                        });
+                    }
+                }
+                evs.extend([
+                    BoardEvent::JoinAdded {
+                        from_id: rmo_id.clone(),
+                        to_id: pro_l_id.clone(),
+                    },
+                    BoardEvent::JoinAdded {
+                        from_id: pro_r_id.clone(),
+                        to_id: com_id.clone(),
+                    },
+                    BoardEvent::JoinAdded {
+                        from_id: com_id.clone(),
+                        to_id: evt_id.clone(),
+                    },
+                ]);
+                self.append_events(evs, cx);
+                Ok(serde_json::json!({
+                    "slc": insert_at,
+                    "rightSlc": insert_at + 1,
+                    "rmoId": rmo_id,
+                    "proLeftId": pro_l_id,
+                    "proRightId": pro_r_id,
+                    "comId": com_id,
+                    "evtId": evt_id,
+                    "cursor": self.cursor,
+                }))
             }
             other => Err(format!("Unknown MCP method: {other}")),
         }

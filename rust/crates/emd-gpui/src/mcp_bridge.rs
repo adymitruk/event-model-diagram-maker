@@ -26,6 +26,7 @@ impl PendingMcpCall {
 pub struct McpCapabilities {
     pub edit: bool,
     pub analyzer: bool,
+    pub export: bool,
     pub ai: bool,
 }
 
@@ -34,6 +35,7 @@ impl Default for McpCapabilities {
         Self {
             edit: true,
             analyzer: true,
+            export: true,
             ai: true,
         }
     }
@@ -428,6 +430,7 @@ fn run_loop(
                             "capabilities": {
                                 "edit": cur_caps.edit,
                                 "analyzer": cur_caps.analyzer,
+                                "export": cur_caps.export,
                                 "ai": cur_caps.ai,
                             },
                         })
@@ -449,6 +452,7 @@ fn run_loop(
                                     "capabilities": {
                                         "edit": c.edit,
                                         "analyzer": c.analyzer,
+                                        "export": c.export,
                                         "ai": c.ai,
                                     }
                                 })

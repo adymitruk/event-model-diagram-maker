@@ -26,6 +26,7 @@ mod web_mount {
             store_dir: None,
             modules_dir: None,
             store_label: label.or_else(|| Some("browser wasm".to_string())),
+            mcp_url: None,
         };
 
         Application::with_platform(Rc::new(platform)).run(move |cx| {

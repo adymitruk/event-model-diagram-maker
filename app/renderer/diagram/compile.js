@@ -1593,15 +1593,15 @@
         "<head>\n" +
         '  <meta charset="utf-8">\n' +
         "  <title>" + escTitle + "</title>\n" +
-        '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod4">\n' +
+        '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod6">\n' +
         "</head>\n" +
         "<body>\n" +
         emptyBoard + "\n" +
         '<script type="application/json" id="emd-events">' + json + "</script>\n" +
-        '<script src="' + prefix + 'builder.js?v=mod4"></script>\n' +
-        '<script src="' + prefix + 'connectors.js?v=mod4"></script>\n' +
-        '<script src="' + prefix + 'settings.js?v=mod4"></script>\n' +
-        '<script src="' + prefix + 'modules.js?v=mod4"></script>\n' +
+        '<script src="' + prefix + 'builder.js?v=mod6"></script>\n' +
+        '<script src="' + prefix + 'connectors.js?v=mod6"></script>\n' +
+        '<script src="' + prefix + 'settings.js?v=mod6"></script>\n' +
+        '<script src="' + prefix + 'modules.js?v=mod6"></script>\n' +
         "</body>\n" +
         "</html>\n"
       );
@@ -1614,14 +1614,14 @@
       "<head>\n" +
       '  <meta charset="utf-8">\n' +
       "  <title>" + escTitle + "</title>\n" +
-      '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod4">\n' +
+      '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod6">\n' +
       "</head>\n" +
       "<body>\n" +
       board + "\n" +
-      '<script src="' + prefix + 'builder.js?v=mod4"></script>\n' +
-      '<script src="' + prefix + 'connectors.js?v=mod4"></script>\n' +
-      '<script src="' + prefix + 'settings.js?v=mod4"></script>\n' +
-      '<script src="' + prefix + 'modules.js?v=mod4"></script>\n' +
+      '<script src="' + prefix + 'builder.js?v=mod6"></script>\n' +
+      '<script src="' + prefix + 'connectors.js?v=mod6"></script>\n' +
+      '<script src="' + prefix + 'settings.js?v=mod6"></script>\n' +
+      '<script src="' + prefix + 'modules.js?v=mod6"></script>\n' +
       "</body>\n" +
       "</html>\n"
     );
