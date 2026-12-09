@@ -1183,6 +1183,13 @@ pub fn render_settings_popover<V: Render + 'static>(
             .map(|mod_m| mod_m.name.clone())
             .unwrap_or_else(|| id.to_string())
     };
+    let enabled_lookup = |id: &str| -> bool {
+        data.modules
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.enabled)
+            .unwrap_or(false)
+    };
     let mcp_connected = data.mcp_connected;
     let module_rows: Vec<AnyElement> = data
         .modules
@@ -1195,6 +1202,11 @@ pub fn render_settings_popover<V: Render + 'static>(
                 let names: Vec<String> = m.dependencies.iter().map(|d| name_lookup(d)).collect();
                 Some(format!("Requires {}", names.join(", ")))
             };
+            let opt_badges: Vec<(String, bool)> = m
+                .optional_dependencies
+                .iter()
+                .map(|opt_id| (format!("+{}", name_lookup(opt_id)), enabled_lookup(opt_id)))
+                .collect();
             div()
                 .id(("chk-mod", idx))
                 .w_full()
@@ -1260,6 +1272,20 @@ pub fn render_settings_popover<V: Render + 'static>(
                                             .child(lbl),
                                     )
                                 })
+                                .children(opt_badges.into_iter().map(|(lbl, on)| {
+                                    div()
+                                        .px(px(4.0))
+                                        .py(px(0.5))
+                                        .rounded(px(3.0))
+                                        .border_1()
+                                        .border_color(if on { rmo_hdr() } else { border_subtle() })
+                                        .bg(if on { rmo_bg() } else { surface_elevated() })
+                                        .text_size(px(9.0))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .text_color(if on { text_primary() } else { text_muted() })
+                                        .child(lbl)
+                                        .into_any_element()
+                                }))
                                 .when(m.id == "mcp" && m.enabled && mcp_connected, |d| {
                                     d.child(
                                         div()
@@ -1867,10 +1893,18 @@ pub fn render_merge_popout<V: Render + 'static>(
     )
 }
 
+#[derive(Clone)]
+pub struct OptionalIntegrationHelp {
+    pub name: String,
+    pub enabled: bool,
+    pub effect: String,
+}
+
 pub fn render_module_help_popover<V: Render + 'static>(
     meta: &ModuleMeta,
     dep_names: &[String],
     dependent_names: &[String],
+    optional_integrations: &[OptionalIntegrationHelp],
     viewport_w: f32,
     viewport_h: f32,
     cx: &mut Context<V>,
@@ -1987,6 +2021,78 @@ pub fn render_module_help_popover<V: Render + 'static>(
                                     .child(format!("Required by: {}", dependent_names.join(", "))),
                             )
                         }),
+                )
+            })
+            .when(!optional_integrations.is_empty(), |d| {
+                d.child(
+                    div()
+                        .border_t_1()
+                        .border_color(border_subtle())
+                        .pt(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(text_muted())
+                                .child("Optional integrations"),
+                        )
+                        .children(optional_integrations.iter().map(|opt| {
+                            div()
+                                .p(px(6.0))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(if opt.enabled {
+                                    rmo_hdr()
+                                } else {
+                                    border_subtle()
+                                })
+                                .bg(if opt.enabled {
+                                    rmo_bg()
+                                } else {
+                                    surface_elevated()
+                                })
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .justify_between()
+                                        .items_center()
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(text_primary())
+                                        .child(format!("+{}", opt.name))
+                                        .child(
+                                            div()
+                                                .px(px(4.0))
+                                                .py(px(0.5))
+                                                .rounded(px(3.0))
+                                                .bg(surface_bg())
+                                                .border_1()
+                                                .border_color(if opt.enabled {
+                                                    rmo_hdr()
+                                                } else {
+                                                    border_subtle()
+                                                })
+                                                .text_size(px(9.0))
+                                                .child(if opt.enabled { "ON" } else { "OFF" }),
+                                        ),
+                                )
+                                .when(!opt.effect.is_empty(), |box_div| {
+                                    box_div.child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(text_muted())
+                                            .child(opt.effect.clone()),
+                                    )
+                                })
+                                .into_any_element()
+                        })),
                 )
             })
             .when(!meta.help_details.is_empty(), |d| {

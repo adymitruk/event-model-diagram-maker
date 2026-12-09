@@ -18,7 +18,7 @@
     : new URL("../modules/", document.currentScript.src);
   const OFF_KEY = "emd-modules-off";
 
-  /** @type {Map<string, { id: string, name: string, description: string, dependencies: string[], help: { summary: string, details: string[] }, main: string, base: URL }>} */
+  /** @type {Map<string, { id: string, name: string, description: string, dependencies: string[], optionalDependencies: string[], optionalDependencyEffects: Record<string, string>, help: { summary: string, details: string[] }, main: string, base: URL }>} */
   const metas = new Map();
   /** @type {Map<string, { id: string, install: Function, uninstall?: Function }>} */
   const registered = new Map();
@@ -106,6 +106,35 @@
     writeOff(off);
   }
 
+  function emitModulesChanged(id) {
+    try {
+      window.dispatchEvent(
+        new CustomEvent("emd:modules-changed", {
+          detail: {
+            id: id || null,
+            enabledIds: [...metas.keys()].filter((k) => isEnabled(k)),
+            activeIds: [...active],
+          },
+        })
+      );
+    } catch (_) {}
+  }
+
+  function refreshOpenModuleHelp() {
+    const pop = document.getElementById("emd-mod-help-pop");
+    if (!pop || !pop.classList.contains("is-open") || !pop.dataset.moduleId) return;
+    const meta = metas.get(pop.dataset.moduleId);
+    if (!meta) return;
+    pop.querySelectorAll(".emd-mod-opt-row[data-opt-id]").forEach((row) => {
+      const optId = row.dataset.optId;
+      const on = isEnabled(optId);
+      row.classList.toggle("is-on", on);
+      row.classList.toggle("is-off", !on);
+      const st = row.querySelector(".emd-mod-opt-state");
+      if (st) st.textContent = on ? "on" : "off";
+    });
+  }
+
   function syncModuleCheckboxes() {
     const list = document.getElementById("emd-modules-list");
     if (!list) return;
@@ -117,6 +146,13 @@
       const row = input.closest(".emd-mod-item");
       if (row) row.classList.toggle("is-enabled", enabled);
     });
+    list.querySelectorAll(".emd-mod-opt-dep[data-opt-id]").forEach((badge) => {
+      const optId = badge.dataset.optId;
+      const optOn = !off.has(optId);
+      badge.classList.toggle("is-on", optOn);
+      badge.classList.toggle("is-off", !optOn);
+    });
+    refreshOpenModuleHelp();
   }
 
   function idsFromListing(html) {
@@ -171,6 +207,19 @@
       const dependencies = Array.isArray(json.dependencies)
         ? json.dependencies.filter((d) => validId(d) && d !== id)
         : [];
+      const optionalDependencies = Array.isArray(json.optionalDependencies)
+        ? json.optionalDependencies.filter((d) => validId(d) && d !== id && !dependencies.includes(d))
+        : [];
+      const rawEffects =
+        json.optionalDependencyEffects && typeof json.optionalDependencyEffects === "object"
+          ? json.optionalDependencyEffects
+          : {};
+      const optionalDependencyEffects = {};
+      for (const optId of optionalDependencies) {
+        if (typeof rawEffects[optId] === "string" && rawEffects[optId].trim()) {
+          optionalDependencyEffects[optId] = rawEffects[optId].trim();
+        }
+      }
       const helpObj = json.help && typeof json.help === "object" ? json.help : null;
       const details = helpObj && Array.isArray(helpObj.details)
         ? helpObj.details.filter((s) => typeof s === "string" && s.trim())
@@ -188,6 +237,8 @@
         name: typeof json.name === "string" && json.name ? json.name : id,
         description: typeof json.description === "string" ? json.description : "",
         dependencies,
+        optionalDependencies,
+        optionalDependencyEffects,
         help: { summary, details },
         main,
         base,
@@ -277,6 +328,42 @@
       pop.appendChild(depBar);
     }
 
+    const optDeps = meta.optionalDependencies || [];
+    if (optDeps.length) {
+      const h3Opt = document.createElement("h3");
+      h3Opt.textContent = "Optional integrations";
+      pop.appendChild(h3Opt);
+      const optList = document.createElement("div");
+      optList.className = "emd-mod-opt-list";
+      for (const optId of optDeps) {
+        const optMeta = metas.get(optId);
+        const optName = optMeta ? optMeta.name : optId;
+        const optOn = isEnabled(optId);
+        const row = document.createElement("div");
+        row.className = "emd-mod-opt-row " + (optOn ? "is-on" : "is-off");
+        row.dataset.optId = optId;
+        const headRow = document.createElement("div");
+        headRow.className = "emd-mod-opt-row-head";
+        const nameEl = document.createElement("span");
+        nameEl.className = "emd-mod-opt-name";
+        nameEl.textContent = "+" + optName;
+        const stateEl = document.createElement("span");
+        stateEl.className = "emd-mod-opt-state";
+        stateEl.textContent = optOn ? "on" : "off";
+        headRow.append(nameEl, stateEl);
+        row.appendChild(headRow);
+        const eff = meta.optionalDependencyEffects && meta.optionalDependencyEffects[optId];
+        if (eff) {
+          const effEl = document.createElement("div");
+          effEl.className = "emd-mod-opt-effect";
+          effEl.textContent = eff;
+          row.appendChild(effEl);
+        }
+        optList.appendChild(row);
+      }
+      pop.appendChild(optList);
+    }
+
     const details = (meta.help && meta.help.details) || [];
     if (details.length) {
       const h3 = document.createElement("h3");
@@ -330,6 +417,7 @@
       syncModuleCheckboxes();
       deactivate(id);
     }
+    emitModulesChanged(id);
   }
 
   function ensureFieldset(pop) {
@@ -394,6 +482,20 @@
         depBadge.textContent = "Requires " + depNames.join(", ");
         label.appendChild(depBadge);
       }
+      if (meta.optionalDependencies && meta.optionalDependencies.length) {
+        for (const optId of meta.optionalDependencies) {
+          const optBadge = document.createElement("span");
+          const optOn = isEnabled(optId);
+          optBadge.className = "emd-mod-opt-dep " + (optOn ? "is-on" : "is-off");
+          optBadge.dataset.optId = optId;
+          const optName = metas.get(optId) ? metas.get(optId).name : optId;
+          optBadge.textContent = "+" + optName;
+          optBadge.title =
+            (meta.optionalDependencyEffects && meta.optionalDependencyEffects[optId]) ||
+            "Optional integration with " + optName;
+          label.appendChild(optBadge);
+        }
+      }
 
       const helpBtn = document.createElement("button");
       helpBtn.type = "button";
@@ -445,6 +547,7 @@
     mod.install({ root });
     active.add(mod.id);
     activateReadyDependents(mod.id);
+    emitModulesChanged(mod.id);
   }
 
   function deactivate(id) {
@@ -461,6 +564,7 @@
       mod.uninstall();
     }
     active.delete(id);
+    emitModulesChanged(id);
   }
 
   function loadAndInstall(meta) {
@@ -478,7 +582,7 @@
     loading.add(meta.id);
     const script = document.createElement("script");
     const modUrl = new URL(meta.main, meta.base);
-    if (!modUrl.search) modUrl.searchParams.set("v", "mod3");
+    if (!modUrl.search) modUrl.searchParams.set("v", "mod4");
     script.src = modUrl.href;
     script.dataset.emdModule = meta.id;
     script.onload = () => {
@@ -512,6 +616,12 @@
       }
     },
     isEnabled,
+    isActive(id) {
+      return active.has(id);
+    },
+    getEnabledIds() {
+      return [...metas.keys()].filter((k) => isEnabled(k));
+    },
     getMetas() {
       return [...metas.values()];
     },

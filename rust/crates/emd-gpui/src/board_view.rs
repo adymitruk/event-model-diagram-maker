@@ -1,3 +1,12 @@
+#[cfg(not(target_arch = "wasm32"))]
+use crate::ai_chat::{
+    AiWorkerResult, build_provider_request, build_system_prompt, build_tool_definitions,
+    spawn_ai_request,
+};
+use crate::ai_chat::{
+    AiCapabilities, AiChatMsg, AiChatState, AiDrawerAction, AiFocusField, AiMsgRole, AiSubPanel,
+    AiToolCall, PendingEditApproval, is_edit_tool_name, paint_chat_icon, render_ai_drawer,
+};
 use crate::card_editor::{CardEditorAction, CardEditorState, render_card_editor_popover};
 use crate::connectors_view::{
     HighlightFilter, PortShaft, paint_band_canvas, paint_burger_icon, paint_export_icon,
@@ -200,6 +209,9 @@ pub struct EmdBoardView {
     mcp_bridge: Option<McpBridgeHandle>,
     #[cfg(not(target_arch = "wasm32"))]
     mcp_connected_last: bool,
+    ai_chat: AiChatState,
+    #[cfg(not(target_arch = "wasm32"))]
+    ai_rx: Option<std::sync::mpsc::Receiver<AiWorkerResult>>,
     ast_state: AstViewerState,
     header_open: bool,
     header_pinned: bool,
@@ -276,7 +288,14 @@ impl EmdBoardView {
 
         #[cfg(not(target_arch = "wasm32"))]
         let mcp_bridge = if modules.is_enabled("mcp") {
-            Some(McpBridgeHandle::start(state.title.clone()))
+            Some(McpBridgeHandle::start_with_caps(
+                state.title.clone(),
+                crate::mcp_bridge::McpCapabilities {
+                    edit: modules.is_enabled("edit"),
+                    analyzer: modules.is_enabled("analyzer"),
+                    ai: modules.is_enabled("ai"),
+                },
+            ))
         } else {
             None
         };
@@ -292,6 +311,7 @@ impl EmdBoardView {
                 let keep_going = this
                     .update(cx, |this, cx| {
                         this.poll_mcp_bridge(cx);
+                        this.poll_ai_worker(cx);
                     })
                     .is_ok();
                 if !keep_going {
@@ -347,6 +367,9 @@ impl EmdBoardView {
             mcp_bridge,
             #[cfg(not(target_arch = "wasm32"))]
             mcp_connected_last,
+            ai_chat: AiChatState::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            ai_rx: None,
             ast_state: AstViewerState::default(),
             header_open: false,
             header_pinned: false,
@@ -1909,16 +1932,34 @@ impl EmdBoardView {
                     if !self.modules.is_enabled("analyzer") {
                         self.analyzer_open = false;
                     }
+                    if !self.modules.is_enabled("ai") {
+                        self.ai_chat.open = false;
+                        self.ai_chat.busy = false;
+                        self.ai_chat.pending_approval = None;
+                        self.ai_chat.focus_field = None;
+                        self.ai_chat.generation = self.ai_chat.generation.wrapping_add(1);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            self.ai_rx = None;
+                        }
+                    }
                     #[cfg(not(target_arch = "wasm32"))]
                     {
+                        let caps = crate::mcp_bridge::McpCapabilities {
+                            edit: self.modules.is_enabled("edit"),
+                            analyzer: self.modules.is_enabled("analyzer"),
+                            ai: self.modules.is_enabled("ai"),
+                        };
                         let want_mcp = self.modules.is_enabled("mcp");
                         if want_mcp && self.mcp_bridge.is_none() {
-                            let h = McpBridgeHandle::start(self.state.title.clone());
+                            let h = McpBridgeHandle::start_with_caps(self.state.title.clone(), caps);
                             self.mcp_connected_last = h.is_connected();
                             self.mcp_bridge = Some(h);
                         } else if !want_mcp && let Some(mut b) = self.mcp_bridge.take() {
                             b.stop();
                             self.mcp_connected_last = false;
+                        } else if let Some(b) = &self.mcp_bridge {
+                            b.update_capabilities(caps);
                         }
                     }
                     cx.notify();
@@ -4566,6 +4607,12 @@ impl EmdBoardView {
         let edit_enabled = self.modules.is_enabled("edit");
         let export_enabled = self.modules.is_enabled("export");
         let analyzer_enabled = self.modules.is_enabled("analyzer");
+        let ai_enabled = self.modules.is_enabled("ai");
+        let ai_icon_col = if self.ai_chat.open {
+            wfl_blue()
+        } else {
+            text_primary()
+        };
 
         if self.history_open && edit_enabled {
             let full_desc = if self.cursor == 0 {
@@ -5096,6 +5143,51 @@ impl EmdBoardView {
                                     )
                                     .child(badge_lbl),
                                 "Information Correctness Analyzer",
+                                cx,
+                            ))
+                        })
+                        .when(ai_enabled, |d| {
+                            d.child(Self::with_hud_tooltip(
+                                div()
+                                    .id("hud-ai")
+                                    .w(px(30.0))
+                                    .h(px(28.0))
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(if self.ai_chat.open {
+                                        wfl_blue()
+                                    } else {
+                                        border_subtle()
+                                    })
+                                    .bg(if self.ai_chat.open {
+                                        accent_bg()
+                                    } else {
+                                        surface_bg()
+                                    })
+                                    .shadow_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            this.ai_chat.open = !this.ai_chat.open;
+                                            if this.ai_chat.open {
+                                                this.ai_chat.focus_field =
+                                                    Some(AiFocusField::Composer);
+                                                this.clear_hover_state();
+                                            } else {
+                                                this.ai_chat.focus_field = None;
+                                            }
+                                            this.hud_tooltip = None;
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(paint_chat_icon(ai_icon_col)),
+                                "AI Chat",
                                 cx,
                             ))
                         })
@@ -5755,10 +5847,28 @@ impl EmdBoardView {
                 .map(|d| self.modules.name_for(d))
                 .collect();
             let dependent_names = self.modules.dependents_of(&meta.id);
+            let optional_integrations: Vec<crate::popovers::OptionalIntegrationHelp> = meta
+                .optional_dependencies
+                .iter()
+                .map(|opt_id| {
+                    let effect = meta
+                        .optional_dependency_effects
+                        .iter()
+                        .find(|(k, _)| k == opt_id)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_default();
+                    crate::popovers::OptionalIntegrationHelp {
+                        name: self.modules.name_for(opt_id),
+                        enabled: self.modules.is_enabled(opt_id),
+                        effect,
+                    }
+                })
+                .collect();
             header_popovers.push(render_module_help_popover(
                 meta,
                 &dep_names,
                 &dependent_names,
+                &optional_integrations,
                 self.viewport_w,
                 self.viewport_h + self.header_offset_y(),
                 cx,
@@ -6857,6 +6967,59 @@ impl Render for EmdBoardView {
                     }
                     return;
                 }
+                if this.ai_chat.is_text_focused() {
+                    let focused = this.ai_chat.focus_field;
+                    match key {
+                        "escape" => {
+                            this.ai_chat.focus_field = None;
+                            cx.notify();
+                        }
+                        "enter" => {
+                            if focused == Some(AiFocusField::Composer) {
+                                if ev.keystroke.modifiers.shift {
+                                    this.ai_chat.push_str_to_focused("\n");
+                                    cx.notify();
+                                } else {
+                                    let text = this.ai_chat.draft.trim().to_string();
+                                    if !text.is_empty() && !this.ai_chat.busy {
+                                        this.ai_chat.draft.clear();
+                                        this.ai_start_prompt(text, cx);
+                                    }
+                                }
+                            } else {
+                                this.ai_chat.focus_field = None;
+                                cx.notify();
+                            }
+                        }
+                        "backspace" => {
+                            this.ai_chat.backspace_focused();
+                            cx.notify();
+                        }
+                        "v" if ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform => {
+                            if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                                this.ai_chat.push_str_to_focused(&txt);
+                                cx.notify();
+                            }
+                        }
+                        "space" => {
+                            if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.alt {
+                                this.ai_chat.push_str_to_focused(" ");
+                                cx.notify();
+                            }
+                        }
+                        _ => {
+                            if !ev.keystroke.modifiers.control
+                                && !ev.keystroke.modifiers.alt
+                                && let Some(ch) = &ev.keystroke.key_char
+                                && ch.chars().all(|c| !c.is_control())
+                            {
+                                this.ai_chat.push_str_to_focused(ch);
+                                cx.notify();
+                            }
+                        }
+                    }
+                    return;
+                }
                 if this.ast_open && this.inline_edit.is_none() && this.card_editor.is_none() {
                     let cmd = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
                     match key {
@@ -6961,19 +7124,39 @@ impl Render for EmdBoardView {
             .when(self.header_visible(), |d| d.child(self.render_header_bar(cx)))
             .child(
                 div()
-                    .id("emd-board-stage")
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .relative()
-                    .overflow_hidden()
-                    .children(slice_elements)
-                    .children(sticky)
-                    .children(stage_hud)
-                    .when_some(connect_overlay, |d, el| d.child(el))
-                    .when_some(replay_overlay, |d, el| d.child(el))
-                    .when_some(merge_popout_overlay, |d, el| d.child(el))
-                    .when_some(clipped_cues_overlay, |d, el| d.child(el)),
+                    .flex()
+                    .flex_row()
+                    .child(
+                        div()
+                            .id("emd-board-stage")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .min_w(px(0.0))
+                            .h_full()
+                            .relative()
+                            .overflow_hidden()
+                            .children(slice_elements)
+                            .children(sticky)
+                            .children(stage_hud)
+                            .when_some(connect_overlay, |d, el| d.child(el))
+                            .when_some(replay_overlay, |d, el| d.child(el))
+                            .when_some(merge_popout_overlay, |d, el| d.child(el))
+                            .when_some(clipped_cues_overlay, |d, el| d.child(el)),
+                    )
+                    .when(self.modules.is_enabled("ai") && self.ai_chat.open, |row| {
+                        let caps = self.ai_capabilities();
+                        row.child(render_ai_drawer(
+                            &self.ai_chat,
+                            caps,
+                            cx,
+                            |this, action, window, cx| {
+                                this.handle_ai_action(action, window, cx);
+                            },
+                        ))
+                    }),
             )
             .children(header_popovers)
     }
@@ -7284,6 +7467,9 @@ impl EmdBoardView {
                 }))
             }
             "analyze_board" => {
+                if !self.modules.is_enabled("analyzer") {
+                    return Err("Analyzer module is disabled on this desktop board.".to_string());
+                }
                 let report = analyze_board(&self.state);
                 Ok(serde_json::json!({
                     "ok": report.issues.is_empty(),
@@ -7810,6 +7996,300 @@ impl EmdBoardView {
                 Ok(serde_json::json!({ "slc": slc, "text": text }))
             }
             other => Err(format!("Unknown MCP method: {other}")),
+        }
+    }
+}
+
+impl EmdBoardView {
+    fn ai_capabilities(&self) -> AiCapabilities {
+        AiCapabilities {
+            edit: self.modules.is_enabled("edit"),
+            analyzer: self.modules.is_enabled("analyzer"),
+            mcp: self.modules.is_enabled("mcp"),
+        }
+    }
+
+    fn handle_ai_action(
+        &mut self,
+        action: AiDrawerAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            AiDrawerAction::Close => {
+                self.ai_chat.open = false;
+                self.ai_chat.focus_field = None;
+                self.focus_handle.focus(window, cx);
+                cx.notify();
+            }
+            AiDrawerAction::ToggleSetup => {
+                self.ai_chat.subpanel = if self.ai_chat.subpanel == AiSubPanel::Setup {
+                    AiSubPanel::None
+                } else {
+                    AiSubPanel::Setup
+                };
+                cx.notify();
+            }
+            AiDrawerAction::ToggleSettings => {
+                self.ai_chat.subpanel = if self.ai_chat.subpanel == AiSubPanel::Settings {
+                    AiSubPanel::None
+                } else {
+                    AiSubPanel::Settings
+                };
+                cx.notify();
+            }
+            AiDrawerAction::ClearChat => {
+                self.ai_chat.clear_chat();
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.ai_rx = None;
+                }
+                cx.notify();
+            }
+            AiDrawerAction::SendOrStop => {
+                if self.ai_chat.busy {
+                    self.ai_chat.busy = false;
+                    self.ai_chat.generation = self.ai_chat.generation.wrapping_add(1);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.ai_rx = None;
+                    }
+                    cx.notify();
+                } else {
+                    let text = self.ai_chat.draft.trim().to_string();
+                    if !text.is_empty() {
+                        self.ai_chat.draft.clear();
+                        self.ai_start_prompt(text, cx);
+                    }
+                }
+            }
+            AiDrawerAction::QuickPrompt(prompt) => {
+                if !self.ai_chat.busy {
+                    self.ai_start_prompt(prompt, cx);
+                }
+            }
+            AiDrawerAction::SelectProvider(prov) => {
+                self.ai_chat.config.provider = prov;
+                self.ai_chat.config.endpoint = prov.default_endpoint().to_string();
+                self.ai_chat.config.model = prov.default_model().to_string();
+                self.ai_chat.config.save();
+                cx.notify();
+            }
+            AiDrawerAction::ToggleConfirmEdits => {
+                self.ai_chat.config.confirm_edits = !self.ai_chat.config.confirm_edits;
+                self.ai_chat.config.save();
+                cx.notify();
+            }
+            AiDrawerAction::ToggleUseHermesMcp => {
+                self.ai_chat.config.use_hermes_mcp = !self.ai_chat.config.use_hermes_mcp;
+                self.ai_chat.config.save();
+                cx.notify();
+            }
+            AiDrawerAction::FocusField(field) => {
+                self.focus_handle.focus(window, cx);
+                self.ai_chat.focus_field = Some(field);
+                cx.notify();
+            }
+            AiDrawerAction::ApprovePendingEdit => {
+                self.ai_resolve_pending_edit(true, cx);
+            }
+            AiDrawerAction::SkipPendingEdit => {
+                self.ai_resolve_pending_edit(false, cx);
+            }
+            AiDrawerAction::CopySnippet(code) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(code));
+                self.export_toast = Some("Copied snippet to clipboard".to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    fn ai_start_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+        if !self.modules.is_enabled("ai") || self.ai_chat.busy {
+            return;
+        }
+        self.ai_chat.messages.push(AiChatMsg {
+            role: AiMsgRole::User,
+            content: text.clone(),
+            ui_text: text,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+        });
+        self.ai_chat.busy = true;
+        self.ai_chat.generation = self.ai_chat.generation.wrapping_add(1);
+        self.ai_continue_loop(6, cx);
+        cx.notify();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn ai_continue_loop(&mut self, _steps_left: usize, cx: &mut Context<Self>) {
+        self.ai_chat.busy = false;
+        self.ai_chat.messages.push(AiChatMsg {
+            role: AiMsgRole::Error,
+            content: "Outbound HTTP chat runs in the HTML browser module or native desktop app (`emd-desktop`).".to_string(),
+            ui_text: "Outbound HTTP chat runs in the HTML browser module or native desktop app (`emd-desktop`).".to_string(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+        });
+        cx.notify();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ai_continue_loop(&mut self, steps_left: usize, cx: &mut Context<Self>) {
+        if steps_left == 0 {
+            self.ai_chat.busy = false;
+            self.ai_chat.messages.push(AiChatMsg {
+                role: AiMsgRole::Error,
+                content: "Stopped after maximum AI tool steps.".to_string(),
+                ui_text: "Stopped after maximum AI tool steps.".to_string(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+            });
+            cx.notify();
+            return;
+        }
+        let caps = self.ai_capabilities();
+        let tools = build_tool_definitions(caps.edit, caps.analyzer);
+        let ast = state_to_emd_markdown(&self.state);
+        let analysis_ref = caps.analyzer.then_some(&self.analysis);
+        let sys = build_system_prompt(&self.state.title, &ast, caps, analysis_ref);
+        let req = build_provider_request(&self.ai_chat.config, &sys, &self.ai_chat.messages, &tools);
+        let gen_id = self.ai_chat.generation;
+        self.ai_chat.remaining_steps = steps_left;
+        self.ai_rx = Some(spawn_ai_request(gen_id, req));
+        cx.notify();
+    }
+
+    fn ai_execute_tool(
+        &mut self,
+        name: &str,
+        args: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.handle_mcp_call(name, args, cx)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (name, args, cx);
+            Err("Tool execution requires native desktop or HTML runtime.".to_string())
+        }
+    }
+
+    fn ai_run_tool_calls(
+        &mut self,
+        calls: Vec<AiToolCall>,
+        idx: usize,
+        steps_left: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if idx >= calls.len() {
+            self.ai_continue_loop(steps_left, cx);
+            return;
+        }
+        let call = calls[idx].clone();
+        if is_edit_tool_name(&call.name) && self.ai_chat.config.confirm_edits {
+            self.ai_chat.pending_approval = Some(PendingEditApproval {
+                call,
+                remaining: calls[idx + 1..].to_vec(),
+                steps_left,
+            });
+            cx.notify();
+            return;
+        }
+        let out_str = match self.ai_execute_tool(&call.name, &call.arguments, cx) {
+            Ok(v) => v.to_string(),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        };
+        let preview = if out_str.len() > 220 {
+            format!("{}…", &out_str[..220])
+        } else {
+            out_str.clone()
+        };
+        self.ai_chat.messages.push(AiChatMsg {
+            role: AiMsgRole::Tool,
+            content: out_str,
+            ui_text: format!("Tool {} -> {preview}", call.name),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(call.id),
+            tool_name: Some(call.name),
+        });
+        self.ai_run_tool_calls(calls, idx + 1, steps_left, cx);
+    }
+
+    fn ai_resolve_pending_edit(&mut self, approved: bool, cx: &mut Context<Self>) {
+        let Some(pend) = self.ai_chat.pending_approval.take() else {
+            return;
+        };
+        let out_str = if approved {
+            match self.ai_execute_tool(&pend.call.name, &pend.call.arguments, cx) {
+                Ok(v) => v.to_string(),
+                Err(e) => serde_json::json!({ "error": e }).to_string(),
+            }
+        } else {
+            serde_json::json!({ "skipped": true, "reason": "User skipped edit." }).to_string()
+        };
+        let label = if approved { "Applied" } else { "Skipped" };
+        self.ai_chat.messages.push(AiChatMsg {
+            role: AiMsgRole::Tool,
+            content: out_str,
+            ui_text: format!("{label} {}", pend.call.name),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(pend.call.id),
+            tool_name: Some(pend.call.name),
+        });
+        self.ai_run_tool_calls(pend.remaining, 0, pend.steps_left, cx);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_ai_worker(&mut self, cx: &mut Context<Self>) {
+        let Some(rx) = &self.ai_rx else {
+            return;
+        };
+        let Ok(res) = rx.try_recv() else {
+            return;
+        };
+        self.ai_rx = None;
+        if res.generation != self.ai_chat.generation {
+            return;
+        }
+        let _ = res.format;
+        match res.outcome {
+            Err(err) => {
+                self.ai_chat.busy = false;
+                self.ai_chat.messages.push(AiChatMsg {
+                    role: AiMsgRole::Error,
+                    content: err.clone(),
+                    ui_text: err,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    tool_name: None,
+                });
+                cx.notify();
+            }
+            Ok((text, tool_calls)) => {
+                if !text.is_empty() || !tool_calls.is_empty() {
+                    self.ai_chat.messages.push(AiChatMsg {
+                        role: AiMsgRole::Assistant,
+                        content: text.clone(),
+                        ui_text: text,
+                        tool_calls: tool_calls.clone(),
+                        tool_call_id: None,
+                        tool_name: None,
+                    });
+                }
+                if tool_calls.is_empty() {
+                    self.ai_chat.busy = false;
+                    cx.notify();
+                } else {
+                    let next_steps = self.ai_chat.remaining_steps.saturating_sub(1);
+                    self.ai_run_tool_calls(tool_calls, 0, next_steps, cx);
+                }
+            }
         }
     }
 }

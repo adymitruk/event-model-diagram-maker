@@ -22,10 +22,29 @@ impl PendingMcpCall {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpCapabilities {
+    pub edit: bool,
+    pub analyzer: bool,
+    pub ai: bool,
+}
+
+impl Default for McpCapabilities {
+    fn default() -> Self {
+        Self {
+            edit: true,
+            analyzer: true,
+            ai: true,
+        }
+    }
+}
+
 pub struct McpBridgeHandle {
     stop: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
     title: Arc<Mutex<String>>,
+    capabilities: Arc<Mutex<McpCapabilities>>,
+    caps_dirty: Arc<AtomicBool>,
     rx: Mutex<Receiver<PendingMcpCall>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -39,23 +58,39 @@ impl McpBridgeHandle {
     }
 
     pub fn start(title: String) -> Self {
-        Self::start_with_url(Self::configured_url(), title)
+        Self::start_with_caps(title, McpCapabilities::default())
+    }
+
+    pub fn start_with_caps(title: String, caps: McpCapabilities) -> Self {
+        Self::start_with_url_and_caps(Self::configured_url(), title, caps)
     }
 
     pub fn start_with_url(url: String, initial_title: String) -> Self {
+        Self::start_with_url_and_caps(url, initial_title, McpCapabilities::default())
+    }
+
+    pub fn start_with_url_and_caps(
+        url: String,
+        initial_title: String,
+        initial_caps: McpCapabilities,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let connected = Arc::new(AtomicBool::new(false));
         let title = Arc::new(Mutex::new(initial_title));
+        let capabilities = Arc::new(Mutex::new(initial_caps));
+        let caps_dirty = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<PendingMcpCall>();
 
         let stop_bg = Arc::clone(&stop);
         let conn_bg = Arc::clone(&connected);
         let title_bg = Arc::clone(&title);
+        let caps_bg = Arc::clone(&capabilities);
+        let dirty_bg = Arc::clone(&caps_dirty);
 
         let handle = thread::Builder::new()
             .name("emd-mcp-ws".to_string())
             .spawn(move || {
-                run_loop(&url, stop_bg, conn_bg, title_bg, tx);
+                run_loop(&url, stop_bg, conn_bg, title_bg, caps_bg, dirty_bg, tx);
             })
             .ok();
 
@@ -63,6 +98,8 @@ impl McpBridgeHandle {
             stop,
             connected,
             title,
+            capabilities,
+            caps_dirty,
             rx: Mutex::new(rx),
             thread: handle,
         }
@@ -75,6 +112,15 @@ impl McpBridgeHandle {
     pub fn update_title(&self, next: String) {
         if let Ok(mut guard) = self.title.lock() {
             *guard = next;
+        }
+    }
+
+    pub fn update_capabilities(&self, caps: McpCapabilities) {
+        if let Ok(mut guard) = self.capabilities.lock()
+            && *guard != caps
+        {
+            *guard = caps;
+            self.caps_dirty.store(true, Ordering::Relaxed);
         }
     }
 
@@ -346,6 +392,8 @@ fn run_loop(
     stop: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
     title: Arc<Mutex<String>>,
+    capabilities: Arc<Mutex<McpCapabilities>>,
+    caps_dirty: Arc<AtomicBool>,
     tx: mpsc::Sender<PendingMcpCall>,
 ) {
     let Some(ep) = parse_ws_url(url) else {
@@ -370,11 +418,18 @@ fn run_loop(
                             .lock()
                             .map(|g| g.clone())
                             .unwrap_or_else(|_| "EMD".to_string());
+                        let cur_caps = capabilities.lock().map(|g| *g).unwrap_or_default();
+                        caps_dirty.store(false, Ordering::Relaxed);
                         let hello = serde_json::json!({
                             "type": "hello",
                             "title": board_title,
                             "url": "emd-desktop://local",
                             "client": "emd-desktop",
+                            "capabilities": {
+                                "edit": cur_caps.edit,
+                                "analyzer": cur_caps.analyzer,
+                                "ai": cur_caps.ai,
+                            },
                         })
                         .to_string();
                         let hello_frame =
@@ -387,6 +442,26 @@ fn run_loop(
                         let mut frags: Vec<u8> = Vec::new();
                         let mut tmp = [0u8; 4096];
                         'conn: while !stop.load(Ordering::Relaxed) {
+                            if caps_dirty.swap(false, Ordering::Relaxed) {
+                                let c = capabilities.lock().map(|g| *g).unwrap_or_default();
+                                let cap_msg = serde_json::json!({
+                                    "type": "capabilities",
+                                    "capabilities": {
+                                        "edit": c.edit,
+                                        "analyzer": c.analyzer,
+                                        "ai": c.ai,
+                                    }
+                                })
+                                .to_string();
+                                let frame = encode_client_frame(
+                                    0x01,
+                                    cap_msg.as_bytes(),
+                                    next_mask(&mut rng_seq),
+                                );
+                                if stream.write_all(&frame).is_err() {
+                                    break 'conn;
+                                }
+                            }
                             match stream.read(&mut tmp) {
                                 Ok(0) => break 'conn,
                                 Ok(n) => {

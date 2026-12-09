@@ -9,6 +9,8 @@ pub struct ModuleMeta {
     pub name: String,
     pub description: String,
     pub dependencies: Vec<String>,
+    pub optional_dependencies: Vec<String>,
+    pub optional_dependency_effects: Vec<(String, String)>,
     pub help_summary: String,
     pub help_details: Vec<String>,
     pub enabled: bool,
@@ -28,6 +30,8 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
             name: "Edit".to_string(),
             description: "Edit the board: slices, joins, and event-sourced history.".to_string(),
             dependencies: Vec::new(),
+            optional_dependencies: Vec::new(),
+            optional_dependency_effects: Vec::new(),
             help_summary: "Interactive Event Model editor with event-sourced undo/history and live board mutations.".to_string(),
             help_details: vec![
                 "Toggle Edit mode from the top toolbar to add workflows (WFL), slices (COM, RMO, NAV, or 2-slice PRO), actors (UBA lanes), and services (SVC lanes).".to_string(),
@@ -41,13 +45,19 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
             id: "mcp".to_string(),
             name: "MCP Bridge".to_string(),
             description: "Connect this board to the local EMD MCP server for live inspection and control.".to_string(),
-            dependencies: vec!["edit".to_string()],
-            help_summary: "Connects the live board (HTML browser or Rust desktop) over WebSocket (ws://127.0.0.1:4789/ws) to AI assistants such as Hermes via modules/mcp/server.mjs.".to_string(),
+            dependencies: Vec::new(),
+            optional_dependencies: vec!["edit".to_string(), "analyzer".to_string()],
+            optional_dependency_effects: vec![
+                ("edit".to_string(), "Enables live edit_* MCP tools so Hermes, Antigravity, or other MCP clients can mutate the diagram in real time.".to_string()),
+                ("analyzer".to_string(), "Enables the analyze_board MCP API so assistants can check the Event Model for Information Correctness violations.".to_string()),
+            ],
+            help_summary: "Connects the live board (HTML browser or Rust desktop) over WebSocket (ws://127.0.0.1:4789/ws) to external assistants such as Hermes or Antigravity via modules/mcp/server.mjs.".to_string(),
             help_details: vec![
-                "Requires the Edit module so assistants can mutate the live diagram while you watch and discuss it.".to_string(),
-                "Read tools: get_ast, get_board_html, list_workflows, list_slices, list_users, list_services, list_cards, list_joins, get_property_flow, get_view_prefs, get_hover_lock, analyze_board.".to_string(),
-                "Live edit tools: edit_set_board_title, edit_add_workflow, edit_rename_workflow, edit_add_user, edit_add_service, edit_rename_lane, edit_add_slice, edit_remove_slice, edit_add_card, edit_update_card, edit_remove_card, edit_add_join, edit_set_joins, edit_add_map.".to_string(),
-                "View & export tools: set_view_prefs, set_hover_lock, focus_locked_instance, open_rmo_replayer, seek_rmo_replayer, scroll_connector_end, export_ast, compile_emd.".to_string(),
+                "Always available tools: get_ast, get_board_html, list_workflows, list_slices, list_users, list_services, list_cards, list_joins, get_property_flow, get_view_prefs, get_hover_lock, set_view_prefs, set_hover_lock, focus_locked_instance, open_rmo_replayer, seek_rmo_replayer, scroll_connector_end, export_ast, compile_emd.".to_string(),
+                "Optional +Edit: unlocks edit_set_board_title, edit_add_workflow, edit_rename_workflow, edit_add_user, edit_add_service, edit_rename_lane, edit_add_slice, edit_remove_slice, edit_add_card, edit_update_card, edit_remove_card, edit_add_join, edit_set_joins, edit_add_map and notifies clients via notifications/tools/list_changed.".to_string(),
+                "Optional +Analyzer: unlocks analyze_board to return Information Correctness issues ('No source for this data in the EMD').".to_string(),
+                "Hermes setup: add emd (`command: node`, `args: [\"/path/to/modules/mcp/server.mjs\"]`) under `mcp_servers` in `~/.hermes/config.yaml` and enable `API_SERVER_ENABLED=true` in `~/.hermes/.env`.".to_string(),
+                "Antigravity setup: add the same stdio `node modules/mcp/server.mjs` entry under `mcpServers` in your Antigravity `mcp_config.json`.".to_string(),
             ],
             enabled: true,
         },
@@ -56,6 +66,8 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
             name: "Export & Clipboard".to_string(),
             description: "Export or copy the Event Model Diagram to Lucidchart, Google Drawings, Miro, draw.io, Excalidraw, Mermaid, and SVG.".to_string(),
             dependencies: Vec::new(),
+            optional_dependencies: Vec::new(),
+            optional_dependency_effects: Vec::new(),
             help_summary: "Multi-format diagram export and rich clipboard integration for external whiteboards.".to_string(),
             help_details: vec![
                 "Adds the Export icon button to the top toolbar (beside AST).".to_string(),
@@ -70,11 +82,33 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
             name: "Analyzer".to_string(),
             description: "Highlight Information Correctness problems where a value or connector has no source in the EMD.".to_string(),
             dependencies: Vec::new(),
+            optional_dependencies: Vec::new(),
+            optional_dependency_effects: Vec::new(),
             help_summary: "Walks the Event Model value chain left to right to verify Information Correctness.".to_string(),
             help_details: vec![
                 "Paints unsourced property values red directly on COM, RMO, EVT, ERR, and SCR cards.".to_string(),
                 "Paints broken, backward, multi-service, or unsourced data-flow connectors red.".to_string(),
                 "Adds an Issues badge in the top toolbar listing every violation ('No source for this data in the EMD'); click an issue to jump straight to it.".to_string(),
+            ],
+            enabled: true,
+        },
+        ModuleMeta {
+            id: "ai".to_string(),
+            name: "AI Chat".to_string(),
+            description: "Chat with your Event Model via local Hermes, OpenAI-compatible, Ollama, Anthropic, or Gemini APIs.".to_string(),
+            dependencies: Vec::new(),
+            optional_dependencies: vec!["edit".to_string(), "analyzer".to_string(), "mcp".to_string()],
+            optional_dependency_effects: vec![
+                ("edit".to_string(), "Lets AI chat propose or directly apply live changes (add WFL, SLC, PRO, EVT, cards, joins, MAPs) into event-sourced history.".to_string()),
+                ("analyzer".to_string(), "Lets AI chat run analyze_board to find and help fix Information Correctness issues.".to_string()),
+                ("mcp".to_string(), "Lets a running local Hermes gateway or Antigravity session inspect and edit this board externally via modules/mcp/server.mjs.".to_string()),
+            ],
+            help_summary: "Opens a docked right-side AI assistant drawer next to the live board. Defaults to local Hermes (http://127.0.0.1:8642/v1) and supports OpenAI-compatible, Ollama, Anthropic, and Gemini endpoints.".to_string(),
+            help_details: vec![
+                "Always read-aware: injects board workflows, slices, lanes, cards, joins, and Event Modeling rules (COM->EVT, 2-slice PRO gear units, single-SVC RMOs).".to_string(),
+                "Optional +Edit: grants live editing tools in chat; applies edits straight into undoable history unless 'Confirm before editing' is enabled.".to_string(),
+                "Optional +Analyzer: exposes Information Correctness diagnostics and quick-fix prompts in chat.".to_string(),
+                "Hermes & Antigravity: open Setup inside the AI drawer to copy ~/.hermes/.env, ~/.hermes/config.yaml, and Antigravity mcp_config.json snippets.".to_string(),
             ],
             enabled: true,
         },
@@ -166,6 +200,33 @@ fn discover_from_dir(dir: &Path) -> Vec<ModuleMeta> {
                     .collect()
             })
             .unwrap_or_default();
+        let optional_dependencies: Vec<String> = val
+            .get("optionalDependencies")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str())
+                    .filter(|s| is_valid_id(s) && *s != id && !dependencies.iter().any(|d| d == *s))
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let optional_dependency_effects: Vec<(String, String)> = val
+            .get("optionalDependencyEffects")
+            .and_then(|v| v.as_object())
+            .map(|obj| {
+                optional_dependencies
+                    .iter()
+                    .filter_map(|opt_id| {
+                        obj.get(opt_id)
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| (opt_id.clone(), s.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let help_obj = val.get("help");
         let help_summary = help_obj
             .and_then(|h| h.get("summary"))
@@ -188,6 +249,8 @@ fn discover_from_dir(dir: &Path) -> Vec<ModuleMeta> {
             name,
             description,
             dependencies,
+            optional_dependencies,
+            optional_dependency_effects,
             help_summary,
             help_details,
             enabled: true,
@@ -439,29 +502,57 @@ mod tests {
         assert!(reg.modules.iter().any(|m| m.id == "edit"));
         assert!(reg.modules.iter().any(|m| m.id == "export"));
         assert!(reg.modules.iter().any(|m| m.id == "mcp"));
+        assert!(reg.modules.iter().any(|m| m.id == "analyzer"));
         assert!(reg.is_enabled("edit"));
         assert!(reg.is_enabled("export"));
         assert!(reg.is_enabled("mcp"));
+        assert!(reg.is_enabled("analyzer"));
+
+        let mcp_meta = reg.modules.iter().find(|m| m.id == "mcp").unwrap().clone();
+        assert!(mcp_meta.dependencies.is_empty());
+        assert!(mcp_meta.optional_dependencies.iter().any(|d| d == "edit"));
+        assert!(mcp_meta.optional_dependencies.iter().any(|d| d == "analyzer"));
 
         let edit_idx = reg.modules.iter().position(|m| m.id == "edit").unwrap();
         let export_idx = reg.modules.iter().position(|m| m.id == "export").unwrap();
-        let mcp_idx = reg.modules.iter().position(|m| m.id == "mcp").unwrap();
 
-        // Disabling `edit` cascades to disable `mcp` (which depends on `edit`).
+        // Disabling `edit` does NOT auto-disable `mcp` when `edit` is an optional dependency.
         reg.toggle(edit_idx);
         assert!(!reg.is_enabled("edit"));
-        assert!(!reg.is_enabled("mcp"));
+        assert!(reg.is_enabled("mcp"));
 
         reg.toggle(export_idx);
 
         let mut reloaded = ModuleRegistry::discover_with_config(Some(&mods_dir), Some(tmp.clone()));
         assert!(!reloaded.is_enabled("edit"));
         assert!(!reloaded.is_enabled("export"));
-        assert!(!reloaded.is_enabled("mcp"));
-
-        // Enabling `mcp` cascades to auto-enable its `edit` dependency.
-        reloaded.toggle(mcp_idx);
         assert!(reloaded.is_enabled("mcp"));
+
+        // Hard dependency test: synthetic module with `dependencies: ["edit"]` cascades both ways.
+        let mut with_hard = reloaded.clone();
+        with_hard.modules.push(ModuleMeta {
+            id: "hard-dep".to_string(),
+            name: "Hard Dep".to_string(),
+            description: String::new(),
+            dependencies: vec!["edit".to_string()],
+            optional_dependencies: Vec::new(),
+            optional_dependency_effects: Vec::new(),
+            help_summary: String::new(),
+            help_details: Vec::new(),
+            enabled: false,
+        });
+        let hard_idx = with_hard.modules.len() - 1;
+        with_hard.toggle(hard_idx);
+        assert!(with_hard.is_enabled("hard-dep"));
+        assert!(with_hard.is_enabled("edit"));
+        let edit_idx2 = with_hard.modules.iter().position(|m| m.id == "edit").unwrap();
+        with_hard.toggle(edit_idx2);
+        assert!(!with_hard.is_enabled("edit"));
+        assert!(!with_hard.is_enabled("hard-dep"));
+
+        // Re-enable edit in reloaded state.
+        let edit_idx_r = reloaded.modules.iter().position(|m| m.id == "edit").unwrap();
+        reloaded.toggle(edit_idx_r);
         assert!(reloaded.is_enabled("edit"));
 
         let _ = std::fs::remove_file(&tmp);

@@ -1,3 +1,4 @@
+pub mod ai_chat;
 pub mod board_view;
 pub mod card_editor;
 pub mod connectors_view;
