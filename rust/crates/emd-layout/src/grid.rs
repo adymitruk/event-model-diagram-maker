@@ -375,13 +375,13 @@ impl BoardLayout {
                             .map(|rc| rc.props.as_slice())
                             .unwrap_or(&[]);
                         let (ew, eh) = estimate_card_box(&c.title, ref_props, &[], s_scale);
-                        (ew.max(176.0 * s_scale), eh.max(66.0 * s_scale))
+                        (ew.max(216.0 * s_scale), eh.max(66.0 * s_scale))
                     } else {
                         (130.0 * s_scale, 74.0 * s_scale)
                     }
                 } else if !c.props.is_empty() {
                     let (ew, eh) = estimate_card_box(&c.title, &c.props, &[], s_scale);
-                    (ew.max(176.0 * s_scale), eh.max(66.0 * s_scale))
+                    (ew.max(216.0 * s_scale), eh.max(66.0 * s_scale))
                 } else {
                     (160.0 * s_scale, 76.0 * s_scale)
                 }

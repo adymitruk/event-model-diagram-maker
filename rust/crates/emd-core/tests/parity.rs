@@ -183,11 +183,11 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
         assert_eq!(s_cp.joins.len(), s_full.joins.len());
     }
 
-    // 469/469 corridor parity against reference unconference HTML
+    // 504/504 corridor parity against reference unconference HTML
     let state = log.current_state();
-    assert_eq!(state.slices, 67);
-    assert_eq!(state.joins.len(), 91);
-    assert_eq!(state.pro_pairs().len(), 3);
+    assert_eq!(state.slices, 72);
+    assert_eq!(state.joins.len(), 94);
+    assert_eq!(state.pro_pairs().len(), 4);
     assert!(state.rmo_svc_violations().is_empty());
     assert!(
         emd_core::analyze_board(state).issues.is_empty(),
@@ -205,9 +205,9 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
                     col.rows
                         .iter()
                         .map(|r| {
-                            let pid = r.first().map(|cell| cell.value_str().to_string()).unwrap_or_default();
-                            let status = r.get(6).map(|cell| cell.value_str().to_string()).unwrap_or_default();
-                            (pid, status)
+                            let po = r.first().map(|cell| cell.value_str().to_string()).unwrap_or_default();
+                            let result = r.get(6).map(|cell| cell.value_str().to_string()).unwrap_or_default();
+                            (po, result)
                         })
                         .collect()
                 })
@@ -218,40 +218,58 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
     assert_eq!(
         pending_rows,
         vec![
-            (14, vec![("P-1".to_string(), "Pending".to_string())]),
-            (16, vec![("P-1".to_string(), "Paid".to_string())]),
+            (14, vec![("PO-1".to_string(), "Pending".to_string())]),
+            (16, vec![("PO-1".to_string(), "CONF-8421".to_string())]),
             (
                 21,
                 vec![
-                    ("P-1".to_string(), "Paid".to_string()),
-                    ("P-2".to_string(), "Pending".to_string()),
+                    ("PO-1".to_string(), "CONF-8421".to_string()),
+                    ("PO-2".to_string(), "Pending".to_string()),
                 ],
             ),
             (
                 23,
                 vec![
-                    ("P-1".to_string(), "Paid".to_string()),
-                    ("P-2".to_string(), "Paid".to_string()),
+                    ("PO-1".to_string(), "CONF-8421".to_string()),
+                    ("PO-2".to_string(), "CONF-9104".to_string()),
                 ],
             ),
             (
                 30,
                 vec![
-                    ("P-1".to_string(), "Paid".to_string()),
-                    ("P-2".to_string(), "Paid".to_string()),
-                    ("P-3".to_string(), "Pending".to_string()),
+                    ("PO-1".to_string(), "CONF-8421".to_string()),
+                    ("PO-2".to_string(), "CONF-9104".to_string()),
+                    ("PO-3".to_string(), "Pending".to_string()),
                 ],
             ),
             (
                 32,
                 vec![
-                    ("P-1".to_string(), "Paid".to_string()),
-                    ("P-2".to_string(), "Paid".to_string()),
-                    ("P-3".to_string(), "Paid".to_string()),
+                    ("PO-1".to_string(), "CONF-8421".to_string()),
+                    ("PO-2".to_string(), "CONF-9104".to_string()),
+                    ("PO-3".to_string(), "Insufficient funds".to_string()),
+                ],
+            ),
+            (
+                35,
+                vec![
+                    ("PO-1".to_string(), "CONF-8421".to_string()),
+                    ("PO-2".to_string(), "CONF-9104".to_string()),
+                    ("PO-3".to_string(), "Insufficient funds".to_string()),
+                    ("PO-4".to_string(), "Pending".to_string()),
+                ],
+            ),
+            (
+                37,
+                vec![
+                    ("PO-1".to_string(), "CONF-8421".to_string()),
+                    ("PO-2".to_string(), "CONF-9104".to_string()),
+                    ("PO-3".to_string(), "Insufficient funds".to_string()),
+                    ("PO-4".to_string(), "CONF-9512".to_string()),
                 ],
             ),
         ],
-        "Pending Payments TODO list should show Pending -> Paid across initial and done-state RMO slices"
+        "Pending Payments TODO list should track PO-1..PO-4 through Pending -> confirmation / failure across all 8 slices"
     );
     let rust_html = render_state_to_board_html(state);
     assert!(rust_html.contains("has-pro-card"));
@@ -263,7 +281,7 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
 
     let ref_corridors = extract_cell_corridors(&ref_html);
     let rust_corridors = extract_cell_corridors(&rust_html);
-    assert_eq!(ref_corridors.len(), 469);
+    assert_eq!(ref_corridors.len(), 504);
     for (k, expected) in &ref_corridors {
         assert_eq!(
             rust_corridors.get(k),
@@ -272,9 +290,9 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
         );
     }
 
-    // RMO Replay Index finds all 16 MBA RMOs
+    // RMO Replay Index finds all 19 MBA RMOs
     let replay_idx = RmoReplayIndex::build(state);
-    assert_eq!(replay_idx.by_rmo_card_idx.len(), 16);
+    assert_eq!(replay_idx.by_rmo_card_idx.len(), 19);
     for fam in replay_idx.by_rmo_card_idx.values() {
         assert!(fam.steps.len() >= 2, "expected replay steps for {}", fam.title);
         let last_step = fam.steps.last().unwrap();

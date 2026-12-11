@@ -297,7 +297,6 @@ impl EmdBoardView {
             let caps = crate::mcp_bridge::McpCapabilities {
                 edit: modules.is_enabled("edit"),
                 analyzer: modules.is_enabled("analyzer"),
-                export: modules.is_enabled("export"),
                 ai: modules.is_enabled("ai"),
             };
             let url = mcp_url
@@ -1962,7 +1961,6 @@ impl EmdBoardView {
                         let caps = crate::mcp_bridge::McpCapabilities {
                             edit: self.modules.is_enabled("edit"),
                             analyzer: self.modules.is_enabled("analyzer"),
-                            export: self.modules.is_enabled("export"),
                             ai: self.modules.is_enabled("ai"),
                         };
                         let want_mcp = self.modules.is_enabled("mcp");
@@ -8472,40 +8470,6 @@ impl EmdBoardView {
                 Ok(serde_json::json!({
                     "headId": self.history.active_head_id(),
                     "cursor": self.cursor,
-                }))
-            }
-            "export_diagram" => {
-                if !self.modules.is_enabled("export") {
-                    return Err("Export module is disabled on this desktop board.".to_string());
-                }
-                let fmt = p
-                    .and_then(|o| o.get("format"))
-                    .and_then(|v| v.as_str())
-                    .ok_or("format is required")?
-                    .to_lowercase();
-                let (mime, content) = match fmt.as_str() {
-                    "svg" => ("image/svg+xml", export_svg(&self.state)),
-                    "mermaid" => ("text/plain", export_mermaid(&self.state)),
-                    "drawio" => ("application/xml", export_drawio_xml(&self.state)),
-                    "excalidraw" => (
-                        "application/json",
-                        export_excalidraw_clipboard_json(&self.state),
-                    ),
-                    "miro_tsv" => (
-                        "text/tab-separated-values",
-                        export_miro_tsv(&self.state),
-                    ),
-                    "miro_csv" => ("text/csv", export_miro_csv(&self.state)),
-                    "lucid_html" => (
-                        "text/html",
-                        export_lucid_clipboard_html(&self.state),
-                    ),
-                    other => return Err(format!("Unsupported export format: {other}")),
-                };
-                Ok(serde_json::json!({
-                    "format": fmt,
-                    "mime": mime,
-                    "content": content,
                 }))
             }
             "add_command_slice" => {

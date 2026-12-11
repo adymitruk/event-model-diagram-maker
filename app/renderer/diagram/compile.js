@@ -740,23 +740,31 @@
 
     if (rmoTitle === "Pending Payments") {
       const col = snap.collections[0];
+      const po = propsMap.get("poNumber") || propsMap.get("paymentId") || "";
       if (eTitle === "Payment Submitted" && col) {
         col.rows.push([
-          { name: "paymentId", value: propsMap.get("paymentId") || "" },
+          { name: "poNumber", value: po },
           { name: "attendeeId", value: propsMap.get("attendeeId") || "" },
           { name: "name", value: propsMap.get("name") || "" },
           { name: "eventId", value: propsMap.get("eventId") || "" },
           { name: "amount", value: propsMap.get("amount") || "" },
           { name: "cardLast4", value: propsMap.get("cardLast4") || "" },
-          { name: "status", value: "Pending" },
+          { name: "result", value: "Pending" },
         ]);
-      } else if (eTitle === "Payment Processed" && col) {
-        const pid = propsMap.get("paymentId") || "";
-        const nextStatus = propsMap.get("status") || "Paid";
-        const statusIdx = (col.headers || []).indexOf("status");
+      } else if ((eTitle === "Payment Succeeded" || eTitle === "Payment Processed") && col) {
+        const nextVal = propsMap.get("confirmationNumber") || propsMap.get("status") || "Confirmed";
+        const resIdx = (col.headers || []).indexOf("result");
         col.rows.forEach((r) => {
-          if (r[0] && r[0].value === pid && statusIdx >= 0 && r[statusIdx]) {
-            r[statusIdx].value = nextStatus;
+          if (r[0] && r[0].value === po && resIdx >= 0 && r[resIdx]) {
+            r[resIdx].value = nextVal;
+          }
+        });
+      } else if (eTitle === "Payment Failed" && col) {
+        const nextVal = propsMap.get("failureReason") || "Failed";
+        const resIdx = (col.headers || []).indexOf("result");
+        col.rows.forEach((r) => {
+          if (r[0] && r[0].value === po && resIdx >= 0 && r[resIdx]) {
+            r[resIdx].value = nextVal;
           }
         });
       }
@@ -764,15 +772,31 @@
     }
 
     if (rmoTitle === "Payment Confirmation") {
-      if (eTitle === "Payment Processed") {
+      if (eTitle === "Payment Succeeded" || eTitle === "Payment Processed") {
         snap.props = [
-          { name: "paymentId", value: propsMap.get("paymentId") || "" },
+          { name: "poNumber", value: propsMap.get("poNumber") || propsMap.get("paymentId") || "" },
           { name: "attendeeId", value: propsMap.get("attendeeId") || "" },
           { name: "name", value: propsMap.get("name") || "" },
           { name: "eventId", value: propsMap.get("eventId") || "" },
           { name: "amount", value: propsMap.get("amount") || "" },
           { name: "cardLast4", value: propsMap.get("cardLast4") || "" },
-          { name: "status", value: propsMap.get("status") || "Paid" },
+          { name: "confirmationNumber", value: propsMap.get("confirmationNumber") || "" },
+        ];
+      }
+      return;
+    }
+
+    if (rmoTitle === "Payment Failure") {
+      if (eTitle === "Payment Failed") {
+        snap.props = [
+          { name: "poNumber", value: propsMap.get("poNumber") || "" },
+          { name: "attendeeId", value: propsMap.get("attendeeId") || "" },
+          { name: "name", value: propsMap.get("name") || "" },
+          { name: "eventId", value: propsMap.get("eventId") || "" },
+          { name: "amount", value: propsMap.get("amount") || "" },
+          { name: "cardLast4", value: propsMap.get("cardLast4") || "" },
+          { name: "errorCode", value: propsMap.get("errorCode") || "" },
+          { name: "failureReason", value: propsMap.get("failureReason") || "" },
         ];
       }
       return;
@@ -1229,7 +1253,11 @@
 
         // Initialize starting snapshot (either prior family state or empty structure)
         let startSnap;
-        if (lastFamilySnap.has(c.title)) {
+        if (
+          lastFamilySnap.has(c.title) &&
+          c.title !== "Payment Confirmation" &&
+          c.title !== "Payment Failure"
+        ) {
           startSnap = cloneSnap(lastFamilySnap.get(c.title));
         } else {
           const initProps = [];
@@ -1611,15 +1639,15 @@
         "<head>\n" +
         '  <meta charset="utf-8">\n' +
         "  <title>" + escTitle + "</title>\n" +
-        '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod8">\n' +
+        '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod9">\n' +
         "</head>\n" +
         "<body>\n" +
         emptyBoard + "\n" +
         '<script type="application/json" id="emd-events">' + json + "</script>\n" +
-        '<script src="' + prefix + 'builder.js?v=mod8"></script>\n' +
-        '<script src="' + prefix + 'connectors.js?v=mod8"></script>\n' +
-        '<script src="' + prefix + 'settings.js?v=mod8"></script>\n' +
-        '<script src="' + prefix + 'modules.js?v=mod8"></script>\n' +
+        '<script src="' + prefix + 'builder.js?v=mod9"></script>\n' +
+        '<script src="' + prefix + 'connectors.js?v=mod9"></script>\n' +
+        '<script src="' + prefix + 'settings.js?v=mod9"></script>\n' +
+        '<script src="' + prefix + 'modules.js?v=mod9"></script>\n' +
         "</body>\n" +
         "</html>\n"
       );
@@ -1632,14 +1660,14 @@
       "<head>\n" +
       '  <meta charset="utf-8">\n' +
       "  <title>" + escTitle + "</title>\n" +
-      '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod8">\n' +
+      '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod9">\n' +
       "</head>\n" +
       "<body>\n" +
       board + "\n" +
-      '<script src="' + prefix + 'builder.js?v=mod8"></script>\n' +
-      '<script src="' + prefix + 'connectors.js?v=mod8"></script>\n' +
-      '<script src="' + prefix + 'settings.js?v=mod8"></script>\n' +
-      '<script src="' + prefix + 'modules.js?v=mod8"></script>\n' +
+      '<script src="' + prefix + 'builder.js?v=mod9"></script>\n' +
+      '<script src="' + prefix + 'connectors.js?v=mod9"></script>\n' +
+      '<script src="' + prefix + 'settings.js?v=mod9"></script>\n' +
+      '<script src="' + prefix + 'modules.js?v=mod9"></script>\n' +
       "</body>\n" +
       "</html>\n"
     );

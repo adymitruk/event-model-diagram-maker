@@ -582,7 +582,7 @@
     loading.add(meta.id);
     const script = document.createElement("script");
     const modUrl = new URL(meta.main, meta.base);
-    if (!modUrl.search) modUrl.searchParams.set("v", "mod8");
+    if (!modUrl.search) modUrl.searchParams.set("v", "mod9");
     script.src = modUrl.href;
     script.dataset.emdModule = meta.id;
     script.onload = () => {

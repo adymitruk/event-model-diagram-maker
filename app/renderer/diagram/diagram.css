@@ -2427,7 +2427,7 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
 }
 /* Data-introducing PRO: white card straddling the 2-slice seam with gear in top-right */
 .pro-dock.has-pro-card {
-  --pro-card-w: calc(11.5rem * var(--scale));
+  --pro-card-w: calc(17.5rem * var(--scale));
   align-items: center;
   min-height: calc(5.2rem * var(--scale));
   padding-top: calc(0.45rem * var(--scale));
@@ -2484,6 +2484,10 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
 }
 .pro-dock .pro.pro-card > .props > div {
   padding: 0.06em 0.2em;
+}
+.pro-dock .pro.pro-card > .props dt,
+.pro-dock .pro.pro-card > .props dd {
+  white-space: nowrap;
 }
 .pro-dock .pro.pro-card-ghost {
   width: calc(var(--pro-card-w) / 2);
