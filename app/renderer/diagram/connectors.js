@@ -1865,21 +1865,42 @@
       return document.documentElement.dataset[key] !== '0';
     }
 
-    /** "Signup Url: signupToken → signupUrl" → { inputs, outputs }. */
+    /** "Signup Url: signupToken → signupUrl" → { inputs, outputs } (or array of specs). */
+    function parseMapRules(text) {
+      const chunks = String(text || '')
+        .split(';')
+        .map((c) => c.trim())
+        .filter(Boolean);
+      const rules = [];
+      chunks.forEach((chunk) => {
+        const raw = chunk.replace(/\s+/g, ' ').trim();
+        const arrow = raw.indexOf('→');
+        const arrowAlt = arrow >= 0 ? -1 : raw.indexOf('->');
+        const idx = arrow >= 0 ? arrow : arrowAlt;
+        if (idx < 0) return;
+        let left = raw.slice(0, idx).trim();
+        const right = raw.slice(idx + (arrow >= 0 ? 1 : 2)).trim();
+        const colon = left.indexOf(':');
+        if (colon >= 0) left = left.slice(colon + 1).trim();
+        const splitProps = (s) =>
+          s
+            .split(',')
+            .map((p) => p.trim())
+            .filter(Boolean);
+        const inputs = splitProps(left);
+        const outputs = splitProps(right);
+        if (inputs.length && outputs.length) rules.push({ inputs, outputs });
+      });
+      return rules;
+    }
+
     function parseMapNote(text) {
-      const raw = String(text || '').replace(/\s+/g, ' ').trim();
-      const arrow = raw.indexOf('→');
-      if (arrow < 0) return { inputs: [], outputs: [] };
-      let left = raw.slice(0, arrow).trim();
-      const right = raw.slice(arrow + 1).trim();
-      const colon = left.indexOf(':');
-      if (colon >= 0) left = left.slice(colon + 1).trim();
-      const splitProps = (s) =>
-        s
-          .split(',')
-          .map((p) => p.trim())
-          .filter(Boolean);
-      return { inputs: splitProps(left), outputs: splitProps(right) };
+      const rules = parseMapRules(text);
+      if (!rules.length) return { inputs: [], outputs: [] };
+      return {
+        inputs: [...new Set(rules.flatMap((r) => r.inputs))],
+        outputs: [...new Set(rules.flatMap((r) => r.outputs))],
+      };
     }
 
     /**
@@ -2010,18 +2031,18 @@
       return [...new Set(propRows(card).map(propNameOf).filter(Boolean))];
     }
 
-    function mapElForJoin(j) {
+    function mapElsForJoin(j) {
       if (j.fromEl && j.fromEl.classList.contains('com')) {
         return j.fromEl.parentElement
-          ? j.fromEl.parentElement.querySelector(':scope > .map')
-          : null;
+          ? [...j.fromEl.parentElement.querySelectorAll(':scope > .map')]
+          : [];
       }
       if (j.toEl && j.toEl.classList.contains('rmo')) {
         return j.toEl.parentElement
-          ? j.toEl.parentElement.querySelector(':scope > .map')
-          : null;
+          ? [...j.toEl.parentElement.querySelectorAll(':scope > .map')]
+          : [];
       }
-      return null;
+      return [];
     }
 
     function siteKey(card, prop, value) {
@@ -2061,31 +2082,34 @@
 
       joins.forEach((j) => {
         if (!j.fromEl || !j.toEl) return;
-        const mapEl = mapElForJoin(j);
-        const { inputs, outputs } = mapEl
-          ? parseMapNote(mapEl.textContent)
-          : { inputs: [], outputs: [] };
+        const mapEls = mapElsForJoin(j);
         const fromNames = propNamesOn(j.fromEl);
         const toNames = propNamesOn(j.toEl);
-        const mappedIn = new Set(inputs);
-        const mappedOut = new Set(outputs);
+        const mappedIn = new Set();
+        const mappedOut = new Set();
         // MAP: each input example links to each output example on the other card.
-        inputs.forEach((inp) => {
-          const fromSites = propSitesOn(j.fromEl, inp);
-          outputs.forEach((out) => {
-            const toSites = propSitesOn(j.toEl, out);
-            fromSites.forEach((fs) => {
-              toSites.forEach((ts) => {
-                linkSites(
-                  j.fromEl,
-                  inp,
-                  fs.value,
-                  j.toEl,
-                  out,
-                  ts.value,
-                  j.id,
-                  mapEl
-                );
+        mapEls.forEach((mapEl) => {
+          parseMapRules(mapEl.textContent).forEach(({ inputs, outputs }) => {
+            inputs.forEach((inp) => mappedIn.add(inp));
+            outputs.forEach((out) => mappedOut.add(out));
+            inputs.forEach((inp) => {
+              const fromSites = propSitesOn(j.fromEl, inp);
+              outputs.forEach((out) => {
+                const toSites = propSitesOn(j.toEl, out);
+                fromSites.forEach((fs) => {
+                  toSites.forEach((ts) => {
+                    linkSites(
+                      j.fromEl,
+                      inp,
+                      fs.value,
+                      j.toEl,
+                      out,
+                      ts.value,
+                      j.id,
+                      mapEl
+                    );
+                  });
+                });
               });
             });
           });
@@ -2108,12 +2132,13 @@
         });
       });
 
-      // Same-slice SCR ↔ COM / RMO by property name + matching example value.
+      // Same-slice SCR ↔ COM / RMO by property name + matching example value (plus MAP notes).
       emd.querySelectorAll('.cell.mba[data-slc]').forEach((mba) => {
         const si = sliceOf(mba);
         const host = mba.querySelector(':scope > .com, :scope > .rmo');
         if (!host) return;
         const hostNames = new Set(propNamesOn(host));
+        const mbaMaps = [...mba.querySelectorAll(':scope > .map')];
         // SCR↔COM / SCR↔RMO corridor is the upper-band local — never the
         // COM→EVT write join (that left the upper shaft dark when a later MAP
         // value was locked while the SCR was still marked as a write endpoint).
@@ -2145,6 +2170,23 @@
               linkSites(scr, name, scrVal, host, name, hs.value, joinId, null);
             });
           });
+          if (host.classList.contains('rmo') && mbaMaps.length) {
+            mbaMaps.forEach((mapEl) => {
+              parseMapRules(mapEl.textContent).forEach(({ inputs, outputs }) => {
+                inputs.forEach((inp) => {
+                  const hostSites = propSitesOn(host, inp);
+                  outputs.forEach((out) => {
+                    propSitesOn(scr, out).forEach((ss) => {
+                      const sVal = ss.el ? propValueOf(ss.el) : '';
+                      hostSites.forEach((hs) => {
+                        linkSites(host, inp, hs.value, scr, out, sVal, joinId, mapEl);
+                      });
+                    });
+                  });
+                });
+              });
+            });
+          }
         });
         // Same-slice PRO TODO RMO -> PRO COM (two-slice PRO unit) by matching property + value.
         const proDockLeft = emd.querySelector(`.cell.uba[data-slc="${si}"] .pro-dock-left`);
@@ -2331,6 +2373,13 @@
           });
           if (extraIds.size) {
             emd.querySelectorAll('[data-join-ids]').forEach((el) => {
+              if (el.classList.contains('hop')) {
+                const hIds = (el.dataset.hJoinIds || '').split(',').filter(Boolean);
+                const vIds = (el.dataset.vJoinIds || '').split(',').filter(Boolean);
+                if (hIds.some((id) => extraIds.has(id))) el.classList.add('hot-h');
+                if (vIds.some((id) => extraIds.has(id))) el.classList.add('hot-v');
+                return;
+              }
               const ids = el.dataset.joinIds.split(',');
               if (ids.some((id) => extraIds.has(id))) el.classList.add('path-hot');
             });
@@ -2345,6 +2394,16 @@
       const host = mba.querySelector(':scope > .com, :scope > .rmo');
       if (!host) return [];
       if (host.classList.contains('rmo')) {
+        const si = sliceOf(host);
+        const { outputs } = parseMapNote(mapEl.textContent);
+        const hostNames = new Set(propNamesOn(host));
+        const scrJoins = localUpper.filter((j) => j.cellSi === si && j.fromEl === host);
+        if (
+          scrJoins.length &&
+          outputs.some((o) => !hostNames.has(o) && scrJoins.some((j) => propNamesOn(j.toEl).includes(o)))
+        ) {
+          return scrJoins;
+        }
         return joins.filter((j) => j.toId === host.id);
       }
       if (host.classList.contains('com')) {
@@ -2370,7 +2429,17 @@
     }
 
     function markEndpoint(el) {
-      if (el) el.classList.add('endpoint-hot');
+      if (!el) return;
+      el.classList.add('endpoint-hot');
+      if (el.classList && el.classList.contains('pro')) {
+        const dock = el.closest('.pro-dock[data-pro-pair]');
+        if (dock) {
+          const pairVal = dock.getAttribute('data-pro-pair');
+          emd.querySelectorAll(`.pro-dock[data-pro-pair="${pairVal}"] .pro`).forEach((peer) => {
+            peer.classList.add('endpoint-hot');
+          });
+        }
+      }
     }
 
     function applyJoinHighlight(idSet, opts) {
@@ -2380,6 +2449,7 @@
       // Tile paint set: a lit COM→EVT write also lights the SCR↔COM upper shaft
       // in that column (the SCR is already an endpoint of the write path).
       const paintIds = new Set(idSet);
+      const proPairsToMark = new Set();
       if (!endsOnly) {
         joins.forEach((j) => {
           if (!idSet.has(String(j.id))) return;
@@ -2391,6 +2461,7 @@
                   ? j.cellSi - 1
                   : null;
             if (pairSlice != null) {
+              proPairsToMark.add(pairSlice);
               localUpper.forEach((u) => {
                 if (u.cellSi === pairSlice || u.cellSi === pairSlice + 1) {
                   paintIds.add(String(u.id));
@@ -2416,6 +2487,14 @@
         const ids = el.dataset.joinIds.split(',');
         if (ids.some((id) => paintIds.has(id))) el.classList.add('path-hot');
       });
+      if (!endsOnly) {
+        proPairsToMark.forEach((pairSlice) => {
+          markEndpoint(emd.querySelector(`.cell.mba[data-slc="${pairSlice}"] > .rmo`));
+          markEndpoint(emd.querySelector(`.cell.mba[data-slc="${pairSlice + 1}"] > .com`));
+          markEndpoint(emd.querySelector(`.cell.uba[data-slc="${pairSlice}"] .pro`));
+          markEndpoint(emd.querySelector(`.cell.uba[data-slc="${pairSlice + 1}"] .pro`));
+        });
+      }
       joins
         .filter((j) => idSet.has(String(j.id)))
         .forEach((j) => {
@@ -3720,7 +3799,7 @@
             }
             if (stem && turn) {
               const tr = turn.getBoundingClientRect();
-              stem.style.height = Math.max(0, Math.round(upperConnTop - tr.bottom)) + 'px';
+              stem.style.height = Math.max(0, Math.ceil(upperConnTop - tr.bottom)) + 'px';
             }
             return;
           }

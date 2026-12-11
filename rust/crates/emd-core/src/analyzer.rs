@@ -1,5 +1,5 @@
 use crate::state::{BitSet, BoardState};
-use crate::trace::{PropSite, extract_card_prop_sites, parse_map_note};
+use crate::trace::{PropSite, extract_card_prop_sites, parse_map_rules};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -55,21 +55,24 @@ fn is_err_diagnostic_prop(prop: &str) -> bool {
 }
 
 fn apply_map_outputs(
-    map_text: Option<&str>,
+    map_texts: Option<&[&str]>,
     source_names: &HashSet<&str>,
 ) -> HashSet<String> {
-    let Some(txt) = map_text else {
+    let Some(texts) = map_texts else {
         return HashSet::new();
     };
-    let (inputs, outputs) = parse_map_note(txt);
-    if inputs.is_empty() || outputs.is_empty() {
-        return HashSet::new();
+    let mut out = HashSet::new();
+    for txt in texts {
+        for (inputs, outputs) in parse_map_rules(txt) {
+            if inputs.is_empty() || outputs.is_empty() {
+                continue;
+            }
+            if inputs.iter().any(|inp| source_names.contains(inp.as_str())) {
+                out.extend(outputs);
+            }
+        }
     }
-    if inputs.iter().any(|inp| source_names.contains(inp.as_str())) {
-        outputs.into_iter().collect()
-    } else {
-        HashSet::new()
-    }
+    out
 }
 
 fn site_matches(sources: &[&PropSite], map_outputs: &HashSet<String>, prop: &str, value: &str) -> bool {
@@ -95,11 +98,10 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
         .map(|(i, c)| extract_card_prop_sites(i, c))
         .collect();
 
-    let map_by_slc: HashMap<usize, &str> = state
-        .maps
-        .iter()
-        .map(|m| (m.slc, m.text.as_str()))
-        .collect();
+    let mut map_by_slc: HashMap<usize, Vec<&str>> = HashMap::new();
+    for m in &state.maps {
+        map_by_slc.entry(m.slc).or_default().push(m.text.as_str());
+    }
 
     let mut joins_to: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
 
@@ -242,7 +244,7 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
             }
 
             let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
-            let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).copied(), &src_names);
+            let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).map(Vec::as_slice), &src_names);
 
             for s in sites {
                 if !site_matches(&sources, &map_outputs, &s.prop, &s.value) {
@@ -279,7 +281,7 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                 .map(|ci| sites_by_card[ci].iter().collect())
                 .unwrap_or_default();
             let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
-            let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).copied(), &src_names);
+            let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).map(Vec::as_slice), &src_names);
 
             for s in sites {
                 if card.kind == "err" && is_err_diagnostic_prop(&s.prop) {
@@ -333,7 +335,7 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                 }
             }
             let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
-            let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).copied(), &src_names);
+            let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).map(Vec::as_slice), &src_names);
 
             for s in sites {
                 if !s.data_class.contains("rmo-data") || s.value.trim().is_empty() {
@@ -375,7 +377,7 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                     .map(|ri| sites_by_card[ri].iter().collect())
                     .unwrap_or_default();
                 let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
-                let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).copied(), &src_names);
+                let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).map(Vec::as_slice), &src_names);
 
                 for s in sites {
                     if is_minted_id_prop(&s.prop) {
@@ -427,7 +429,7 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                     }
                 }
                 let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
-                let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).copied(), &src_names);
+                let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).map(Vec::as_slice), &src_names);
 
                 for s in sites {
                     if is_minted_id_prop(&s.prop) {
@@ -672,5 +674,43 @@ mod tests {
         assert!(report.is_local_edge_error(rmo_idx, scr2_idx));
         assert!(!report.error_joins.is_empty());
         assert!(report.error_sites.contains(&(rmo_idx, "ghostCount".into(), "99".into())));
+    }
+
+    #[test]
+    fn multiple_maps_on_same_slice_and_rmo_to_scr_map_pass() {
+        let mut evs = valid_board_events();
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: "rmo-1".into(),
+            props: vec![
+                Prop { name: "orderId".into(), value: "O-1".into() },
+                Prop { name: "displayItem".into(), value: "Widget".into() },
+                Prop { name: "summaryLine".into(), value: "O-1 Widget".into() },
+            ],
+        });
+        evs.push(BoardEvent::ScreenWireSet {
+            card_id: "scr-2".into(),
+            wire: Some(WireNode::Label {
+                caption: "Display".into(),
+                text: "Widget #O-1".into(),
+                data_prop: "scrSummary".into(),
+                data_class: "rmo-data".into(),
+            }),
+        });
+        evs.push(BoardEvent::MapAdded {
+            slc: 2,
+            text: "Item Rename: item -> displayItem".into(),
+        });
+        evs.push(BoardEvent::MapAdded {
+            slc: 2,
+            text: "Summary Combine: orderId, item -> summaryLine".into(),
+        });
+        evs.push(BoardEvent::MapAdded {
+            slc: 2,
+            text: "Screen Format: summaryLine -> scrSummary".into(),
+        });
+        let log = EventLog::from_events(evs);
+        let state = log.current_state().clone();
+        let report = analyze_board(&state);
+        assert!(report.issues.is_empty(), "expected 0 issues, got: {:?}", report.issues);
     }
 }

@@ -281,6 +281,12 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
         assert!(map_trace.hot_maps.contains(&m.slc));
         assert!(!map_trace.ordered_cards.is_empty());
     }
+    let ic_report = emd_core::analyzer::analyze_board(state);
+    assert!(
+        ic_report.issues.is_empty(),
+        "Expected 0 Information Correctness issues on unconference-organizer, got: {:?}",
+        ic_report.issues
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

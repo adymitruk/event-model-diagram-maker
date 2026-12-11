@@ -101,10 +101,12 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
 .cell.connector .shaft-v,
 .cell.connector .shaft-h,
 .uba .arr .shaft,
+.uba .pro-stem,
 .mba .arr .shaft,
 .lba .arr .shaft,
 .gwt .arr .shaft,
 .uba .arr .tile,
+.uba .tile,
 .mba .arr .tile,
 .lba .arr .tile,
 .gwt .arr .tile {
@@ -125,10 +127,12 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
 .emd.is-scrolling .cell.connector .shaft-v,
 .emd.is-scrolling .cell.connector .shaft-h,
 .emd.is-scrolling .uba .arr .shaft,
+.emd.is-scrolling .uba .pro-stem,
 .emd.is-scrolling .mba .arr .shaft,
 .emd.is-scrolling .lba .arr .shaft,
 .emd.is-scrolling .gwt .arr .shaft,
 .emd.is-scrolling .uba .arr .tile,
+.emd.is-scrolling .uba .tile,
 .emd.is-scrolling .mba .arr .tile,
 .emd.is-scrolling .lba .arr .tile,
 .emd.is-scrolling .gwt .arr .tile,
@@ -1277,6 +1281,9 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
   background-color: var(--map);
   opacity: 1;
 }
+.mba > .map + .map {
+  margin-top: 0.35rem;
+}
 .mba > .map + .gap {
   flex: 1 1 auto;
   justify-content: flex-start;
@@ -1551,6 +1558,7 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
 }
 .arr .tile,
 .gear-dock .tile,
+.pro-dock .tile,
 .rail-band .tile {
   flex: 0 0 var(--tile);
   width: var(--tile);
@@ -2372,6 +2380,8 @@ article h2 { margin: 0 0 0.65em; font-size: 1.14em; font-weight: 700; }
 .pro-route-right > .tile.turn-bl {
   flex: 0 0 auto;
   position: relative;
+  pointer-events: auto;
+  cursor: pointer;
 }
 .pro-route-left > .pro-stem,
 .pro-route-right > .pro-stem {

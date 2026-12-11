@@ -26,28 +26,59 @@ pub struct PropTraceResult {
     pub ordered_cards: Vec<usize>,
 }
 
+/// Parses semicolon-delimited MAP rules `"a, b -> c; d -> e"` into `(inputs, outputs)` pairs.
+pub fn parse_map_rules(text: &str) -> Vec<(Vec<String>, Vec<String>)> {
+    let mut rules = Vec::new();
+    for chunk in text.split(';').map(str::trim).filter(|c| !c.is_empty()) {
+        let raw: String = chunk.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (left_raw, right_raw) = if let Some(idx) = raw.find('→') {
+            (&raw[..idx], &raw[idx + '→'.len_utf8()..])
+        } else if let Some(idx) = raw.find("->") {
+            (&raw[..idx], &raw[idx + 2..])
+        } else {
+            continue;
+        };
+
+        let mut left = left_raw.trim();
+        if let Some(colon) = left.find(':') {
+            left = left[colon + 1..].trim();
+        }
+        let split_props = |s: &str| -> Vec<String> {
+            s.split(',')
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect()
+        };
+        let inputs = split_props(left);
+        let outputs = split_props(right_raw.trim());
+        if !inputs.is_empty() && !outputs.is_empty() {
+            rules.push((inputs, outputs));
+        }
+    }
+    rules
+}
+
 /// Parses `"Signup Url: signupToken → signupUrl"` or `"a, b -> c"` into `(inputs, outputs)`.
 pub fn parse_map_note(text: &str) -> (Vec<String>, Vec<String>) {
-    let raw: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (left_raw, right_raw) = if let Some(idx) = raw.find('→') {
-        (&raw[..idx], &raw[idx + '→'.len_utf8()..])
-    } else if let Some(idx) = raw.find("->") {
-        (&raw[..idx], &raw[idx + 2..])
-    } else {
+    let rules = parse_map_rules(text);
+    if rules.is_empty() {
         return (Vec::new(), Vec::new());
-    };
-
-    let mut left = left_raw.trim();
-    if let Some(colon) = left.find(':') {
-        left = left[colon + 1..].trim();
     }
-    let split_props = |s: &str| -> Vec<String> {
-        s.split(',')
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty())
-            .collect()
-    };
-    (split_props(left), split_props(right_raw.trim()))
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    for (ins, outs) in rules {
+        for i in ins {
+            if !inputs.contains(&i) {
+                inputs.push(i);
+            }
+        }
+        for o in outs {
+            if !outputs.contains(&o) {
+                outputs.push(o);
+            }
+        }
+    }
+    (inputs, outputs)
 }
 
 fn table_cell_text(cell: &TableCell) -> String {
@@ -440,11 +471,10 @@ impl PropGraph {
             .map(|(i, c)| extract_card_prop_sites(i, c))
             .collect();
 
-        let map_by_slc: HashMap<usize, &str> = state
-            .maps
-            .iter()
-            .map(|m| (m.slc, m.text.as_str()))
-            .collect();
+        let mut map_by_slc: HashMap<usize, Vec<&str>> = HashMap::new();
+        for m in &state.maps {
+            map_by_slc.entry(m.slc).or_default().push(m.text.as_str());
+        }
 
         let mut adj: HashMap<(usize, String, String), Vec<GraphEdge>> = HashMap::new();
         let mut map_seeds: HashMap<usize, Vec<(usize, String, String)>> = HashMap::new();
@@ -486,14 +516,14 @@ impl PropGraph {
             let from_card = &state.cards[from_idx];
             let to_card = &state.cards[to_idx];
 
-            let map_note = if from_card.kind == "com" {
+            let map_note: Option<(usize, &[&str])> = if from_card.kind == "com" {
                 map_by_slc
                     .get(&from_card.slc)
-                    .map(|&txt| (from_card.slc, parse_map_note(txt)))
+                    .map(|txts| (from_card.slc, txts.as_slice()))
             } else if to_card.kind == "rmo" {
                 map_by_slc
                     .get(&to_card.slc)
-                    .map(|&txt| (to_card.slc, parse_map_note(txt)))
+                    .map(|txts| (to_card.slc, txts.as_slice()))
             } else {
                 None
             };
@@ -501,53 +531,49 @@ impl PropGraph {
             let from_sites = &sites_by_card[from_idx];
             let to_sites = &sites_by_card[to_idx];
 
-            let (map_slc_opt, mapped_in, mapped_out): (
-                Option<usize>,
-                HashSet<String>,
-                HashSet<String>,
-            ) = if let Some((mslc, (inputs, outputs))) = &map_note {
-                map_joins.entry(*mslc).or_default().push(join_idx);
-                for inp in inputs {
-                    let f_matches: Vec<&PropSite> =
-                        from_sites.iter().filter(|s| &s.prop == inp).collect();
-                    for out in outputs {
-                        let t_matches: Vec<&PropSite> =
-                            to_sites.iter().filter(|s| &s.prop == out).collect();
-                        for fs in &f_matches {
-                            map_seeds.entry(*mslc).or_default().push((
-                                from_idx,
-                                fs.prop.clone(),
-                                fs.value.clone(),
-                            ));
-                            for ts in &t_matches {
-                                map_seeds.entry(*mslc).or_default().push((
-                                    to_idx,
-                                    ts.prop.clone(),
-                                    ts.value.clone(),
-                                ));
-                                link_sites(
-                                    from_idx,
-                                    inp,
-                                    &fs.value,
-                                    to_idx,
-                                    out,
-                                    &ts.value,
-                                    Some(join_idx),
-                                    Some(*mslc),
-                                );
+            let mut mapped_in: HashSet<String> = HashSet::new();
+            let mut mapped_out: HashSet<String> = HashSet::new();
+            if let Some((mslc, txts)) = map_note {
+                map_joins.entry(mslc).or_default().push(join_idx);
+                for &txt in txts {
+                    for (inputs, outputs) in parse_map_rules(txt) {
+                        for inp in &inputs {
+                            let f_matches: Vec<&PropSite> =
+                                from_sites.iter().filter(|s| &s.prop == inp).collect();
+                            for out in &outputs {
+                                let t_matches: Vec<&PropSite> =
+                                    to_sites.iter().filter(|s| &s.prop == out).collect();
+                                for fs in &f_matches {
+                                    map_seeds.entry(mslc).or_default().push((
+                                        from_idx,
+                                        fs.prop.clone(),
+                                        fs.value.clone(),
+                                    ));
+                                    for ts in &t_matches {
+                                        map_seeds.entry(mslc).or_default().push((
+                                            to_idx,
+                                            ts.prop.clone(),
+                                            ts.value.clone(),
+                                        ));
+                                        link_sites(
+                                            from_idx,
+                                            inp,
+                                            &fs.value,
+                                            to_idx,
+                                            out,
+                                            &ts.value,
+                                            Some(join_idx),
+                                            Some(mslc),
+                                        );
+                                    }
+                                }
                             }
                         }
+                        mapped_in.extend(inputs);
+                        mapped_out.extend(outputs);
                     }
                 }
-                (
-                    Some(*mslc),
-                    inputs.iter().cloned().collect(),
-                    outputs.iter().cloned().collect(),
-                )
-            } else {
-                (None, HashSet::new(), HashSet::new())
-            };
-            let _ = map_slc_opt;
+            }
 
             let from_names: HashSet<&str> = from_sites.iter().map(|s| s.prop.as_str()).collect();
             let to_names: HashSet<&str> = to_sites.iter().map(|s| s.prop.as_str()).collect();
@@ -595,42 +621,45 @@ impl PropGraph {
             let to_sites = &sites_by_card[evt_idx];
             let mut mapped_in: HashSet<String> = HashSet::new();
             let mut mapped_out: HashSet<String> = HashSet::new();
-            if let Some(&txt) = map_by_slc.get(&com.slc) {
-                let (inputs, outputs) = parse_map_note(txt);
-                for inp in &inputs {
-                    let f_matches: Vec<&PropSite> =
-                        from_sites.iter().filter(|s| &s.prop == inp).collect();
-                    for out in &outputs {
-                        let t_matches: Vec<&PropSite> =
-                            to_sites.iter().filter(|s| &s.prop == out).collect();
-                        for fs in &f_matches {
-                            map_seeds.entry(com.slc).or_default().push((
-                                com_idx,
-                                fs.prop.clone(),
-                                fs.value.clone(),
-                            ));
-                            for ts in &t_matches {
-                                map_seeds.entry(com.slc).or_default().push((
-                                    evt_idx,
-                                    ts.prop.clone(),
-                                    ts.value.clone(),
-                                ));
-                                link_sites(
-                                    com_idx,
-                                    inp,
-                                    &fs.value,
-                                    evt_idx,
-                                    out,
-                                    &ts.value,
-                                    None,
-                                    Some(com.slc),
-                                );
+            if let Some(txts) = map_by_slc.get(&com.slc) {
+                for &txt in txts {
+                    for (inputs, outputs) in parse_map_rules(txt) {
+                        for inp in &inputs {
+                            let f_matches: Vec<&PropSite> =
+                                from_sites.iter().filter(|s| &s.prop == inp).collect();
+                            for out in &outputs {
+                                let t_matches: Vec<&PropSite> =
+                                    to_sites.iter().filter(|s| &s.prop == out).collect();
+                                for fs in &f_matches {
+                                    map_seeds.entry(com.slc).or_default().push((
+                                        com_idx,
+                                        fs.prop.clone(),
+                                        fs.value.clone(),
+                                    ));
+                                    for ts in &t_matches {
+                                        map_seeds.entry(com.slc).or_default().push((
+                                            evt_idx,
+                                            ts.prop.clone(),
+                                            ts.value.clone(),
+                                        ));
+                                        link_sites(
+                                            com_idx,
+                                            inp,
+                                            &fs.value,
+                                            evt_idx,
+                                            out,
+                                            &ts.value,
+                                            None,
+                                            Some(com.slc),
+                                        );
+                                    }
+                                }
                             }
                         }
+                        mapped_in.extend(inputs);
+                        mapped_out.extend(outputs);
                     }
                 }
-                mapped_in = inputs.into_iter().collect();
-                mapped_out = outputs.into_iter().collect();
             }
 
             let from_names: HashSet<&str> = from_sites.iter().map(|s| s.prop.as_str()).collect();
@@ -711,6 +740,46 @@ impl PropGraph {
                             None,
                             None,
                         );
+                    }
+                }
+                if host.kind == "rmo" {
+                    if let Some(txts) = map_by_slc.get(&host.slc) {
+                        for &txt in txts {
+                            for (inputs, outputs) in parse_map_rules(txt) {
+                                for inp in &inputs {
+                                    let h_matches: Vec<&PropSite> =
+                                        host_sites.iter().filter(|s| &s.prop == inp).collect();
+                                    for out in &outputs {
+                                        let s_matches: Vec<&PropSite> =
+                                            scr_sites.iter().filter(|s| &s.prop == out).collect();
+                                        for hs in &h_matches {
+                                            map_seeds.entry(host.slc).or_default().push((
+                                                host_idx,
+                                                hs.prop.clone(),
+                                                hs.value.clone(),
+                                            ));
+                                            for ss in &s_matches {
+                                                map_seeds.entry(host.slc).or_default().push((
+                                                    scr_idx,
+                                                    ss.prop.clone(),
+                                                    ss.value.clone(),
+                                                ));
+                                                link_sites(
+                                                    host_idx,
+                                                    inp,
+                                                    &hs.value,
+                                                    scr_idx,
+                                                    out,
+                                                    &ss.value,
+                                                    None,
+                                                    Some(host.slc),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
