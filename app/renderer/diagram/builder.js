@@ -573,7 +573,19 @@
       case "CardPropsSet": {
         if (state.autoPairedEvts) delete state.autoPairedEvts[ev.cardId];
         const c = state.cardsById[ev.cardId];
-        if (c) c.props = Array.isArray(ev.props) ? ev.props : [];
+        if (c) {
+          const nextProps = Array.isArray(ev.props) ? ev.props : [];
+          c.props = nextProps;
+          if (c.kind === "pro") {
+            const pair = findProPairs(state).find(
+              (p) => p.leftProId === c.id || p.rightProId === c.id
+            );
+            if (pair) {
+              const partnerId = pair.leftProId === c.id ? pair.rightProId : pair.leftProId;
+              if (state.cardsById[partnerId]) state.cardsById[partnerId].props = nextProps;
+            }
+          }
+        }
         break;
       }
       case "CardCollectionsSet": {
@@ -1005,6 +1017,32 @@
               if (pair) {
                 const isRight = pair.rightProId === c.id;
                 const pairAttr = escHtml(pair.leftProId + ":" + pair.rightProId);
+                const leftCard = state.cardsById[pair.leftProId];
+                const rightCard = state.cardsById[pair.rightProId];
+                const proProps =
+                  (leftCard && leftCard.props && leftCard.props.length ? leftCard.props : null) ||
+                  (rightCard && rightCard.props && rightCard.props.length ? rightCard.props : null) ||
+                  [];
+                if (proProps.length) {
+                  if (!isRight) {
+                    const cardGearSvg = PRO_GEAR_SVG.replace('class="gear"', 'class="gear pro-card-gear"');
+                    return (
+                      '<div class="pro-dock pro-dock-left has-pro-card" data-pro-pair="' + pairAttr + '">' +
+                      '<div class="pro-route-left"><div class="tile turn-br"></div><div class="arr h"><div class="shaft"></div><div class="tile arrow-right"></div></div></div>' +
+                      '<article class="pro pro-card pro-half-left" id="' + escHtml(c.id) + '">' +
+                      '<div class="pro-card-head"><h2>' + escHtml(c.title) + "</h2>" + cardGearSvg + "</div>" +
+                      renderPropsHtml(proProps) +
+                      "</article>" +
+                      "</div>"
+                    );
+                  }
+                  return (
+                    '<div class="pro-dock pro-dock-right has-pro-card" data-pro-pair="' + pairAttr + '">' +
+                    '<article class="pro pro-card-ghost pro-half-right" id="' + escHtml(c.id) + '"><h2>' + escHtml(c.title) + "</h2></article>" +
+                    '<div class="pro-route-right"><div class="arr h"><div class="shaft"></div></div><div class="tile turn-bl"></div></div>' +
+                    "</div>"
+                  );
+                }
                 if (!isRight) {
                   return (
                     '<div class="pro-dock pro-dock-left" data-pro-pair="' + pairAttr + '">' +

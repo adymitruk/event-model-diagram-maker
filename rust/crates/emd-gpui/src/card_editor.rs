@@ -715,20 +715,7 @@ pub fn render_card_editor_popover<V: Render + 'static>(
         .collect();
 
     let mut body_sections: Vec<AnyElement> = Vec::new();
-    if ed.kind == "pro" {
-        body_sections.push(
-            div()
-                .p(px(7.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(border_subtle())
-                .bg(surface_elevated())
-                .text_size(px(11.0))
-                .text_color(text_muted())
-                .child("Locked 2-slice PRO unit (RMO TODO -> PRO -> COM -> EVT). Renaming or moving lane updates both halves together.")
-                .into_any_element(),
-        );
-    } else if ed.kind == "scr" {
+    if ed.kind == "scr" {
         let mut wire_rows: Vec<AnyElement> = Vec::new();
         for (wi, item) in ed.wire_items.iter().enumerate() {
             let kind_lbl = wire_kind_label(item);
@@ -819,6 +806,20 @@ pub fn render_card_editor_popover<V: Render + 'static>(
                 .into_any_element(),
         );
     } else {
+        if ed.kind == "pro" {
+            body_sections.push(
+                div()
+                    .p(px(7.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(border_subtle())
+                    .bg(surface_elevated())
+                    .text_size(px(11.0))
+                    .text_color(text_muted())
+                    .child("Locked 2-slice PRO unit (RMO TODO -> PRO -> COM -> EVT). Adding properties turns it into a white card with the gear in the top right.")
+                    .into_any_element(),
+            );
+        }
         let mut prop_rows: Vec<AnyElement> = Vec::new();
         for (pi, p) in ed.props.iter().enumerate() {
             let bn = field_box(("ed-pn", pi), &p.name, "name", EditorField::PropName(pi), &ed.focused, cx);

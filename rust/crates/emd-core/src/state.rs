@@ -1021,7 +1021,23 @@ impl BoardState {
             }
             BoardEvent::CardPropsSet { card_id, props } => {
                 self.auto_paired_evts.remove(card_id);
+                let partner_id = self
+                    .card(card_id)
+                    .filter(|c| c.kind == "pro")
+                    .and_then(|_| self.pro_pair_for_pro_card(card_id))
+                    .map(|p| {
+                        if p.left_pro_id == *card_id {
+                            p.right_pro_id
+                        } else {
+                            p.left_pro_id
+                        }
+                    });
                 if let Some(c) = self.card_mut(card_id) {
+                    c.props = props.clone();
+                }
+                if let Some(pid) = partner_id
+                    && let Some(c) = self.card_mut(&pid)
+                {
                     c.props = props.clone();
                 }
             }

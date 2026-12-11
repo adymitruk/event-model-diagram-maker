@@ -684,6 +684,55 @@ pub fn paint_pro_gear_half_dock(
     shaft_alpha: f32,
     shaft_error: bool,
 ) -> AnyElement {
+    paint_pro_dock_impl(
+        is_left,
+        gear_size,
+        gear_top_offset + gear_size * 0.5,
+        col_cx_rel,
+        None,
+        tile,
+        gear_fill,
+        shaft_alpha,
+        shaft_error,
+    )
+}
+
+/// Paints the horizontal arrow/stem dock connecting to a data-introducing white PRO card straddling the seam.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_pro_card_half_dock(
+    is_left: bool,
+    card_half_w: f32,
+    center_y_rel: f32,
+    col_cx_rel: f32,
+    tile: f32,
+    shaft_alpha: f32,
+    shaft_error: bool,
+) -> AnyElement {
+    paint_pro_dock_impl(
+        is_left,
+        0.0,
+        center_y_rel,
+        col_cx_rel,
+        Some(card_half_w),
+        tile,
+        hsla(0.0, 0.0, 0.0, 0.0),
+        shaft_alpha,
+        shaft_error,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_pro_dock_impl(
+    is_left: bool,
+    gear_size: f32,
+    center_y_rel: f32,
+    col_cx_rel: f32,
+    card_half_w: Option<f32>,
+    tile: f32,
+    gear_fill: Hsla,
+    shaft_alpha: f32,
+    shaft_error: bool,
+) -> AnyElement {
     let stroke_w = stroke_w_for_tile(tile);
     let arrow_hw = (tile * 0.24).clamp(2.2, 6.0);
     let arrow_h = (tile * 0.44).clamp(4.0, 11.0);
@@ -696,7 +745,7 @@ pub fn paint_pro_gear_half_dock(
             let y0 = snap_px(f32::from(bounds.origin.y));
             let w = f32::from(bounds.size.width);
             let y1 = snap_px(f32::from(bounds.origin.y) + f32::from(bounds.size.height));
-            let cy = snap_px(y0 + gear_top_offset + gear_size * 0.5);
+            let cy = snap_px(y0 + center_y_rel);
             let col_cx = snap_px(x0 + col_cx_rel);
             let line_col = if shaft_error {
                 error_connector_ink(shaft_alpha)
@@ -705,10 +754,11 @@ pub fn paint_pro_gear_half_dock(
             };
             let gear_col = hsla(gear_fill.h, gear_fill.s, gear_fill.l, gear_fill.a * shaft_alpha);
             let seam_x = if is_left { f32::from(bounds.origin.x) + w } else { f32::from(bounds.origin.x) };
-            let gear_edge_x = if is_left {
-                seam_x - gear_size * (21.0 / 48.0)
+            let edge_offset = card_half_w.unwrap_or_else(|| gear_size * (21.0 / 48.0));
+            let target_edge_x = if is_left {
+                seam_x - edge_offset
             } else {
-                seam_x + gear_size * (21.0 / 48.0)
+                seam_x + edge_offset
             };
 
             if is_left {
@@ -729,7 +779,7 @@ pub fn paint_pro_gear_half_dock(
                     window.paint_path(path, line_col);
                 }
 
-                let arrow_tip_x = (gear_edge_x - 1.5).max(col_cx + r + 2.0);
+                let arrow_tip_x = (target_edge_x - 1.0).max(col_cx + r + 2.0);
                 let horiz_start = col_cx + r;
                 let horiz_end = (arrow_tip_x - arrow_h * 0.72).max(horiz_start);
                 if horiz_end > horiz_start {
@@ -755,7 +805,7 @@ pub fn paint_pro_gear_half_dock(
                     window.paint_path(apath, line_col);
                 }
             } else {
-                let start_x = (gear_edge_x - 1.0).min(col_cx - r);
+                let start_x = (target_edge_x - 1.0).min(col_cx - r);
                 let horiz_end = (col_cx - r).max(start_x);
                 if horiz_end > start_x {
                     window.paint_quad(fill(
@@ -786,11 +836,13 @@ pub fn paint_pro_gear_half_dock(
                 }
             }
 
-            let poly = build_gear_half_polygon(seam_x, cy, gear_size, is_left);
-            let mut gpb = PathBuilder::fill();
-            gpb.add_polygon(&poly, true);
-            if let Ok(gpath) = gpb.build() {
-                window.paint_path(gpath, gear_col);
+            if card_half_w.is_none() {
+                let poly = build_gear_half_polygon(seam_x, cy, gear_size, is_left);
+                let mut gpb = PathBuilder::fill();
+                gpb.add_polygon(&poly, true);
+                if let Ok(gpath) = gpb.build() {
+                    window.paint_path(gpath, gear_col);
+                }
             }
         },
     )

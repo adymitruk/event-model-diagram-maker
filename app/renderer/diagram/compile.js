@@ -356,11 +356,13 @@
             continue;
           }
 
-          const proM = body.match(/^PRO\s+(.+?)(?:\s*\(([^)]+)\))?$/);
+          const proM = body.match(/^PRO\s+(.+?)(?:\s*\(([^)]+)\))?(?::\s*(.*))?$/);
           if (proM) {
+            const rest = proM[3] ? proM[3].trim() : "";
             slcBucket.pros.push({
               title: proM[1].trim(),
               usr: proM[2] ? proM[2].trim() : "",
+              props: parseKvList(rest),
             });
             continue;
           }
@@ -746,10 +748,17 @@
           { name: "eventId", value: propsMap.get("eventId") || "" },
           { name: "amount", value: propsMap.get("amount") || "" },
           { name: "cardLast4", value: propsMap.get("cardLast4") || "" },
+          { name: "status", value: "Pending" },
         ]);
       } else if (eTitle === "Payment Processed" && col) {
         const pid = propsMap.get("paymentId") || "";
-        col.rows = col.rows.filter((r) => !(r[0] && r[0].value === pid));
+        const nextStatus = propsMap.get("status") || "Paid";
+        const statusIdx = (col.headers || []).indexOf("status");
+        col.rows.forEach((r) => {
+          if (r[0] && r[0].value === pid && statusIdx >= 0 && r[statusIdx]) {
+            r[statusIdx].value = nextStatus;
+          }
+        });
       }
       return;
     }
@@ -1364,7 +1373,16 @@
           });
           addedCards.add(c.id);
           emitReadyJoinsForTarget(c.id);
-          if (c.kind === "pro") return;
+          if (c.kind === "pro") {
+            const proInfo =
+              (sp.pros || []).find((x) => (!x.usr || laneKeyOf(x.usr) === usr.lane) && x.title === c.title) ||
+              (sp.pros || []).find((x) => !x.usr || laneKeyOf(x.usr) === usr.lane) ||
+              null;
+            if (proInfo && proInfo.props && proInfo.props.length) {
+              events.push({ type: "CardPropsSet", cardId: c.id, props: proInfo.props });
+            }
+            return;
+          }
 
           let wire = null;
           const comCard = mbaCards.find((m) => m.kind === "com");
@@ -1593,15 +1611,15 @@
         "<head>\n" +
         '  <meta charset="utf-8">\n' +
         "  <title>" + escTitle + "</title>\n" +
-        '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod7">\n' +
+        '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod8">\n' +
         "</head>\n" +
         "<body>\n" +
         emptyBoard + "\n" +
         '<script type="application/json" id="emd-events">' + json + "</script>\n" +
-        '<script src="' + prefix + 'builder.js?v=mod7"></script>\n' +
-        '<script src="' + prefix + 'connectors.js?v=mod7"></script>\n' +
-        '<script src="' + prefix + 'settings.js?v=mod7"></script>\n' +
-        '<script src="' + prefix + 'modules.js?v=mod7"></script>\n' +
+        '<script src="' + prefix + 'builder.js?v=mod8"></script>\n' +
+        '<script src="' + prefix + 'connectors.js?v=mod8"></script>\n' +
+        '<script src="' + prefix + 'settings.js?v=mod8"></script>\n' +
+        '<script src="' + prefix + 'modules.js?v=mod8"></script>\n' +
         "</body>\n" +
         "</html>\n"
       );
@@ -1614,14 +1632,14 @@
       "<head>\n" +
       '  <meta charset="utf-8">\n' +
       "  <title>" + escTitle + "</title>\n" +
-      '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod7">\n' +
+      '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod8">\n' +
       "</head>\n" +
       "<body>\n" +
       board + "\n" +
-      '<script src="' + prefix + 'builder.js?v=mod7"></script>\n' +
-      '<script src="' + prefix + 'connectors.js?v=mod7"></script>\n' +
-      '<script src="' + prefix + 'settings.js?v=mod7"></script>\n' +
-      '<script src="' + prefix + 'modules.js?v=mod7"></script>\n' +
+      '<script src="' + prefix + 'builder.js?v=mod8"></script>\n' +
+      '<script src="' + prefix + 'connectors.js?v=mod8"></script>\n' +
+      '<script src="' + prefix + 'settings.js?v=mod8"></script>\n' +
+      '<script src="' + prefix + 'modules.js?v=mod8"></script>\n' +
       "</body>\n" +
       "</html>\n"
     );

@@ -68,9 +68,9 @@ test("event-sourced unconference board matches reference HTML structure", () => 
   const refJoins = listJoins(refHtml).map(normJoin).sort();
   assert.deepEqual(genJoins, refJoins);
 
-  // All 13 MBA RMOs have data-emd-gwt linked to .timeline.emd-gwt
+  // All 16 MBA RMOs have data-emd-gwt linked to .timeline.emd-gwt
   const genGwtLinks = [...genHtml.matchAll(/<article class="rmo"[^>]*data-emd-gwt="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(genGwtLinks.length, 13);
+  assert.equal(genGwtLinks.length, 16);
   genGwtLinks.forEach((id) => {
     assert.ok(genHtml.includes(`id="${id}"`), `Missing timeline id ${id}`);
   });
@@ -79,11 +79,11 @@ test("event-sourced unconference board matches reference HTML structure", () => 
   const embeddedHtml = compileHtml(md, { embedEvents: true });
   assert.match(embeddedHtml, /style="--slices: 0"/);
   assert.match(embeddedHtml, /<script type="application\/json" id="emd-events">/);
-  assert.equal(listSlices(embeddedHtml).length, 64);
-  assert.equal(listJoins(embeddedHtml).length, 90);
+  assert.equal(listSlices(embeddedHtml).length, 67);
+  assert.equal(listJoins(embeddedHtml).length, 91);
   assert.match(getAst(embeddedHtml), /# EMD: Unconference organizer/);
 
-  // Exact corridor & child-order parity across all 434 UBA/MBA/LBA cells
+  // Exact corridor & child-order parity across all 469 UBA/MBA/LBA cells
   function extractCellCorridors(html) {
     const out = {};
     const re = /<div class="cell (uba|mba|lba)[^"]*"[^>]*>/g;
@@ -116,7 +116,7 @@ test("event-sourced unconference board matches reference HTML structure", () => 
 
   const refCorridors = extractCellCorridors(refHtml);
   const genCorridors = extractCellCorridors(genHtml);
-  assert.equal(Object.keys(refCorridors).length, 448);
+  assert.equal(Object.keys(refCorridors).length, 469);
   for (const [key, expected] of Object.entries(refCorridors)) {
     assert.deepEqual(genCorridors[key], expected, `Corridor mismatch at ${key}`);
   }

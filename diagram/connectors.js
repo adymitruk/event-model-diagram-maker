@@ -2188,7 +2188,7 @@
             });
           }
         });
-        // Same-slice PRO TODO RMO -> PRO COM (two-slice PRO unit) by matching property + value.
+        // Same-slice PRO TODO RMO -> PRO COM (and white-card PRO -> PRO COM) by matching property + value.
         const proDockLeft = emd.querySelector(`.cell.uba[data-slc="${si}"] .pro-dock-left`);
         if (proDockLeft && host.classList.contains('rmo')) {
           const nextCom = emd.querySelector(`.cell.mba[data-slc="${si + 1}"] > .com`);
@@ -2202,6 +2202,21 @@
                 });
               });
             });
+            const rightUpperJoin = localUpper.find(
+              (u) => u.cellSi === si + 1 && (u.fromEl === nextCom || u.toEl === nextCom)
+            );
+            const rightJoinId = rightUpperJoin ? rightUpperJoin.id : joinId;
+            const proCard = proDockLeft.querySelector('article.pro');
+            if (proCard) {
+              propNamesOn(proCard).forEach((name) => {
+                if (!comNames.has(name)) return;
+                propSitesOn(proCard, name).forEach((ps) => {
+                  propSitesOn(nextCom, name, ps.value).forEach((cs) => {
+                    linkSites(proCard, name, ps.value, nextCom, name, cs.value, rightJoinId, null);
+                  });
+                });
+              });
+            }
           }
         }
       });
@@ -2252,7 +2267,7 @@
       }
       const row = el.closest('.props > div');
       if (row) {
-        const card = row.closest('article.com, article.rmo, article.evt, article.err');
+        const card = row.closest('article.com, article.rmo, article.evt, article.err, article.pro');
         const prop = propNameOf(row);
         if (card && prop) {
           return {
@@ -2266,7 +2281,7 @@
       const field = el.closest('[data-prop]');
       if (field) {
         const card = field.closest(
-          'article.scr, article.com, article.rmo, article.evt, article.err'
+          'article.scr, article.com, article.rmo, article.evt, article.err, article.pro'
         );
         const prop = field.getAttribute('data-prop').trim();
         if (card && prop) {
@@ -3744,6 +3759,15 @@
       emd.querySelectorAll('.board > .cell.uba .pro-stem').forEach((st) => {
         st.style.height = '';
       });
+      emd.querySelectorAll('.board > .cell.uba .pro-dock.has-pro-card').forEach((dock) => {
+        dock.style.minHeight = '';
+        dock.querySelectorAll('.pro-route-left, .pro-route-right').forEach((route) => {
+          route.style.top = '';
+          route.style.bottom = '';
+          route.style.left = '';
+          route.style.right = '';
+        });
+      });
       if (!firstLastUba) return;
 
       const nonLastUba = emd.querySelector('.board > .cell.uba:not(.uba-last-row)');
@@ -3789,7 +3813,32 @@
             const route = dock.querySelector(isLeft ? '.pro-route-left' : '.pro-route-right');
             const stem = route ? route.querySelector('.pro-stem') : null;
             const turn = route ? route.querySelector('.tile.turn-br, .tile.turn-bl') : null;
-            if (route && arrRect) {
+            const hasCard = dock.classList.contains('has-pro-card');
+            if (hasCard && route) {
+              const pairVal = dock.getAttribute('data-pro-pair') || '';
+              const leftDock = isLeft
+                ? dock
+                : emd.querySelector(`.pro-dock-left[data-pro-pair="${escCss(pairVal)}"]`);
+              const proCard = leftDock ? leftDock.querySelector('.pro-card') : null;
+              if (leftDock && proCard) {
+                const lRect = leftDock.getBoundingClientRect();
+                if (!isLeft) {
+                  dock.style.minHeight = Math.ceil(lRect.height) + 'px';
+                }
+                const dr = dock.getBoundingClientRect();
+                const cr = proCard.getBoundingClientRect();
+                const midY = (cr.top + cr.height / 2) - dr.top - TILE / 2;
+                route.style.top = Math.round(midY) + 'px';
+                route.style.bottom = 'auto';
+                if (isLeft) {
+                  if (arrRect) route.style.left = Math.round(arrRect.left - dr.left) + 'px';
+                  route.style.right = Math.round(dr.right - cr.left) + 'px';
+                } else {
+                  route.style.left = Math.round(cr.right - dr.left) + 'px';
+                  if (arrRect) route.style.right = Math.round(dr.right - arrRect.right) + 'px';
+                }
+              }
+            } else if (route && arrRect) {
               const dr = dock.getBoundingClientRect();
               if (isLeft) {
                 route.style.left = Math.round(arrRect.left - dr.left) + 'px';

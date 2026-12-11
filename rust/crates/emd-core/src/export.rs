@@ -396,22 +396,32 @@ fn build_export_model(state: &BoardState) -> ExportModel {
             .max(c.title.chars().count())
             .max(14);
         let pair_opt = right_pro_pair.get(&c.id).copied();
-        let (w, h) = if pair_opt.is_some() {
-            (136, 78)
-        } else if c.kind == "pro" {
-            (136, 72)
+        let has_body = !lines.is_empty();
+        let card_w = ((max_chars as f32 * 7.6 + 32.0).round() as i32).clamp(190, 360);
+        let (w, h) = if c.kind == "pro" && !has_body {
+            if pair_opt.is_some() {
+                (136, 78)
+            } else {
+                (136, 72)
+            }
         } else {
-            let w = ((max_chars as f32 * 7.6 + 32.0).round() as i32).clamp(190, 360);
-            let h = if !lines.is_empty() {
+            let h = if has_body {
                 hdr_h + 14 + (lines.len() as i32) * 18
             } else {
                 54
             };
-            (w, h)
+            (card_w, h)
         };
-        let has_body = !lines.is_empty();
         if c.slc >= 1 && c.slc <= slice_count {
             col_widths[c.slc] = col_widths[c.slc].max(w);
+        }
+        let mut colors = palette_for(&c.kind);
+        if c.kind == "pro" && has_body {
+            colors = CardColors {
+                fill: "#ffffff",
+                hdr_fill: "#f8fafc",
+                stroke: colors.stroke,
+            };
         }
         sized.push(RawSized {
             id: c.id.clone(),
@@ -425,7 +435,7 @@ fn build_export_model(state: &BoardState) -> ExportModel {
             h,
             hdr_h: if has_body { hdr_h } else { h },
             has_body,
-            colors: palette_for(&c.kind),
+            colors,
             pair_left_slc: pair_opt.map(|p| p.left_slc),
             pair_right_slc: pair_opt.map(|p| p.right_slc),
             pair_left_id: pair_opt.map(|p| p.left_pro_id.clone()),
@@ -952,7 +962,7 @@ pub fn export_lucid_clipboard_html(state: &BoardState) -> String {
                 },
             );
             z += 1;
-        } else if c.kind == "pro" {
+        } else if c.kind == "pro" && !c.has_body {
             objects.push(lucid_process_block(
                 &base_id,
                 c.x,
@@ -1219,7 +1229,7 @@ pub fn export_lucid_standard_json(state: &BoardState) -> String {
         };
         shapes.push(json!({
             "id": c.id,
-            "type": if c.kind == "pro" { "oval" } else { "rectangle" },
+            "type": if c.kind == "pro" && !c.has_body { "oval" } else { "rectangle" },
             "text": text,
             "boundingBox": { "x": c.x, "y": c.y, "w": c.w, "h": c.h },
             "style": {
@@ -1390,7 +1400,7 @@ pub fn export_drawio_xml(state: &BoardState) -> String {
         } else {
             format!("<b>{}</b><hr/>{}", esc_html(&c.title), body)
         };
-        let shape = if c.kind == "pro" {
+        let shape = if c.kind == "pro" && !c.has_body {
             "ellipse;"
         } else {
             "rounded=1;"
@@ -1482,7 +1492,7 @@ pub fn export_excalidraw_clipboard_json(state: &BoardState) -> String {
             c.colors.fill,
             c.colors.stroke,
             &label,
-            c.kind == "pro",
+            c.kind == "pro" && !c.has_body,
             if c.has_body { "top" } else { "middle" },
         );
     }
@@ -1630,7 +1640,7 @@ pub fn export_mermaid(state: &BoardState) -> String {
     let mut used = HashSet::new();
     let fmt_node = |c: &ExportCard, nid: &str| -> String {
         let lbl = format!("{}: {}", c.kind.to_ascii_uppercase(), c.title).replace('"', "'");
-        if c.kind == "pro" {
+        if c.kind == "pro" && !c.has_body {
             format!("    {nid}((\"{lbl}\")):::pro")
         } else {
             format!("    {nid}[\"{lbl}\"]:::{}", c.kind)
@@ -1744,7 +1754,7 @@ pub fn export_svg(state: &BoardState) -> String {
     }
 
     for c in &m.cards {
-        if c.kind == "pro" {
+        if c.kind == "pro" && !c.has_body {
             let cx = c.x + c.w / 2;
             let cy = c.y + c.h / 2 + 10;
             let gx = cx - 24;
@@ -1783,6 +1793,13 @@ pub fn export_svg(state: &BoardState) -> String {
                 esc_xml(line)
             ));
         }
+        if c.kind == "pro" && c.has_body {
+            let gx = c.x + c.w - 28;
+            let gy = c.y + 7;
+            parts.push(format!(
+                "  <g transform=\"translate({gx},{gy}) scale(0.45)\"><path fill=\"#334155\" fill-rule=\"evenodd\" d=\"M39.10 20.51 L44.74 20.71 L44.74 27.29 L39.10 27.49 L37.14 32.21 L40.99 36.34 L36.34 40.99 L32.21 37.14 L27.49 39.10 L27.29 44.74 L20.71 44.74 L20.51 39.10 L15.79 37.14 L11.66 40.99 L7.01 36.34 L10.86 32.21 L8.90 27.49 L3.26 27.29 L3.26 20.71 L8.90 20.51 L10.86 15.79 L7.01 11.66 L11.66 7.01 L15.79 10.86 L20.51 8.90 L20.71 3.26 L27.29 3.26 L27.49 8.90 L32.21 10.86 L36.34 7.01 L40.99 11.66 L37.14 15.79 Z M24 17 A7 7 0 1 0 24 31 A7 7 0 1 0 24 17 Z\"/></g>",
+            ));
+        }
     }
 
     for map in &m.maps {
@@ -1800,4 +1817,51 @@ pub fn export_svg(state: &BoardState) -> String {
 
     parts.push("</svg>".to_string());
     parts.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BoardEvent, EventLog, Prop};
+
+    #[test]
+    fn white_card_pro_exports_with_rect_props_and_top_right_gear() {
+        let mut evs = vec![
+            BoardEvent::BoardTitleSet {
+                title: "PRO Export".into(),
+            },
+            BoardEvent::ServiceAdded {
+                name: "Payments".into(),
+                lane: Some("payments".into()),
+            },
+            BoardEvent::WorkflowAdded {
+                goal: "Pay".into(),
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: Some("pro".into()),
+                at: Some(1),
+                auto_placeholder: Some(true),
+            },
+        ];
+        let base = EventLog::from_events(evs.clone()).current_state().clone();
+        let pair = base.pro_pairs().into_iter().next().expect("pro pair");
+        let bare_svg = export_svg(&base);
+        assert!(bare_svg.contains("fill-rule=\"evenodd\""));
+        assert!(!bare_svg.contains("scale(0.45)"));
+
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: pair.left_pro_id,
+            props: vec![Prop {
+                name: "status".into(),
+                value: "Paid".into(),
+            }],
+        });
+        let rich = EventLog::from_events(evs).current_state().clone();
+        let rich_svg = export_svg(&rich);
+        assert!(rich_svg.contains("fill=\"#ffffff\""));
+        assert!(rich_svg.contains("status: Paid"));
+        assert!(rich_svg.contains("scale(0.45)"));
+        assert!(rich_svg.contains("fill-rule=\"evenodd\""));
+    }
 }

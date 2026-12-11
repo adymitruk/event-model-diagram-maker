@@ -799,22 +799,26 @@ impl PropGraph {
             pro_bridges.push((rmo_idx, com_idx, lp_idx, rp_idx));
             let rmo_sites = &sites_by_card[rmo_idx];
             let com_sites = &sites_by_card[com_idx];
-            for rs in rmo_sites {
-                for cs in com_sites {
-                    if rs.prop == cs.prop && rs.value == cs.value {
-                        link_sites(
-                            rmo_idx,
-                            &rs.prop,
-                            &rs.value,
-                            com_idx,
-                            &cs.prop,
-                            &cs.value,
-                            None,
-                            None,
-                        );
+            for src_idx in [rmo_idx, lp_idx, rp_idx] {
+                let src_sites = &sites_by_card[src_idx];
+                for rs in src_sites {
+                    for cs in com_sites {
+                        if rs.prop == cs.prop && rs.value == cs.value {
+                            link_sites(
+                                src_idx,
+                                &rs.prop,
+                                &rs.value,
+                                com_idx,
+                                &cs.prop,
+                                &cs.value,
+                                None,
+                                None,
+                            );
+                        }
                     }
                 }
             }
+            let _ = rmo_sites;
         }
 
         // 3. SCR → SCR carried query/session state (same non-empty name + value across screens)

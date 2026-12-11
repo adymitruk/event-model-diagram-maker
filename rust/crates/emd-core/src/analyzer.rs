@@ -373,9 +373,15 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
             let pro_pair = pro_pairs.iter().find(|p| p.com_id == card.id);
             if let Some(pair) = pro_pair {
                 let rmo_idx_opt = state.card_by_id.get(&pair.rmo_id).copied();
-                let sources: Vec<&PropSite> = rmo_idx_opt
+                let mut sources: Vec<&PropSite> = rmo_idx_opt
                     .map(|ri| sites_by_card[ri].iter().collect())
                     .unwrap_or_default();
+                if let Some(&lp_idx) = state.card_by_id.get(&pair.left_pro_id) {
+                    sources.extend(sites_by_card[lp_idx].iter());
+                }
+                if let Some(&rp_idx) = state.card_by_id.get(&pair.right_pro_id) {
+                    sources.extend(sites_by_card[rp_idx].iter());
+                }
                 let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
                 let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).map(Vec::as_slice), &src_names);
 
@@ -712,5 +718,69 @@ mod tests {
         let state = log.current_state().clone();
         let report = analyze_board(&state);
         assert!(report.issues.is_empty(), "expected 0 issues, got: {:?}", report.issues);
+    }
+
+    #[test]
+    fn data_introducing_pro_sources_pro_com_while_bare_pro_flags_missing() {
+        let mut evs = valid_board_events();
+        evs.push(BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("pro".into()),
+            at: Some(3),
+            auto_placeholder: Some(true),
+        });
+        let base_state = EventLog::from_events(evs.clone()).current_state().clone();
+        let pair = base_state.pro_pairs().into_iter().next().expect("pro pair");
+        let pro_evt_id = base_state
+            .cards
+            .iter()
+            .find(|c| c.slc == pair.right_slc && c.kind == "evt")
+            .expect("pro evt")
+            .id
+            .clone();
+        evs.push(BoardEvent::JoinAdded {
+            from_id: "evt-1".into(),
+            to_id: pair.rmo_id.clone(),
+        });
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: pair.rmo_id.clone(),
+            props: vec![Prop { name: "item".into(), value: "Widget".into() }],
+        });
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: pair.com_id.clone(),
+            props: vec![
+                Prop { name: "item".into(), value: "Widget".into() },
+                Prop { name: "status".into(), value: "Paid".into() },
+            ],
+        });
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: pro_evt_id,
+            props: vec![
+                Prop { name: "item".into(), value: "Widget".into() },
+                Prop { name: "status".into(), value: "Paid".into() },
+            ],
+        });
+
+        let bare_state = EventLog::from_events(evs.clone()).current_state().clone();
+        let bare_report = analyze_board(&bare_state);
+        assert!(
+            bare_report.issues.iter().any(|i| {
+                i.kind == "unsourced-pro-com-value" && i.card_id == pair.com_id && i.prop == "status"
+            }),
+            "expected unsourced-pro-com-value on PRO COM when PRO introduces no props, got {:?}",
+            bare_report.issues
+        );
+
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: pair.left_pro_id,
+            props: vec![Prop { name: "status".into(), value: "Paid".into() }],
+        });
+        let rich_state = EventLog::from_events(evs).current_state().clone();
+        let rich_report = analyze_board(&rich_state);
+        assert!(
+            rich_report.issues.is_empty(),
+            "expected 0 issues with data-introducing white-card PRO, got: {:?}",
+            rich_report.issues
+        );
     }
 }

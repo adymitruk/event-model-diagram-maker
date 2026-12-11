@@ -11,7 +11,8 @@ use crate::card_editor::{CardEditorAction, CardEditorState, render_card_editor_p
 use crate::connectors_view::{
     HighlightFilter, PortShaft, paint_band_canvas, paint_burger_icon, paint_export_icon,
     paint_flex_scrub_canvas, paint_pin_icon, paint_ports_gap_fixed, paint_ports_gap_flex,
-    paint_pro_gear_full, paint_pro_gear_half_dock, paint_vertical_riser, paint_wfl_arrow,
+    paint_pro_card_half_dock, paint_pro_gear_full, paint_pro_gear_half_dock,
+    paint_vertical_riser, paint_wfl_arrow,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::mcp_bridge::McpBridgeHandle;
@@ -2860,14 +2861,77 @@ impl EmdBoardView {
             } else {
                 rgb(0x334155).into()
             };
-            card_div = card_div.child(
-                div()
-                    .p(px(8.0 * s_scale))
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .child(paint_pro_gear_full(34.0 * s_scale, gear_col)),
-            );
+            if card.props.is_empty() {
+                card_div = card_div.child(
+                    div()
+                        .p(px(8.0 * s_scale))
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .child(paint_pro_gear_full(34.0 * s_scale, gear_col)),
+                );
+            } else {
+                let error_sites = self
+                    .modules
+                    .is_enabled("analyzer")
+                    .then_some(&self.analysis.error_sites);
+                let body_nodes = render_card_data_body_interactive(
+                    card_idx,
+                    &card.props,
+                    &[],
+                    s_scale,
+                    view_interactive,
+                    hot_sites,
+                    error_sites,
+                    cx,
+                    |this, hovered, ci, prop, val, _window, cx| {
+                        if !this.hover_values {
+                            return;
+                        }
+                        if hovered {
+                            this.schedule_hover(
+                                Some(FocusTarget::Prop {
+                                    card_idx: ci,
+                                    prop,
+                                    value: val,
+                                }),
+                                cx,
+                            );
+                        } else if matches!(
+                            &this.hover_target,
+                            Some(FocusTarget::Prop { card_idx: hi, prop: hp, value: hv })
+                                if *hi == ci && hp == &prop && hv == &val
+                        ) {
+                            this.schedule_hover(None, cx);
+                        }
+                    },
+                    |this, ci, prop, val, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.toggle_lock(
+                            FocusTarget::Prop {
+                                card_idx: ci,
+                                prop,
+                                value: val,
+                            },
+                            cx,
+                        );
+                    },
+                );
+                card_div = card_div.child(
+                    div()
+                        .p(px(7.0 * s_scale))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0 * s_scale))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .child(paint_pro_gear_full(18.0 * s_scale, gear_col)),
+                        )
+                        .children(body_nodes),
+                );
+            }
         } else if card.kind == "scr" {
             if let Some(wire) = &card.wire {
                 let mut err_props: HashSet<(String, String)> = HashSet::new();
@@ -3217,6 +3281,46 @@ impl EmdBoardView {
                     };
                     let cid_ed = self.state.cards[c_idx].id.clone();
                     let dock_h = (uba_bottom_y - uba_y).max(76.0 * s_scale);
+                    let lp_card = self.state.card(&pair.left_pro_id);
+                    let rp_card = self.state.card(&pair.right_pro_id);
+                    let has_pro_card = lp_card.is_some_and(|c| !c.props.is_empty())
+                        || rp_card.is_some_and(|c| !c.props.is_empty());
+                    let dock_err = an_on
+                        && self
+                            .state
+                            .card_by_id
+                            .get(if is_left { &pair.rmo_id } else { &pair.com_id })
+                            .is_some_and(|&pi| self.analysis.is_local_edge_error(c_idx, pi));
+                    let dock_el = if has_pro_card {
+                        let lp_rect = self
+                            .state
+                            .card_by_id
+                            .get(&pair.left_pro_id)
+                            .and_then(|&li| self.layout.card_rects.get(li))
+                            .copied()
+                            .unwrap_or_default();
+                        let card_cy = (lp_rect.y - uba_y) + lp_rect.h * 0.5;
+                        paint_pro_card_half_dock(
+                            is_left,
+                            lp_rect.w,
+                            card_cy,
+                            self.layout.col_cx(si) - col_x_start,
+                            tile,
+                            pro_alpha,
+                            dock_err,
+                        )
+                    } else {
+                        paint_pro_gear_half_dock(
+                            is_left,
+                            (44.0 * s_scale).round(),
+                            (24.0 * s_scale).round(),
+                            self.layout.col_cx(si) - col_x_start,
+                            tile,
+                            gear_fill,
+                            pro_alpha,
+                            dock_err,
+                        )
+                    };
                     uba_pro_docks.push(
                         div()
                             .id(("pro-half-cell", c_idx))
@@ -3225,66 +3329,61 @@ impl EmdBoardView {
                             .top(px(uba_y - oy))
                             .w(px(w))
                             .h(px(dock_h))
-                            .cursor_pointer()
-                            .on_hover(cx.listener(move |this, hovered, _window, cx| {
-                                if this.active_replay.is_some() || this.has_menu_dialog_open() {
-                                    return;
-                                }
-                                if *hovered {
-                                    if this.hover_card_raw != Some(c_idx) {
-                                        this.hover_card_raw = Some(c_idx);
-                                        cx.notify();
-                                    }
-                                    if this.hover_cards && !this.editing {
-                                        this.schedule_hover(Some(FocusTarget::Card { card_idx: c_idx }), cx);
-                                    }
-                                } else {
-                                    if this.hover_card_raw == Some(c_idx) {
-                                        this.hover_card_raw = None;
-                                        cx.notify();
-                                    }
-                                    if matches!(this.hover_target, Some(FocusTarget::Card { card_idx: hi }) if hi == c_idx)
-                                    {
-                                        this.schedule_hover(None, cx);
-                                    }
-                                }
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.focus_handle.focus(window, cx);
-                                    if this.active_replay.is_some() {
-                                        this.active_replay = None;
-                                        cx.notify();
-                                        return;
-                                    }
-                                    if this.editing {
-                                        if let Some(c) = this.state.card(&cid_ed).cloned() {
-                                            this.card_editor = Some(CardEditorState::from_card(&c));
-                                            this.connect_picker_card_id = None;
-                                            this.clear_hover_state();
-                                            cx.notify();
+                            .when(!has_pro_card, |d| {
+                                let cid_ed = cid_ed.clone();
+                                d.cursor_pointer()
+                                    .on_hover(cx.listener(move |this, hovered, _window, cx| {
+                                        if this.active_replay.is_some() || this.has_menu_dialog_open() {
+                                            return;
                                         }
-                                    } else {
-                                        this.toggle_lock(FocusTarget::Card { card_idx: c_idx }, cx);
-                                    }
-                                }),
-                            )
-                            .child(paint_pro_gear_half_dock(
-                                is_left,
-                                (44.0 * s_scale).round(),
-                                (24.0 * s_scale).round(),
-                                self.layout.col_cx(si) - col_x_start,
-                                tile,
-                                gear_fill,
-                                pro_alpha,
-                                an_on && self
-                                    .state
-                                    .card_by_id
-                                    .get(if is_left { &pair.rmo_id } else { &pair.com_id })
-                                    .is_some_and(|&pi| self.analysis.is_local_edge_error(c_idx, pi)),
-                            ))
+                                        if *hovered {
+                                            if this.hover_card_raw != Some(c_idx) {
+                                                this.hover_card_raw = Some(c_idx);
+                                                cx.notify();
+                                            }
+                                            if this.hover_cards && !this.editing {
+                                                this.schedule_hover(
+                                                    Some(FocusTarget::Card { card_idx: c_idx }),
+                                                    cx,
+                                                );
+                                            }
+                                        } else {
+                                            if this.hover_card_raw == Some(c_idx) {
+                                                this.hover_card_raw = None;
+                                                cx.notify();
+                                            }
+                                            if matches!(
+                                                this.hover_target,
+                                                Some(FocusTarget::Card { card_idx: hi }) if hi == c_idx
+                                            ) {
+                                                this.schedule_hover(None, cx);
+                                            }
+                                        }
+                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            if this.active_replay.is_some() {
+                                                this.active_replay = None;
+                                                cx.notify();
+                                                return;
+                                            }
+                                            if this.editing {
+                                                if let Some(c) = this.state.card(&cid_ed).cloned() {
+                                                    this.card_editor = Some(CardEditorState::from_card(&c));
+                                                    this.connect_picker_card_id = None;
+                                                    this.clear_hover_state();
+                                                    cx.notify();
+                                                }
+                                            } else {
+                                                this.toggle_lock(FocusTarget::Card { card_idx: c_idx }, cx);
+                                            }
+                                        }),
+                                    )
+                            })
+                            .child(dock_el)
                             .into_any_element(),
                     );
                 } else {
@@ -3387,6 +3486,252 @@ impl EmdBoardView {
             } else {
                 1.0
             };
+
+            let right_pro_card = self
+                .state
+                .card_by_id
+                .get(&pair.right_pro_id)
+                .and_then(|&ri| self.state.cards.get(ri));
+            let pro_props = if !left_pro.props.is_empty() {
+                &left_pro.props
+            } else if let Some(rc) = right_pro_card
+                && !rc.props.is_empty()
+            {
+                &rc.props
+            } else {
+                &left_pro.props
+            };
+
+            if !pro_props.is_empty() {
+                let lp_rect = self
+                    .layout
+                    .card_rects
+                    .get(lp_idx)
+                    .copied()
+                    .unwrap_or_default();
+                let card_w = (lp_rect.w * 2.0).max(176.0 * s_scale);
+                let gear_col = if is_dark_mode() {
+                    rgb(0xcbd5e1).into()
+                } else {
+                    rgb(0x334155).into()
+                };
+                let error_sites = an_on.then_some(&self.analysis.error_sites);
+                let view_interactive = !self.editing && self.active_replay.is_none();
+                let body_nodes = render_card_data_body_interactive(
+                    lp_idx,
+                    pro_props,
+                    &[],
+                    s_scale,
+                    view_interactive,
+                    hot_sites,
+                    error_sites,
+                    cx,
+                    |this, hovered, ci, prop, val, _window, cx| {
+                        if !this.hover_values {
+                            return;
+                        }
+                        if hovered {
+                            this.schedule_hover(
+                                Some(FocusTarget::Prop {
+                                    card_idx: ci,
+                                    prop,
+                                    value: val,
+                                }),
+                                cx,
+                            );
+                        } else if matches!(
+                            &this.hover_target,
+                            Some(FocusTarget::Prop { card_idx: hi, prop: hp, value: hv })
+                                if *hi == ci && hp == &prop && hv == &val
+                        ) {
+                            this.schedule_hover(None, cx);
+                        }
+                    },
+                    |this, ci, prop, val, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.toggle_lock(
+                            FocusTarget::Prop {
+                                card_idx: ci,
+                                prop,
+                                value: val,
+                            },
+                            cx,
+                        );
+                    },
+                );
+                let card_bg = if is_dark_mode() {
+                    rgb(0x171e2b)
+                } else {
+                    rgb(0xffffff)
+                };
+                let cid_ed2 = cid_ed.clone();
+                let cid_ed3 = cid_ed.clone();
+                let title_t2 = title_target.clone();
+                let title_v2 = title_str.clone();
+                let pro_card = div()
+                    .id(("pro-seam-card", pair_idx))
+                    .absolute()
+                    .left(px(seam_x - card_w * 0.5))
+                    .top(px(lp_rect.y - oy))
+                    .w(px(card_w))
+                    .rounded(px((9.0 * s_scale).clamp(5.0, 14.0)))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(if self.analysis.error_cards.contains(lp_idx) && an_on {
+                        rgb(0xef4444).into()
+                    } else {
+                        border_subtle()
+                    })
+                    .shadow_md()
+                    .opacity(pro_alpha)
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .on_hover(cx.listener(move |this, hovered, _window, cx| {
+                        if this.active_replay.is_some() || this.has_menu_dialog_open() {
+                            return;
+                        }
+                        if *hovered {
+                            if this.hover_card_raw != Some(lp_idx) {
+                                this.hover_card_raw = Some(lp_idx);
+                                cx.notify();
+                            }
+                            if this.hover_cards && !this.editing {
+                                this.schedule_hover(Some(FocusTarget::Card { card_idx: lp_idx }), cx);
+                            }
+                        } else {
+                            if this.hover_card_raw == Some(lp_idx) {
+                                this.hover_card_raw = None;
+                                cx.notify();
+                            }
+                            if matches!(
+                                this.hover_target,
+                                Some(FocusTarget::Card { card_idx: hi }) if hi == lp_idx
+                            ) {
+                                this.schedule_hover(None, cx);
+                            }
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            if this.active_replay.is_some() {
+                                this.active_replay = None;
+                                cx.notify();
+                                return;
+                            }
+                            if this.editing {
+                                if let Some(c) = this.state.card(&cid_ed2).cloned() {
+                                    this.card_editor = Some(CardEditorState::from_card(&c));
+                                    this.connect_picker_card_id = None;
+                                    this.clear_hover_state();
+                                    cx.notify();
+                                }
+                            } else {
+                                this.toggle_lock(FocusTarget::Card { card_idx: lp_idx }, cx);
+                            }
+                        }),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.0 * s_scale))
+                            .pt(px(6.0 * s_scale))
+                            .pb(px(3.0 * s_scale))
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .justify_between()
+                            .gap(px(6.0 * s_scale))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px((12.5 * s_scale).clamp(9.0, 18.0)))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .text_color(text_primary())
+                                    .when(self.editing, |d| {
+                                        let tgt = title_t2.clone();
+                                        let val = title_v2.clone();
+                                        d.cursor_text().on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_handle.focus(window, cx);
+                                                this.start_inline_edit(tgt.clone(), val.clone(), cx);
+                                            }),
+                                        )
+                                    })
+                                    .child(title_draft.unwrap_or(title_str)),
+                            )
+                            .when(self.editing, |d| {
+                                d.child(
+                                    div()
+                                        .id(("pro-card-edit", pair_idx))
+                                        .px(px(4.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(surface_bg())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .text_size(px(10.0))
+                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .text_color(text_primary())
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_handle.focus(window, cx);
+                                                if let Some(c) = this.state.card(&cid_ed3).cloned() {
+                                                    this.card_editor = Some(CardEditorState::from_card(&c));
+                                                    this.connect_picker_card_id = None;
+                                                    this.clear_hover_state();
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )
+                                        .child("✎"),
+                                )
+                                .child(
+                                    div()
+                                        .id(("pro-card-del", pair_idx))
+                                        .px(px(4.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(err_bg())
+                                        .text_size(px(10.5))
+                                        .text_color(err_hdr())
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _window, cx| {
+                                                cx.stop_propagation();
+                                                this.append_events(
+                                                    vec![
+                                                        BoardEvent::SliceRemoved { slc: right_slc },
+                                                        BoardEvent::SliceRemoved { slc: left_slc },
+                                                    ],
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                        .child("×"),
+                                )
+                            })
+                            .child(paint_pro_gear_full(17.0 * s_scale, gear_col)),
+                    )
+                    .child(
+                        div()
+                            .px(px(7.0 * s_scale))
+                            .pb(px(7.0 * s_scale))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0 * s_scale))
+                            .children(body_nodes),
+                    );
+                out.push(pro_card.into_any_element());
+                continue;
+            }
 
             out.push(
                 div()

@@ -357,11 +357,31 @@ impl BoardLayout {
 
         for (idx, c) in state.cards.iter().enumerate() {
             let (cw, ch) = if c.kind == "pro" {
-                let in_pair = pro_pairs
+                let pair_opt = pro_pairs
                     .iter()
-                    .any(|p| p.left_pro_id == c.id || p.right_pro_id == c.id);
-                if in_pair {
-                    (130.0 * s_scale, 74.0 * s_scale)
+                    .find(|p| p.left_pro_id == c.id || p.right_pro_id == c.id);
+                if let Some(pair) = pair_opt {
+                    let has_props = state
+                        .card(&pair.left_pro_id)
+                        .is_some_and(|lc| !lc.props.is_empty())
+                        || state
+                            .card(&pair.right_pro_id)
+                            .is_some_and(|rc| !rc.props.is_empty());
+                    if has_props {
+                        let ref_props = state
+                            .card(&pair.left_pro_id)
+                            .filter(|lc| !lc.props.is_empty())
+                            .or_else(|| state.card(&pair.right_pro_id))
+                            .map(|rc| rc.props.as_slice())
+                            .unwrap_or(&[]);
+                        let (ew, eh) = estimate_card_box(&c.title, ref_props, &[], s_scale);
+                        (ew.max(176.0 * s_scale), eh.max(66.0 * s_scale))
+                    } else {
+                        (130.0 * s_scale, 74.0 * s_scale)
+                    }
+                } else if !c.props.is_empty() {
+                    let (ew, eh) = estimate_card_box(&c.title, &c.props, &[], s_scale);
+                    (ew.max(176.0 * s_scale), eh.max(66.0 * s_scale))
                 } else {
                     (160.0 * s_scale, 76.0 * s_scale)
                 }
@@ -532,16 +552,32 @@ impl BoardLayout {
             if c.band == "uba"
                 && let Some(u_idx) = state.usrs.iter().position(|u| u.lane == c.lane)
             {
-                let in_pair = c.kind == "pro"
-                    && pro_pairs
+                let pair_opt = if c.kind == "pro" {
+                    pro_pairs
                         .iter()
-                        .any(|p| p.left_pro_id == c.id || p.right_pro_id == c.id);
-                let top_off = if in_pair {
+                        .find(|p| p.left_pro_id == c.id || p.right_pro_id == c.id)
+                } else {
+                    None
+                };
+                let in_pair = pair_opt.is_some();
+                let has_pro_card = pair_opt.is_some_and(|pair| {
+                    state
+                        .card(&pair.left_pro_id)
+                        .is_some_and(|lc| !lc.props.is_empty())
+                        || state
+                            .card(&pair.right_pro_id)
+                            .is_some_and(|rc| !rc.props.is_empty())
+                });
+                let top_off = if in_pair && !has_pro_card {
                     (24.0 * s_scale).round()
                 } else {
                     (8.0 * s_scale).round()
                 };
-                let card_h = if in_pair { gear_sz } else { est_sizes[idx].1 };
+                let card_h = if in_pair && !has_pro_card {
+                    gear_sz
+                } else {
+                    est_sizes[idx].1
+                };
                 let mode = corridors.uba_gap_mode(state, c.slc, u_idx);
                 let extra_gap = if in_pair || mode != UbaGapMode::None {
                     config.gap_shaft_h * s_scale
@@ -755,18 +791,41 @@ impl BoardLayout {
                     .find(|p| p.left_pro_id == c.id || p.right_pro_id == c.id)
                 && let Some(u) = state.usrs.iter().position(|u| u.lane == c.lane)
             {
-                let x = if pair.left_pro_id == c.id {
-                    col_x[si + 1] - gear_r
+                let has_pro_card = state
+                    .card(&pair.left_pro_id)
+                    .is_some_and(|lc| !lc.props.is_empty())
+                    || state
+                        .card(&pair.right_pro_id)
+                        .is_some_and(|rc| !rc.props.is_empty());
+                if has_pro_card {
+                    let card_w = est_sizes[idx].0;
+                    let half_w = card_w * 0.5;
+                    let x = if pair.left_pro_id == c.id {
+                        col_x[si + 1] - half_w
+                    } else {
+                        col_x[si]
+                    };
+                    let y = uba_y[u] + (8.0 * s_scale).round();
+                    card_rects[idx] = Rect {
+                        x,
+                        y,
+                        w: half_w,
+                        h: est_sizes[idx].1,
+                    };
                 } else {
-                    col_x[si]
-                };
-                let y = uba_y[u] + (24.0 * s_scale).round();
-                card_rects[idx] = Rect {
-                    x,
-                    y,
-                    w: gear_r,
-                    h: gear_sz,
-                };
+                    let x = if pair.left_pro_id == c.id {
+                        col_x[si + 1] - gear_r
+                    } else {
+                        col_x[si]
+                    };
+                    let y = uba_y[u] + (24.0 * s_scale).round();
+                    card_rects[idx] = Rect {
+                        x,
+                        y,
+                        w: gear_r,
+                        h: gear_sz,
+                    };
+                }
                 continue;
             }
             let cw = est_sizes[idx].0.min(col_w[si] - 12.0 * s_scale);

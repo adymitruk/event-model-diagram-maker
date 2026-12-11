@@ -16,7 +16,7 @@
   }
 
   function cardTitle(article) {
-    const h2 = article && article.querySelector(":scope > h2");
+    const h2 = article && article.querySelector(":scope > h2, :scope > .pro-card-head > h2");
     if (!h2) return "";
     const clone = h2.cloneNode(true);
     clone
@@ -795,7 +795,8 @@
         // Prefer cards whose lane matches; if _emdUsr empty, check cell data-lane.
         const cellCards = [
           ...board.querySelectorAll(
-            ':scope > .uba[data-slc="' + s + '"][data-lane="' + laneKey + '"] > article'
+            ':scope > .uba[data-slc="' + s + '"][data-lane="' + laneKey + '"] > article, ' +
+            ':scope > .uba[data-slc="' + s + '"][data-lane="' + laneKey + '"] > .pro-dock > article'
           ),
         ];
         const use = cellCards.length ? cellCards : cards.filter((a) => (a._emdUsr || "") === usr);
@@ -894,7 +895,10 @@
           if (k === "scr") {
             scrLines(a, a._emdUsr || "").forEach((line) => out.push(line));
           } else if (k === "pro") {
-            out.push("- PRO " + cardTitle(a) + (a._emdUsr ? " (" + a._emdUsr.replace(/\s*\(.*$/, "").trim() + ")" : ""));
+            const who = a._emdUsr ? " (" + a._emdUsr.replace(/\s*\(.*$/, "").trim() + ")" : "";
+            const pairs = propPairs(a);
+            const propTail = pairs.length ? ": " + pairs.map((p) => p.name + (p.value ? " = " + p.value : "")).join(", ") : "";
+            out.push("- PRO " + cardTitle(a) + who + propTail);
           }
         });
         mbaBySlc[s].forEach((a) => {
