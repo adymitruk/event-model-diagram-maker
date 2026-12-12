@@ -305,6 +305,19 @@ impl BoardState {
             .unwrap_or_else(|| lane.to_string())
     }
 
+    /// Formats 1-based global slice index as `"W.S"` when inside a workflow, else `"<slc>"`.
+    pub fn slice_label(&self, slc: usize) -> String {
+        if slc >= 1 {
+            for (i, w) in self.wfls.iter().enumerate() {
+                if w.end >= w.start && slc >= w.start && slc <= w.end {
+                    let wn = if w.n > 0 { w.n } else { i + 1 };
+                    return format!("{wn}.{}", slc - w.start + 1);
+                }
+            }
+        }
+        slc.to_string()
+    }
+
     pub fn rmo_locked_svc_lane(&self, rmo_id: &str) -> Option<String> {
         for j in &self.joins {
             if j.to_id != rmo_id {
@@ -576,11 +589,25 @@ impl BoardState {
                         if Some(idx) == target_wfl_idx {
                             continue;
                         }
+                        if w.end < w.start {
+                            if w.start >= at {
+                                w.start += insert_count;
+                                w.end = w.start.saturating_sub(1);
+                            }
+                            continue;
+                        }
                         if w.start >= at {
                             w.start += insert_count;
                         }
                         if w.end >= at {
                             w.end += insert_count;
+                        }
+                    }
+                } else if let Some(t_idx) = target_wfl_idx {
+                    for (idx, w) in self.wfls.iter_mut().enumerate() {
+                        if idx > t_idx && w.end < w.start && w.start >= at {
+                            w.start += insert_count;
+                            w.end = w.start.saturating_sub(1);
                         }
                     }
                 }

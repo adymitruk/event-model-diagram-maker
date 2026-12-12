@@ -161,14 +161,25 @@ pub fn state_to_emd_markdown(state: &BoardState) -> String {
     if !state.wfls.is_empty() {
         out.push_str("## WFLs\n\n");
         for w in &state.wfls {
-            let _ = writeln!(out, "- WFL{} {} (SLC{}..SLC{})", w.n, w.goal, w.start, w.end);
+            if w.end >= w.start {
+                let _ = writeln!(
+                    out,
+                    "- WFL{} {} (SLC{}..SLC{})",
+                    w.n,
+                    w.goal,
+                    state.slice_label(w.start),
+                    state.slice_label(w.end)
+                );
+            } else {
+                let _ = writeln!(out, "- WFL{} {} (empty)", w.n, w.goal);
+            }
         }
         out.push('\n');
     }
 
     for slc in 1..=state.slices {
         let sk = state.slice_kind(slc).to_uppercase();
-        let _ = writeln!(out, "### SLC{slc} ({sk})\n");
+        let _ = writeln!(out, "### SLC{} ({sk})\n", state.slice_label(slc));
         for c in state.cards.iter().filter(|c| c.slc == slc) {
             if c.kind == "scr" {
                 let _ = writeln!(out, "- SCR {} ({}):", c.title, c.lane);

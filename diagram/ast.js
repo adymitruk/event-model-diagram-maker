@@ -315,21 +315,28 @@
       }
     });
 
-    // WFLs
-    const wfls = [...board.querySelectorAll(":scope > .wfl")].map((w, i) => {
-      const start = parseInt(w.getAttribute("data-slc"), 10) || 1;
-      const span = parseInt(w.getAttribute("data-span"), 10) || 1;
-      return {
-        n: i + 1,
-        goal: text(w.querySelector("span") || w),
-        start,
-        end: start + span - 1,
-        span,
-      };
-    });
+    // WFLs (skip blank gap filler .wfl cells without goal text or span)
+    const wfls = [...board.querySelectorAll(":scope > .wfl")]
+      .filter((w) => w.hasAttribute("data-span") || text(w.querySelector("span") || w))
+      .map((w, i) => {
+        const start = parseInt(w.getAttribute("data-slc"), 10) || 1;
+        const span = parseInt(w.getAttribute("data-span"), 10) || 1;
+        return {
+          n: i + 1,
+          goal: text(w.querySelector("span") || w),
+          start,
+          end: start + span - 1,
+          span,
+        };
+      });
 
     function wflFor(slc) {
       return wfls.find((w) => slc >= w.start && slc <= w.end) || null;
+    }
+
+    function slcLbl(slc) {
+      const w = wflFor(slc);
+      return w ? w.n + "." + (slc - w.start + 1) : String(slc);
     }
 
     // Index cards per slice (MBA / LBA / UBA only — not GWT copies).
@@ -398,6 +405,7 @@
           kind: prefix(k),
           title: cardTitle(card),
           slc: s,
+          slcLabel: slcLbl(s),
           lane: card._emdUsrLane || "",
           props: propPairs(card),
           collections: collections(card),
@@ -411,6 +419,7 @@
           kind: prefix(k),
           title,
           slc: s,
+          slcLabel: slcLbl(s),
           lane: "",
           props: propPairs(card),
           collections: collections(card),
@@ -440,7 +449,7 @@
                 " → " +
                 (to ? prefix(kindOf(to)) + " " + cardTitle(to) : "?") +
                 " (SLC" +
-                s +
+                slcLbl(s) +
                 ")",
             });
           });
@@ -461,7 +470,7 @@
             const m = parseMap(raw);
             mapCatalog.push({
               ...m,
-              on: "→ RMO " + title + " (SLC" + s + ")",
+              on: "→ RMO " + title + " (SLC" + slcLbl(s) + ")",
             });
           });
         }
@@ -474,6 +483,7 @@
           kind: prefix(k),
           title,
           slc: s,
+          slcLabel: slcLbl(s),
           lane: card._emdSvcLane || "",
           props: propPairs(card),
           collections: collections(card),
@@ -493,7 +503,7 @@
           const fromCom = mbaBySlc[s].find((a) => kindOf(a) === "com");
           errCatalog.set(title, {
             title,
-            on: fromCom ? "COM " + cardTitle(fromCom) + " (SLC" + s + ")" : "SLC" + s,
+            on: fromCom ? "COM " + cardTitle(fromCom) + " (SLC" + slcLbl(s) + ")" : "SLC" + slcLbl(s),
             to: "",
             card,
             slc: s,
@@ -526,13 +536,13 @@
         " " +
         ft +
         " (SLC" +
-        fs +
+        slcLbl(fs) +
         ") → " +
         prefix(tk) +
         " " +
         tt +
         " (SLC" +
-        ts +
+        slcLbl(ts) +
         ")";
       arrows.push({ line, fk, tk, fromEl, toEl, fs, ts });
       joins.push({
@@ -543,7 +553,9 @@
         fromTitle: ft,
         toTitle: tt,
         fromSlc: fs,
+        fromSlcLabel: slcLbl(fs),
         toSlc: ts,
+        toSlcLabel: slcLbl(ts),
         band: fk === "rmo" && tk === "scr" && ts > fs ? "upper" : "lower",
       });
 
@@ -566,7 +578,7 @@
       }
       if (fk === "err" && tk === "scr") {
         if (errCatalog.has(ft)) {
-          errCatalog.get(ft).to = "SCR " + tt + " (SLC" + ts + ")";
+          errCatalog.get(ft).to = "SCR " + tt + " (SLC" + slcLbl(ts) + ")";
         }
         // Attach fails to COM of that ERR's slice.
         const errMeta = errCatalog.get(ft);
@@ -610,11 +622,13 @@
       const hasRmo = mbaBySlc[s].some((a) => kindOf(a) === "rmo");
       const hasErr = lbaBySlc[s].some((a) => kindOf(a) === "err");
       const wfl = wflFor(s);
-      if (hasCom) comSlices.push(hasErr ? "SLC" + s + " (ERR)" : "SLC" + s);
-      else if (hasRmo) rmoSlices.push("SLC" + s);
-      else navSlices.push("SLC" + s);
+      const slbl = slcLbl(s);
+      if (hasCom) comSlices.push(hasErr ? "SLC" + slbl + " (ERR)" : "SLC" + slbl);
+      else if (hasRmo) rmoSlices.push("SLC" + slbl);
+      else navSlices.push("SLC" + slbl);
       sliceMeta.push({
         slc: s,
+        slcLabel: slbl,
         type: hasCom ? "COM" : hasRmo ? "RMO" : "NAV",
         hasErr,
         wfl: wfl ? wfl.n : null,
@@ -637,6 +651,7 @@
       svcLanes,
       wfls,
       wflFor,
+      slcLbl,
       mbaBySlc,
       lbaBySlc,
       ubaBySlc,
@@ -666,6 +681,7 @@
       svcs,
       wfls,
       wflFor,
+      slcLbl,
       mbaBySlc,
       lbaBySlc,
       ubaBySlc,
@@ -722,7 +738,7 @@
     if (!wfls.length) out.push("(none)");
     wfls.forEach((w) => {
       out.push(
-        "- WFL" + w.n + " " + w.goal + ": SLC" + w.start + "–SLC" + w.end
+        "- WFL" + w.n + " " + w.goal + ": SLC" + slcLbl(w.start) + "–SLC" + slcLbl(w.end)
       );
     });
 
@@ -753,7 +769,7 @@
     out.push("**Diagram:**");
     out.push("");
     const header = ["| |"].concat(
-      Array.from({ length: slices }, (_, i) => " SLC" + (i + 1) + " |")
+      Array.from({ length: slices }, (_, i) => " SLC" + slcLbl(i + 1) + " |")
     );
     out.push(header.join(""));
     out.push(
@@ -765,7 +781,7 @@
     // WFL row
     const wflRow = ["| **WFL** |"];
     for (let s = 1; s <= slices; s++) {
-      const w = wflFor(s);
+      const w = info.wflFor(s);
       if (!w) {
         wflRow.push(" |");
         continue;
@@ -876,7 +892,7 @@
     out.push("");
 
     wfls.forEach((w) => {
-      out.push("**WFL" + w.n + " " + w.goal + " (SLC" + w.start + "–SLC" + w.end + ")**");
+      out.push("**WFL" + w.n + " " + w.goal + " (SLC" + slcLbl(w.start) + "–SLC" + slcLbl(w.end) + ")**");
       out.push("");
       for (let s = w.start; s <= w.end; s++) {
         const hasCom = mbaBySlc[s].some((a) => kindOf(a) === "com");
@@ -889,7 +905,7 @@
           : hasRmo
             ? "RMO slice"
             : "NAV slice";
-        out.push("**SLC" + s + " (" + kind + ")**");
+        out.push("**SLC" + slcLbl(s) + " (" + kind + ")**");
         ubaBySlc[s].forEach((a) => {
           const k = kindOf(a);
           if (k === "scr") {
@@ -930,7 +946,7 @@
       out.push("**(unassigned slices)**");
       out.push("");
       orphans.forEach((s) => {
-        out.push("**SLC" + s + "**");
+        out.push("**SLC" + slcLbl(s) + "**");
         ubaBySlc[s].forEach((a) => {
           if (kindOf(a) === "scr") scrLines(a, a._emdUsr || "").forEach((l) => out.push(l));
           else out.push(cardPropLine(kindOf(a), a, ""));

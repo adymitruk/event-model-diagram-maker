@@ -865,8 +865,12 @@ impl BoardLayout {
             let pad = 5.0 * s_scale;
             let row_pad = 4.0 * s_scale;
             let gap = 6.0 * s_scale;
+            let bar_h = 22.0 * s_scale;
             let mut acc_y = pad;
             for st in &family.steps {
+                if st.wfl_header.is_some() {
+                    acc_y += bar_h + gap;
+                }
                 step_offsets.push(acc_y - pad);
                 let row_h = if st.is_blank {
                     34.0 * s_scale

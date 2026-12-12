@@ -516,7 +516,40 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
 
     let tape_origin_y = replay.tape_origin_y.clone();
     let measured_rows_for_col = replay.measured_rows.clone();
-    let step_rows = family.steps.iter().enumerate().map(|(idx, step)| {
+    let mut tape_children: Vec<AnyElement> = Vec::with_capacity(family.steps.len() * 2 + 1);
+    let origin_col_ref = replay.tape_origin_y.clone();
+    tape_children.push(
+        canvas(
+            move |bounds, _window, _cx| {
+                origin_col_ref.set(f32::from(bounds.origin.y));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .left_0()
+        .top_0()
+        .w(px(0.0))
+        .h(px(0.0))
+        .into_any_element(),
+    );
+
+    for (idx, step) in family.steps.iter().enumerate() {
+        if let Some(wfl_lbl) = &step.wfl_header {
+            tape_children.push(
+                div()
+                    .w_full()
+                    .px(px(7.0 * s))
+                    .py(px(3.0 * s))
+                    .rounded(px(4.0))
+                    .bg(crate::theme::wfl_blue())
+                    .text_size(px((10.5 * s).clamp(9.0, 14.0)))
+                    .font_weight(gpui_kit::FontWeight::BOLD)
+                    .text_color(gpui_kit::rgb(0xffffff))
+                    .truncate()
+                    .child(wfl_lbl.clone())
+                    .into_any_element(),
+            );
+        }
         let is_selected = idx == replay.step_idx;
         let opacity = if step.is_blank {
             if is_selected { 1.0 } else { 0.72 }
@@ -605,36 +638,26 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
         .w(px(0.0))
         .h_full();
 
-        div()
-            .id(("rmo-step", idx))
-            .relative()
-            .w_full()
-            .rounded(px(4.0))
-            .p(px(2.0 * s))
-            .opacity(opacity)
-            .cursor_pointer()
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    on_seek_step(this, idx, window, cx);
-                }),
-            )
-            .child(row_measure)
-            .child(inner)
-    });
-
-    let origin_col_ref = replay.tape_origin_y.clone();
-    let origin_col_measure = canvas(
-        move |bounds, _window, _cx| {
-            origin_col_ref.set(f32::from(bounds.origin.y));
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .left_0()
-    .top_0()
-    .w(px(0.0))
-    .h(px(0.0));
+        tape_children.push(
+            div()
+                .id(("rmo-step", idx))
+                .relative()
+                .w_full()
+                .rounded(px(4.0))
+                .p(px(2.0 * s))
+                .opacity(opacity)
+                .cursor_pointer()
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        on_seek_step(this, idx, window, cx);
+                    }),
+                )
+                .child(row_measure)
+                .child(inner)
+                .into_any_element(),
+        );
+    }
 
     let tape_col = div()
         .id("emd-rmo-replay-col")
@@ -666,8 +689,7 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
             };
             on_scroll_tape(this, dy, window, cx);
         }))
-        .child(origin_col_measure)
-        .children(step_rows);
+        .children(tape_children);
 
     let pin_color: Hsla = rgb(0x6a9e7c).into();
     let pin_arrow = div()

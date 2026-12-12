@@ -186,7 +186,7 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
     // 504/504 corridor parity against reference unconference HTML
     let state = log.current_state();
     assert_eq!(state.slices, 72);
-    assert_eq!(state.joins.len(), 94);
+    assert_eq!(state.joins.len(), 98);
     assert_eq!(state.pro_pairs().len(), 4);
     assert!(state.rmo_svc_violations().is_empty());
     assert!(
@@ -206,7 +206,7 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
                         .iter()
                         .map(|r| {
                             let po = r.first().map(|cell| cell.value_str().to_string()).unwrap_or_default();
-                            let result = r.get(6).map(|cell| cell.value_str().to_string()).unwrap_or_default();
+                            let result = r.last().map(|cell| cell.value_str().to_string()).unwrap_or_default();
                             (po, result)
                         })
                         .collect()

@@ -1715,6 +1715,7 @@ pub fn render_export_popover<V: Render + 'static>(
 pub struct MergePopoutItem {
     pub join_idx: usize,
     pub from_slc: usize,
+    pub from_slc_label: String,
     pub from_kind: String,
     pub from_title: String,
     pub to_title: String,
@@ -1810,7 +1811,7 @@ pub fn render_merge_popout<V: Render + 'static>(
                         .text_size(px(9.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_muted())
-                        .child(format!("SLC{}", item.from_slc)),
+                        .child(format!("SLC{}", item.from_slc_label)),
                 )
                 .child(
                     div()
@@ -2136,8 +2137,13 @@ pub fn render_analyzer_popover<V: Render + 'static>(
         .map(|(idx, issue)| {
             let c_idx = issue.card_idx;
             let slc = issue.slc;
+            let lbl = if issue.slc_label.is_empty() {
+                slc.to_string()
+            } else {
+                issue.slc_label.clone()
+            };
             let tag = if slc > 0 {
-                format!("SLC{slc} · {}", issue.kind)
+                format!("SLC{lbl} · {}", issue.kind)
             } else {
                 issue.kind.clone()
             };

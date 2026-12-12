@@ -11,6 +11,8 @@ pub struct AnalysisIssue {
     pub card_idx: Option<usize>,
     pub card_id: String,
     pub slc: usize,
+    #[serde(default)]
+    pub slc_label: String,
     pub prop: String,
     pub value: String,
     pub join_idxs: Vec<usize>,
@@ -115,6 +117,7 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                 card_idx: None,
                 card_id: join.to_id.clone(),
                 slc: 0,
+                slc_label: String::new(),
                 prop: String::new(),
                 value: String::new(),
                 join_idxs: vec![join_idx],
@@ -128,12 +131,14 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
         };
         let Some(&to_idx) = state.card_by_id.get(&join.to_id) else {
             report.error_joins.set(join_idx);
+            let from_slc = state.cards[from_idx].slc;
             report.issues.push(AnalysisIssue {
                 severity: "error".to_string(),
                 kind: "dangling-join".to_string(),
                 card_idx: Some(from_idx),
                 card_id: join.from_id.clone(),
-                slc: state.cards[from_idx].slc,
+                slc: from_slc,
+                slc_label: state.slice_label(from_slc),
                 prop: String::new(),
                 value: String::new(),
                 join_idxs: vec![join_idx],
@@ -157,13 +162,17 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                 card_idx: Some(to_idx),
                 card_id: to_card.id.clone(),
                 slc: to_card.slc,
+                slc_label: state.slice_label(to_card.slc),
                 prop: String::new(),
                 value: String::new(),
                 join_idxs: vec![join_idx],
                 local_band: None,
                 message: format!(
                     "Connector from '{}' (SLC{}) to '{}' (SLC{}) must flow strictly left → right",
-                    from_card.title, from_card.slc, to_card.title, to_card.slc
+                    from_card.title,
+                    state.slice_label(from_card.slc),
+                    to_card.title,
+                    state.slice_label(to_card.slc)
                 ),
             });
         }
@@ -199,6 +208,7 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                 card_idx: Some(to_idx),
                 card_id: card.id.clone(),
                 slc: card.slc,
+                slc_label: state.slice_label(card.slc),
                 prop: String::new(),
                 value: String::new(),
                 join_idxs: evt_join_idxs,
@@ -206,7 +216,7 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                 message: format!(
                     "Read model '{}' (SLC{}) projects events from {} services — use a PRO processor to cross service boundaries",
                     card.title,
-                    card.slc,
+                    state.slice_label(card.slc),
                     svc_lanes.len()
                 ),
             });
@@ -261,13 +271,14 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                         card_idx: Some(card_idx),
                         card_id: card.id.clone(),
                         slc: card.slc,
+                        slc_label: state.slice_label(card.slc),
                         prop: s.prop.clone(),
                         value: s.value.clone(),
                         join_idxs: evt_join_idxs.clone(),
                         local_band: None,
                         message: format!(
                             "No source for '{}' ({}) in the EMD (RMO '{}' in SLC{})",
-                            s.prop, s.value, card.title, card.slc
+                            s.prop, s.value, card.title, state.slice_label(card.slc)
                         ),
                     });
                 }
@@ -301,6 +312,7 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                         card_idx: Some(card_idx),
                         card_id: card.id.clone(),
                         slc: card.slc,
+                        slc_label: state.slice_label(card.slc),
                         prop: s.prop.clone(),
                         value: s.value.clone(),
                         join_idxs: Vec::new(),
@@ -311,7 +323,7 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                             s.value,
                             card.kind.to_uppercase(),
                             card.title,
-                            card.slc
+                            state.slice_label(card.slc)
                         ),
                     });
                 }
@@ -358,13 +370,14 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                         card_idx: Some(card_idx),
                         card_id: card.id.clone(),
                         slc: card.slc,
+                        slc_label: state.slice_label(card.slc),
                         prop: s.prop.clone(),
                         value: s.value.clone(),
                         join_idxs: scr_join_idxs.clone(),
                         local_band: same_rmo_opt.map(|_| "upper".to_string()),
                         message: format!(
                             "No source for '{}' ({}) in the EMD (SCR '{}' in SLC{})",
-                            s.prop, s.value, card.title, card.slc
+                            s.prop, s.value, card.title, state.slice_label(card.slc)
                         ),
                     });
                 }
@@ -408,13 +421,14 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                             card_idx: Some(card_idx),
                             card_id: card.id.clone(),
                             slc: card.slc,
+                            slc_label: state.slice_label(card.slc),
                             prop: s.prop.clone(),
                             value: s.value.clone(),
                             join_idxs: Vec::new(),
                             local_band: Some("upper".to_string()),
                             message: format!(
                                 "No source for '{}' ({}) in the EMD (PRO COM '{}' missing from TODO RMO in SLC{})",
-                                s.prop, s.value, card.title, card.slc
+                                s.prop, s.value, card.title, state.slice_label(card.slc)
                             ),
                         });
                     }
@@ -455,13 +469,14 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                             card_idx: Some(card_idx),
                             card_id: card.id.clone(),
                             slc: card.slc,
+                            slc_label: state.slice_label(card.slc),
                             prop: s.prop.clone(),
                             value: s.value.clone(),
                             join_idxs: Vec::new(),
                             local_band: Some("upper".to_string()),
                             message: format!(
                                 "No source for '{}' ({}) in the EMD (COM '{}' in SLC{})",
-                                s.prop, s.value, card.title, card.slc
+                                s.prop, s.value, card.title, state.slice_label(card.slc)
                             ),
                         });
                     }

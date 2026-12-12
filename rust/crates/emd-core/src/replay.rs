@@ -9,6 +9,7 @@ pub struct ReplayStep {
     pub rmo_snapshot: GwtCard,
     pub board_evt_idx: Option<usize>,
     pub progress: bool,
+    pub wfl_header: Option<String>,
     pub active_cards: BitSet,
     pub active_joins: BitSet,
 }
@@ -185,15 +186,34 @@ impl RmoReplayIndex {
                     rmo_snapshot: start_card.clone(),
                     board_evt_idx: None,
                     progress: false,
+                    wfl_header: None,
                     active_cards: cum_cards.clone(),
                     active_joins: cum_joins.clone(),
                 });
 
                 let mut open_index = 0usize;
+                let mut last_wfl_n: Option<usize> = None;
                 for hit in &hits {
                     let evt_card_ref = &state.cards[hit.board_evt_idx];
                     let own_feed =
                         match_board_evt_idx(state, hit.replay_evt, &rmo_card.id).is_some();
+
+                    let wfl_header = state
+                        .wfls
+                        .iter()
+                        .find(|w| {
+                            w.end >= w.start
+                                && evt_card_ref.slc >= w.start
+                                && evt_card_ref.slc <= w.end
+                        })
+                        .and_then(|w| {
+                            if last_wfl_n == Some(w.n) {
+                                None
+                            } else {
+                                last_wfl_n = Some(w.n);
+                                Some(format!("WFL{} {}", w.n, w.goal))
+                            }
+                        });
 
                     cum_cards.set(hit.board_evt_idx);
                     for (j_idx, j) in state.joins.iter().enumerate() {
@@ -212,6 +232,7 @@ impl RmoReplayIndex {
                         rmo_snapshot: hit.rmo_snap.clone(),
                         board_evt_idx: Some(hit.board_evt_idx),
                         progress: own_feed,
+                        wfl_header,
                         active_cards: cum_cards.clone(),
                         active_joins: cum_joins.clone(),
                     });
@@ -295,15 +316,30 @@ impl RmoReplayIndex {
                 rmo_snapshot: blank_snap.clone(),
                 board_evt_idx: None,
                 progress: false,
+                wfl_header: None,
                 active_cards: cum_cards.clone(),
                 active_joins: cum_joins.clone(),
             });
 
             let mut merged_props = blank_snap.props.clone();
+            let mut last_wfl_n: Option<usize> = None;
             for (j_idx, from_idx) in feeders {
                 let evt = &state.cards[from_idx];
                 cum_cards.set(from_idx);
                 cum_joins.set(j_idx);
+
+                let wfl_header = state
+                    .wfls
+                    .iter()
+                    .find(|w| w.end >= w.start && evt.slc >= w.start && evt.slc <= w.end)
+                    .and_then(|w| {
+                        if last_wfl_n == Some(w.n) {
+                            None
+                        } else {
+                            last_wfl_n = Some(w.n);
+                            Some(format!("WFL{} {}", w.n, w.goal))
+                        }
+                    });
 
                 for ep in &evt.props {
                     if let Some(existing) = merged_props.iter_mut().find(|p| p.name == ep.name) {
@@ -332,6 +368,7 @@ impl RmoReplayIndex {
                     rmo_snapshot: snap,
                     board_evt_idx: Some(from_idx),
                     progress: true,
+                    wfl_header,
                     active_cards: cum_cards.clone(),
                     active_joins: cum_joins.clone(),
                 });

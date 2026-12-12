@@ -1158,4 +1158,93 @@ mod tests {
         assert!(map_trace.hot_sites.contains(&(com_idx, "signupToken".into(), "tok-9".into())));
         assert!(map_trace.hot_sites.contains(&(evt_idx, "signupUrl".into(), "https://ex/tok-9".into())));
     }
+
+    #[test]
+    fn trace_white_pro_card_and_rmo_map_do_not_bleed_connectors() {
+        let log = EventLog::from_events(vec![
+            BoardEvent::UserAdded { name: "Attendee".into(), lane: Some("attendee".into()) },
+            BoardEvent::ServiceAdded { name: "Payments".into(), lane: Some("payments".into()) },
+            BoardEvent::WorkflowAdded { goal: "Pay".into() },
+            BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("com".into()), at: Some(1), auto_placeholder: Some(false) },
+            BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("rmo".into()), at: Some(2), auto_placeholder: Some(false) },
+            BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("com".into()), at: Some(3), auto_placeholder: Some(false) },
+            BoardEvent::CardAdded {
+                id: Some("com-sub".into()), slc: Some(1), band: Some("mba".into()), lane: Some(String::new()),
+                kind: Some("com".into()), title: "Submit Payment".into(),
+                props: vec![Prop { name: "poNumber".into(), value: "PO-3".into() }],
+                collections: Vec::new(), wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("evt-sub".into()), slc: Some(1), band: Some("lba".into()), lane: Some("payments".into()),
+                kind: Some("evt".into()), title: "Payment Submitted".into(),
+                props: vec![Prop { name: "poNumber".into(), value: "PO-3".into() }],
+                collections: Vec::new(), wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("rmo-todo".into()), slc: Some(2), band: Some("mba".into()), lane: Some(String::new()),
+                kind: Some("rmo".into()), title: "Pending Payments".into(),
+                props: Vec::new(),
+                collections: vec![Collection {
+                    caption: "pending".into(),
+                    show_caption: Some(true),
+                    headers: vec!["poNumber".into(), "result".into()],
+                    rows: vec![vec![CollectionCell::Text("PO-3".into()), CollectionCell::Text("Pending".into())]],
+                }],
+                wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::MapAdded { slc: 2, text: "Pending Queue: poNumber → result".into() },
+            BoardEvent::JoinAdded { from_id: "evt-sub".into(), to_id: "rmo-todo".into() },
+            BoardEvent::CardAdded {
+                id: Some("pro-l".into()), slc: Some(2), band: Some("uba".into()), lane: Some("attendee".into()),
+                kind: Some("pro".into()), title: "Process Payment".into(),
+                props: vec![Prop { name: "errorCode".into(), value: "card_declined".into() }],
+                collections: Vec::new(), wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("pro-r".into()), slc: Some(3), band: Some("uba".into()), lane: Some("attendee".into()),
+                kind: Some("pro".into()), title: "Process Payment".into(),
+                props: Vec::new(), collections: Vec::new(), wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("com-fail".into()), slc: Some(3), band: Some("mba".into()), lane: Some(String::new()),
+                kind: Some("com".into()), title: "Record Payment Failure".into(),
+                props: vec![
+                    Prop { name: "poNumber".into(), value: "PO-3".into() },
+                    Prop { name: "errorCode".into(), value: "card_declined".into() },
+                ],
+                collections: Vec::new(), wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("evt-fail".into()), slc: Some(3), band: Some("lba".into()), lane: Some("payments".into()),
+                kind: Some("evt".into()), title: "Payment Failed".into(),
+                props: vec![
+                    Prop { name: "poNumber".into(), value: "PO-3".into() },
+                    Prop { name: "errorCode".into(), value: "card_declined".into() },
+                ],
+                collections: Vec::new(), wire: None, emd_gwt_id: None,
+            },
+        ]);
+        let state = log.current_state();
+        let graph = PropGraph::build(state);
+        let rmo_idx = state.card_by_id["rmo-todo"];
+        let lp_idx = state.card_by_id["pro-l"];
+        let rp_idx = state.card_by_id["pro-r"];
+        let com_idx = state.card_by_id["com-fail"];
+        let evt_idx = state.card_by_id["evt-fail"];
+
+        // Tracing white-card PRO errorCode must light PRO -> COM -> EVT, NOT RMO TODO!
+        let err_trace = graph.trace_site(state, lp_idx, "errorCode", "card_declined");
+        assert!(err_trace.active_cards.contains(lp_idx));
+        assert!(err_trace.active_cards.contains(rp_idx));
+        assert!(err_trace.active_cards.contains(com_idx));
+        assert!(err_trace.active_cards.contains(evt_idx));
+        assert!(!err_trace.active_cards.contains(rmo_idx));
+
+        // Tracing MAP Pending Queue must NOT light PRO or COM!
+        let map_trace = graph.trace_map(state, 2);
+        assert!(map_trace.active_cards.contains(rmo_idx));
+        assert!(!map_trace.active_cards.contains(lp_idx));
+        assert!(!map_trace.active_cards.contains(rp_idx));
+        assert!(!map_trace.active_cards.contains(com_idx));
+    }
 }

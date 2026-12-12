@@ -27,6 +27,7 @@ use std::time::Duration;
 pub enum AiProvider {
     #[default]
     Hermes,
+    Local,
     OpenAi,
     Ollama,
     Anthropic,
@@ -36,6 +37,7 @@ pub enum AiProvider {
 impl AiProvider {
     pub fn from_id(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "local" => AiProvider::Local,
             "openai" => AiProvider::OpenAi,
             "ollama" => AiProvider::Ollama,
             "anthropic" => AiProvider::Anthropic,
@@ -46,6 +48,7 @@ impl AiProvider {
     pub fn all() -> &'static [AiProvider] {
         &[
             AiProvider::Hermes,
+            AiProvider::Local,
             AiProvider::OpenAi,
             AiProvider::Ollama,
             AiProvider::Anthropic,
@@ -56,6 +59,7 @@ impl AiProvider {
     pub fn id(self) -> &'static str {
         match self {
             AiProvider::Hermes => "hermes",
+            AiProvider::Local => "local",
             AiProvider::OpenAi => "openai",
             AiProvider::Ollama => "ollama",
             AiProvider::Anthropic => "anthropic",
@@ -66,6 +70,7 @@ impl AiProvider {
     pub fn label(self) -> &'static str {
         match self {
             AiProvider::Hermes => "Hermes",
+            AiProvider::Local => "Local",
             AiProvider::OpenAi => "OpenAI",
             AiProvider::Ollama => "Ollama",
             AiProvider::Anthropic => "Claude",
@@ -84,8 +89,8 @@ impl AiProvider {
     pub fn default_endpoint(self) -> &'static str {
         match self {
             AiProvider::Hermes => "http://127.0.0.1:8642/v1/chat/completions",
+            AiProvider::Local | AiProvider::Ollama => "http://127.0.0.1:11434/v1/chat/completions",
             AiProvider::OpenAi => "https://api.openai.com/v1/chat/completions",
-            AiProvider::Ollama => "http://127.0.0.1:11434/v1/chat/completions",
             AiProvider::Anthropic => "https://api.anthropic.com/v1/messages",
             AiProvider::Gemini => {
                 "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -96,12 +101,226 @@ impl AiProvider {
     pub fn default_model(self) -> &'static str {
         match self {
             AiProvider::Hermes => "hermes-agent",
+            AiProvider::Local => "qwen2.5:7b",
             AiProvider::OpenAi => "gpt-4o-mini",
             AiProvider::Ollama => "llama3.1",
             AiProvider::Anthropic => "claude-sonnet-4-20250514",
             AiProvider::Gemini => "gemini-2.5-flash",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardwareTier {
+    Phone,
+    Tablet,
+    OlderLaptop,
+    NewerLaptop,
+    Workstation,
+}
+
+impl HardwareTier {
+    pub fn all() -> &'static [HardwareTier] {
+        &[
+            HardwareTier::Phone,
+            HardwareTier::Tablet,
+            HardwareTier::OlderLaptop,
+            HardwareTier::NewerLaptop,
+            HardwareTier::Workstation,
+        ]
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            HardwareTier::Phone => "Phone",
+            HardwareTier::Tablet => "Tablet",
+            HardwareTier::OlderLaptop => "Older Laptop",
+            HardwareTier::NewerLaptop => "Newer Laptop",
+            HardwareTier::Workstation => "GX10 / WS",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HardwareTier::Phone => "Phone (4-8 GB)",
+            HardwareTier::Tablet => "Tablet (6-12 GB)",
+            HardwareTier::OlderLaptop => "Older Laptop (8-16 GB)",
+            HardwareTier::NewerLaptop => "Newer Laptop (16-64 GB)",
+            HardwareTier::Workstation => "AI Workstation (Asus Ascent GX10 · 128 GB)",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            HardwareTier::Phone => "Compact 1B-1.5B models for smartphones and lightweight edge runtimes.",
+            HardwareTier::Tablet => "Balanced 3B-class models for tablets and fanless ultrabooks.",
+            HardwareTier::OlderLaptop => "Reliable 7B-8B models for older laptops and standard 8-16 GB machines.",
+            HardwareTier::NewerLaptop => "12B-32B coding and reasoning models for modern pro laptops and workstations.",
+            HardwareTier::Workstation => "Large 70B+ dense & MoE models for AI workstations like Asus Ascent GX10 (128 GB unified memory).",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalModelSpec {
+    pub tag: &'static str,
+    pub label: &'static str,
+    pub size: &'static str,
+    pub min_ram_gb: u32,
+    pub recommended: bool,
+    pub note: &'static str,
+}
+
+pub fn models_for_tier(tier: HardwareTier) -> Vec<LocalModelSpec> {
+    match tier {
+        HardwareTier::Phone => vec![
+            LocalModelSpec { tag: "qwen2.5:1.5b", label: "Qwen 2.5 1.5B", size: "~1.0 GB", min_ram_gb: 4, recommended: true, note: "Best compact JSON & instruction following" },
+            LocalModelSpec { tag: "llama3.2:1b", label: "Llama 3.2 1B", size: "~1.3 GB", min_ram_gb: 4, recommended: false, note: "Ultra-light Meta model for mobile" },
+            LocalModelSpec { tag: "gemma3:1b", label: "Gemma 3 1B", size: "~0.8 GB", min_ram_gb: 4, recommended: false, note: "Smallest Google Gemma 3 footprint" },
+        ],
+        HardwareTier::Tablet => vec![
+            LocalModelSpec { tag: "qwen2.5:3b", label: "Qwen 2.5 3B", size: "~1.9 GB", min_ram_gb: 6, recommended: true, note: "Strong 3B schema & EMD Q&A balance" },
+            LocalModelSpec { tag: "llama3.2:3b", label: "Llama 3.2 3B", size: "~2.0 GB", min_ram_gb: 6, recommended: false, note: "Fast general reasoning on 8 GB" },
+            LocalModelSpec { tag: "phi4-mini", label: "Phi-4 Mini (3.8B)", size: "~2.5 GB", min_ram_gb: 8, recommended: false, note: "Crisp logic & structured analysis" },
+        ],
+        HardwareTier::OlderLaptop => vec![
+            LocalModelSpec { tag: "qwen2.5:7b", label: "Qwen 2.5 7B", size: "~4.7 GB", min_ram_gb: 8, recommended: true, note: "Dependable tool calling, JSON & EMD reasoning" },
+            LocalModelSpec { tag: "llama3.1:8b", label: "Llama 3.1 8B", size: "~4.9 GB", min_ram_gb: 8, recommended: false, note: "All-rounder with 128K context window" },
+            LocalModelSpec { tag: "gemma3:4b", label: "Gemma 3 4B", size: "~3.3 GB", min_ram_gb: 8, recommended: false, note: "Quick CPU-friendly fallback on 8 GB RAM" },
+        ],
+        HardwareTier::NewerLaptop => vec![
+            LocalModelSpec { tag: "qwen2.5:14b", label: "Qwen 2.5 14B", size: "~9.0 GB", min_ram_gb: 16, recommended: true, note: "Sharp multi-step schema & IC verification" },
+            LocalModelSpec { tag: "qwen3:14b", label: "Qwen 3 14B", size: "~9.3 GB", min_ram_gb: 16, recommended: false, note: "Hybrid thinking + fast tool execution" },
+            LocalModelSpec { tag: "qwen2.5-coder:14b", label: "Qwen 2.5 Coder 14B", size: "~9.0 GB", min_ram_gb: 16, recommended: false, note: "Tuned for structured EMD & AST edits" },
+            LocalModelSpec { tag: "gemma3:12b", label: "Gemma 3 12B", size: "~8.1 GB", min_ram_gb: 16, recommended: false, note: "Google 12B strong general synthesis" },
+            LocalModelSpec { tag: "qwen2.5:32b", label: "Qwen 2.5 32B", size: "~20 GB", min_ram_gb: 32, recommended: false, note: "High-accuracy fit on 32-64 GB machines" },
+        ],
+        HardwareTier::Workstation => vec![
+            LocalModelSpec { tag: "qwen2.5:72b", label: "Qwen 2.5 72B", size: "~47 GB", min_ram_gb: 64, recommended: true, note: "Flagship dense accuracy for full-board modeling" },
+            LocalModelSpec { tag: "qwen3:32b", label: "Qwen 3 32B", size: "~20 GB", min_ram_gb: 32, recommended: false, note: "Very fast daily driver with high accuracy on GX10" },
+            LocalModelSpec { tag: "llama3.3:70b", label: "Llama 3.3 70B", size: "~43 GB", min_ram_gb: 64, recommended: false, note: "Strong tool calling & domain synthesis" },
+            LocalModelSpec { tag: "deepseek-r1:70b", label: "DeepSeek-R1 70B", size: "~43 GB", min_ram_gb: 64, recommended: false, note: "Deep architectural & invariant analysis" },
+            LocalModelSpec { tag: "qwen3:235b-a22b", label: "Qwen 3 235B-A22B", size: "~142 GB", min_ram_gb: 128, recommended: false, note: "MoE frontier scale (Q3/Q4 fits 128 GB GX10)" },
+        ],
+    }
+}
+
+pub fn recommended_model_for_tier(tier: HardwareTier) -> LocalModelSpec {
+    let list = models_for_tier(tier);
+    list.iter()
+        .find(|m| m.recommended)
+        .cloned()
+        .unwrap_or_else(|| list[0].clone())
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LocalHardwareInfo {
+    pub ram_gb: Option<u32>,
+    pub vram_gb: Option<u32>,
+    pub cores: Option<u32>,
+    pub gpu_name: String,
+    pub is_mobile: bool,
+    pub is_tablet: bool,
+}
+
+pub fn classify_hardware_tier(hw: &LocalHardwareInfo) -> HardwareTier {
+    let ram = hw.ram_gb.unwrap_or(0);
+    let vram = hw.vram_gb.unwrap_or(0);
+    let gpu = hw.gpu_name.to_ascii_lowercase();
+    if ram >= 96
+        || vram >= 64
+        || ["gb10", "gx10", "ascent", "grace", "blackwell", "a100", "h100", "m2 ultra", "m3 ultra", "m4 ultra"]
+            .iter()
+            .any(|k| gpu.contains(k))
+    {
+        return HardwareTier::Workstation;
+    }
+    if hw.is_mobile {
+        return HardwareTier::Phone;
+    }
+    if hw.is_tablet {
+        return HardwareTier::Tablet;
+    }
+    if ram > 0 && ram <= 4 {
+        return HardwareTier::Phone;
+    }
+    if ram > 4 && ram <= 6 {
+        return HardwareTier::Tablet;
+    }
+    if ram >= 16
+        || vram >= 10
+        || ["rtx 30", "rtx 40", "rtx 50", "radeon rx 6", "radeon rx 7", "radeon rx 8", "pro", "max"]
+            .iter()
+            .any(|k| gpu.contains(k))
+    {
+        return HardwareTier::NewerLaptop;
+    }
+    HardwareTier::OlderLaptop
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn detect_local_hardware() -> LocalHardwareInfo {
+    let mut info = LocalHardwareInfo::default();
+    if let Ok(n) = std::thread::available_parallelism() {
+        info.cores = Some(n.get() as u32);
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+        for line in meminfo.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                let kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+                if kb > 0 {
+                    info.ram_gb = Some(((kb + 524_288) / 1_048_576).max(1) as u32);
+                }
+                break;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(out) = std::process::Command::new("sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        && out.status.success()
+    {
+        let bytes = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
+        if bytes > 0 {
+            info.ram_gb = Some(((bytes + 536_870_912) / 1_073_741_824).max(1) as u32);
+        }
+    }
+    if let Ok(out) = std::process::Command::new("nvidia-smi")
+        .args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
+        .output()
+        && out.status.success()
+    {
+        let line = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !line.is_empty() {
+            let mut parts = line.splitn(2, ',');
+            info.gpu_name = parts.next().unwrap_or("").trim().to_string();
+            if let Some(mb_str) = parts.next()
+                && let Ok(mb) = mb_str.trim().parse::<u64>()
+            {
+                info.vram_gb = Some(((mb + 512) / 1024).max(1) as u32);
+            }
+        }
+    }
+    info
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn detect_local_hardware() -> LocalHardwareInfo {
+    LocalHardwareInfo::default()
 }
 
 #[derive(Debug, Clone)]
@@ -257,10 +476,19 @@ pub struct AiChatState {
     pub pending_approval: Option<PendingEditApproval>,
     pub generation: u64,
     pub remaining_steps: usize,
+    pub hardware: LocalHardwareInfo,
+    pub recommended_tier: HardwareTier,
+    pub selected_tier: HardwareTier,
+    pub ollama_online: Option<bool>,
+    pub ollama_installed: Vec<String>,
+    pub local_status: Option<String>,
+    pub local_pull_busy: bool,
 }
 
 impl Default for AiChatState {
     fn default() -> Self {
+        let hardware = detect_local_hardware();
+        let recommended_tier = classify_hardware_tier(&hardware);
         Self {
             open: false,
             subpanel: AiSubPanel::None,
@@ -272,6 +500,13 @@ impl Default for AiChatState {
             pending_approval: None,
             generation: 0,
             remaining_steps: 0,
+            hardware,
+            recommended_tier,
+            selected_tier: recommended_tier,
+            ollama_online: None,
+            ollama_installed: Vec::new(),
+            local_status: None,
+            local_pull_busy: false,
         }
     }
 }
@@ -348,6 +583,10 @@ pub enum AiDrawerAction {
     ApprovePendingEdit,
     SkipPendingEdit,
     CopySnippet(String),
+    SelectHardwareTier(HardwareTier),
+    RefreshLocalModels,
+    SelectLocalModel(String),
+    DownloadLocalModel(String),
 }
 
 pub fn is_edit_tool_name(name: &str) -> bool {
@@ -1227,6 +1466,227 @@ fn http_post_curl(
         .map_err(|e| format!("Invalid JSON response: {e}"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub enum AiLocalWorkerMsg {
+    Tags(Result<Vec<String>, String>),
+    PullProgress { tag: String, status: String },
+    PullDone { tag: String, result: Result<(), String> },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ollama_base_host_port(endpoint: &str) -> (String, u16, String) {
+    let trimmed = endpoint.trim();
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        let host_port = rest.split('/').next().unwrap_or("127.0.0.1:11434");
+        let (host, port) = match host_port.rsplit_once(':') {
+            Some((h, p)) => (
+                h.to_string(),
+                p.parse::<u16>().unwrap_or(11434),
+            ),
+            None => (host_port.to_string(), 80),
+        };
+        return (host, port, host_port.to_string());
+    }
+    (
+        "127.0.0.1".to_string(),
+        11434,
+        "127.0.0.1:11434".to_string(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn http_get_plain_json(endpoint: &str, path: &str) -> Result<serde_json::Value, String> {
+    let (host, port, host_port) = ollama_base_host_port(endpoint);
+    let addr = format!("{host}:{port}");
+    let sock_addrs: Vec<_> = std::net::ToSocketAddrs::to_socket_addrs(&addr.as_str())
+        .map_err(|e| format!("Address {addr}: {e}"))?
+        .collect();
+    let first = *sock_addrs
+        .first()
+        .ok_or_else(|| format!("No address for {addr}"))?;
+    let mut stream = TcpStream::connect_timeout(&first, Duration::from_secs(2))
+        .map_err(|e| format!("Ollama unreachable at {addr}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Write failed to {addr}: {e}"))?;
+
+    let mut raw = Vec::new();
+    let mut tmp = [0u8; 4096];
+    loop {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&tmp[..n]),
+            Err(e) if !raw.is_empty() && e.kind() == std::io::ErrorKind::ConnectionReset => break,
+            Err(e) => return Err(format!("Read failed from {addr}: {e}")),
+        }
+    }
+    let hdr_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "Malformed HTTP response".to_string())?;
+    let hdr_text = String::from_utf8_lossy(&raw[..hdr_end]);
+    let status_code: u16 = hdr_text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let is_chunked = hdr_text
+        .lines()
+        .any(|l| l.to_ascii_lowercase().contains("transfer-encoding") && l.to_ascii_lowercase().contains("chunked"));
+    let body_slice = &raw[hdr_end + 4..];
+    let decoded = if is_chunked {
+        decode_chunked_body(body_slice)?
+    } else {
+        body_slice.to_vec()
+    };
+    let body_str = String::from_utf8_lossy(&decoded);
+    if !(200..300).contains(&status_code) {
+        return Err(format!("HTTP {status_code}: {body_str}"));
+    }
+    serde_json::from_str::<serde_json::Value>(&body_str)
+        .map_err(|e| format!("Invalid JSON response: {e}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_ollama_tags(endpoint: String) -> std::sync::mpsc::Receiver<AiLocalWorkerMsg> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let out = http_get_plain_json(&endpoint, "/api/tags").map(|val| {
+            val.get("models")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("name").and_then(|s| s.as_str()).map(String::from))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
+        let _ = tx.send(AiLocalWorkerMsg::Tags(out));
+    });
+    rx
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_ollama_pull(endpoint: String, tag: String) -> std::sync::mpsc::Receiver<AiLocalWorkerMsg> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (host, port, host_port) = ollama_base_host_port(&endpoint);
+        let addr = format!("{host}:{port}");
+        let mut stream = match TcpStream::connect(&addr) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = tx.send(AiLocalWorkerMsg::PullDone {
+                    tag,
+                    result: Err(format!("Could not connect to {addr}: {e}")),
+                });
+                return;
+            }
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(600)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+        let body = serde_json::json!({ "name": tag, "stream": true }).to_string();
+        let req = format!(
+            "POST /api/pull HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        if let Err(e) = stream.write_all(req.as_bytes()) {
+            let _ = tx.send(AiLocalWorkerMsg::PullDone {
+                tag,
+                result: Err(format!("Write failed: {e}")),
+            });
+            return;
+        }
+        let mut raw = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut hdr_skipped = false;
+        let mut line_buf = String::new();
+        loop {
+            match stream.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&tmp[..n]);
+                    if !hdr_skipped {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            let code: u16 = hdr
+                                .lines()
+                                .next()
+                                .and_then(|l| l.split_whitespace().nth(1))
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(0);
+                            if !(200..300).contains(&code) {
+                                let _ = tx.send(AiLocalWorkerMsg::PullDone {
+                                    tag,
+                                    result: Err(format!("Ollama returned HTTP {code}")),
+                                });
+                                return;
+                            }
+                            let rest = String::from_utf8_lossy(&raw[pos + 4..]).to_string();
+                            raw.clear();
+                            hdr_skipped = true;
+                            line_buf.push_str(&rest);
+                        }
+                    } else {
+                        line_buf.push_str(&String::from_utf8_lossy(&raw));
+                        raw.clear();
+                    }
+                    while let Some(nl) = line_buf.find('\n') {
+                        let line = line_buf[..nl].trim().to_string();
+                        line_buf.drain(..=nl);
+                        if !line.starts_with('{') {
+                            continue;
+                        }
+                        if let Ok(pkt) = serde_json::from_str::<serde_json::Value>(&line) {
+                            if let Some(err) = pkt.get("error").and_then(|v| v.as_str()) {
+                                let _ = tx.send(AiLocalWorkerMsg::PullDone {
+                                    tag,
+                                    result: Err(err.to_string()),
+                                });
+                                return;
+                            }
+                            let st = pkt.get("status").and_then(|v| v.as_str()).unwrap_or("pulling");
+                            let msg = if let (Some(comp), Some(tot)) = (
+                                pkt.get("completed").and_then(|v| v.as_u64()),
+                                pkt.get("total").and_then(|v| v.as_u64()),
+                            ) && tot > 0
+                            {
+                                let pct = ((comp * 100) / tot).min(100);
+                                format!("{st} {tag}: {pct}%")
+                            } else {
+                                format!("{st} ({tag})")
+                            };
+                            let _ = tx.send(AiLocalWorkerMsg::PullProgress {
+                                tag: tag.clone(),
+                                status: msg,
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(AiLocalWorkerMsg::PullDone {
+                        tag,
+                        result: Err(format!("Read error: {e}")),
+                    });
+                    return;
+                }
+            }
+        }
+        let _ = tx.send(AiLocalWorkerMsg::PullDone {
+            tag,
+            result: Ok(()),
+        });
+    });
+    rx
+}
+
 pub fn paint_chat_icon(color: Hsla) -> AnyElement {
     canvas(
         |_bounds, _window, _cx| {},
@@ -1266,12 +1726,291 @@ pub fn paint_chat_icon(color: Hsla) -> AnyElement {
     .into_any_element()
 }
 
+fn render_local_models_section<V: Render + 'static>(
+    state: &AiChatState,
+    on_action: impl Fn(&mut V, AiDrawerAction, &mut Window, &mut Context<V>) + Copy + 'static,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let rec_model = recommended_model_for_tier(state.selected_tier);
+    let rec_for_hw = recommended_model_for_tier(state.recommended_tier);
+    let status_lbl = match state.ollama_online {
+        Some(true) => "Ollama Ready",
+        Some(false) => "Ollama Offline",
+        None => "Checking...",
+    };
+    let ram_desc = state
+        .hardware
+        .ram_gb
+        .map(|g| format!("{g} GB RAM"))
+        .unwrap_or_else(|| "Browser RAM".to_string());
+    let core_desc = state
+        .hardware
+        .cores
+        .map(|c| format!("{c} threads"))
+        .unwrap_or_else(|| "CPU unknown".to_string());
+    let gpu_desc = if state.hardware.gpu_name.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", state.hardware.gpu_name)
+    };
+    let hw_line = format!(
+        "Machine: {ram_desc}, {core_desc}{gpu_desc}. Suggested: {} ({})",
+        state.recommended_tier.short_label(),
+        rec_for_hw.tag
+    );
+
+    let models = models_for_tier(state.selected_tier);
+    let _ = rec_model;
+
+    div()
+        .mt(px(4.0))
+        .p(px(6.0))
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(border_subtle())
+        .bg(surface_bg())
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .child(format!("Local Models ({status_lbl})")),
+                )
+                .child(
+                    div()
+                        .id("ai-ollama-check")
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(border_subtle())
+                        .bg(surface_elevated())
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                on_action(this, AiDrawerAction::RefreshLocalModels, window, cx);
+                            }),
+                        )
+                        .child("Check Ollama"),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(9.5))
+                .text_color(text_muted())
+                .child(hw_line),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(3.0))
+                .children(HardwareTier::all().iter().enumerate().map(|(idx, &tier)| {
+                    let active = state.selected_tier == tier;
+                    let is_rec = state.recommended_tier == tier;
+                    let lbl = if is_rec {
+                        format!("{} ★", tier.short_label())
+                    } else {
+                        tier.short_label().to_string()
+                    };
+                    div()
+                        .id(("ai-tier-btn", idx))
+                        .px(px(5.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(if active { wfl_blue() } else { border_subtle() })
+                        .bg(if active { accent_bg() } else { surface_elevated() })
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                on_action(this, AiDrawerAction::SelectHardwareTier(tier), window, cx);
+                            }),
+                        )
+                        .child(lbl)
+                        .into_any_element()
+                })),
+        )
+        .child(
+            div()
+                .text_size(px(9.5))
+                .text_color(text_muted())
+                .child(format!(
+                    "{} — {}",
+                    state.selected_tier.label(),
+                    state.selected_tier.description()
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .children(models.into_iter().enumerate().map(|(idx, m)| {
+                    let installed = state
+                        .ollama_installed
+                        .iter()
+                        .any(|t| t == m.tag || t == &format!("{}:latest", m.tag));
+                    let selected = (state.config.provider == AiProvider::Local
+                        || state.config.provider == AiProvider::Ollama)
+                        && state.config.model == m.tag;
+                    let tag_act = m.tag.to_string();
+                    let tag_sel = m.tag.to_string();
+                    let act_lbl = if installed {
+                        if selected {
+                            "Using"
+                        } else {
+                            "Use Model"
+                        }
+                    } else if state.local_pull_busy && state.config.model == m.tag {
+                        "Downloading..."
+                    } else {
+                        "Download & Use"
+                    };
+                    div()
+                        .p(px(5.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(if selected { wfl_blue() } else { border_subtle() })
+                        .bg(if selected { accent_bg() } else { surface_elevated() })
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(format!("{} ({})", m.label, m.tag)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(9.0))
+                                        .text_color(text_muted())
+                                        .child(format!(
+                                            "{} · {}GB+{}{}",
+                                            m.size,
+                                            m.min_ram_gb,
+                                            if m.recommended { " · Rec" } else { "" },
+                                            if installed { " · Inst" } else { "" }
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.0))
+                                .text_color(text_muted())
+                                .child(m.note),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(4.0))
+                                .mt(px(2.0))
+                                .child(
+                                    div()
+                                        .id(("ai-local-act", idx))
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(3.0))
+                                        .border_1()
+                                        .border_color(wfl_blue())
+                                        .bg(accent_bg())
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                let act = if installed {
+                                                    AiDrawerAction::SelectLocalModel(tag_act.clone())
+                                                } else {
+                                                    AiDrawerAction::DownloadLocalModel(tag_act.clone())
+                                                };
+                                                on_action(this, act, window, cx);
+                                            }),
+                                        )
+                                        .child(act_lbl),
+                                )
+                                .when(!installed, |row| {
+                                    row.child(
+                                        div()
+                                            .id(("ai-local-sel", idx))
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(3.0))
+                                            .border_1()
+                                            .border_color(border_subtle())
+                                            .bg(surface_bg())
+                                            .text_size(px(9.5))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    on_action(
+                                                        this,
+                                                        AiDrawerAction::SelectLocalModel(tag_sel.clone()),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                            )
+                                            .child("Select"),
+                                    )
+                                }),
+                        )
+                        .into_any_element()
+                })),
+        )
+        .when_some(state.local_status.as_ref(), |col, msg| {
+            col.child(
+                div()
+                    .p(px(4.0))
+                    .rounded(px(3.0))
+                    .bg(surface_muted())
+                    .text_size(px(9.0))
+                    .text_color(text_primary())
+                    .child(msg.clone()),
+            )
+        })
+        .into_any_element()
+}
+
 pub fn render_ai_drawer<V: Render + 'static>(
     state: &AiChatState,
     caps: AiCapabilities,
     cx: &mut Context<V>,
     on_action: impl Fn(&mut V, AiDrawerAction, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
+    let local_models_el = (state.subpanel == AiSubPanel::Settings)
+        .then(|| render_local_models_section(state, on_action, cx));
+
     let cap_pill = |label: &'static str, on: bool| {
         div()
             .px(px(6.0))
@@ -1648,7 +2387,8 @@ pub fn render_ai_drawer<V: Render + 'static>(
                         )
                         .child(if state.config.use_hermes_mcp { "☑" } else { "☐" })
                         .child("Let Hermes use its own MCP tools directly"),
-                ),
+                )
+                .children(local_models_el),
         );
     }
 
@@ -2006,5 +2746,53 @@ mod tests {
         assert_eq!(text, "Event Model has 5 slices.");
         assert!(calls.is_empty());
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn classify_hardware_tiers_covers_phone_through_gx10() {
+        assert_eq!(
+            classify_hardware_tier(&LocalHardwareInfo {
+                ram_gb: Some(4),
+                is_mobile: true,
+                ..Default::default()
+            }),
+            HardwareTier::Phone
+        );
+        assert_eq!(
+            classify_hardware_tier(&LocalHardwareInfo {
+                ram_gb: Some(8),
+                is_tablet: true,
+                ..Default::default()
+            }),
+            HardwareTier::Tablet
+        );
+        assert_eq!(
+            classify_hardware_tier(&LocalHardwareInfo {
+                ram_gb: Some(8),
+                cores: Some(4),
+                ..Default::default()
+            }),
+            HardwareTier::OlderLaptop
+        );
+        assert_eq!(
+            classify_hardware_tier(&LocalHardwareInfo {
+                ram_gb: Some(32),
+                cores: Some(12),
+                ..Default::default()
+            }),
+            HardwareTier::NewerLaptop
+        );
+        assert_eq!(
+            classify_hardware_tier(&LocalHardwareInfo {
+                ram_gb: Some(128),
+                gpu_name: "NVIDIA GB10".to_string(),
+                ..Default::default()
+            }),
+            HardwareTier::Workstation
+        );
+        assert_eq!(
+            recommended_model_for_tier(HardwareTier::Workstation).tag,
+            "qwen2.5:72b"
+        );
     }
 }

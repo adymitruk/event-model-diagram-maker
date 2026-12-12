@@ -59,6 +59,20 @@
     return findProPairs(state).some((p) => p.rightSlc === insertAt);
   }
 
+  /** Formats 1-based global slice index into `"W.S"` when owned by a workflow, else `"<slc>"`. */
+  function sliceLabel(slc, wfls) {
+    const n = Number(slc) || 0;
+    if (n < 1 || !Array.isArray(wfls) || !wfls.length) return String(slc);
+    for (let i = 0; i < wfls.length; i += 1) {
+      const w = wfls[i];
+      if (w && w.end >= w.start && n >= w.start && n <= w.end) {
+        const wn = w.n != null ? w.n : i + 1;
+        return wn + "." + (n - w.start + 1);
+      }
+    }
+    return String(n);
+  }
+
   function ensureDefaultProLane(state) {
     const hit = (state.usrs || []).find((u) => {
       const l = String(u.lane || "").toLowerCase();
@@ -249,8 +263,26 @@
           });
           state.wfls.forEach((w) => {
             if (w === wfl) return;
+            if (w.end < w.start) {
+              // Empty trailing/subsequent workflow anchored at w.start
+              if (w.start >= at) {
+                w.start += insertCount;
+                w.end = w.start - 1;
+              }
+              return;
+            }
             if (w.start >= at) w.start += insertCount;
             if (w.end >= at) w.end += insertCount;
+          });
+        } else {
+          // Appending at count + 1 must still push empty workflows listed after targetWfl
+          const targetIdx = wfl ? state.wfls.indexOf(wfl) : -1;
+          state.wfls.forEach((w, idx) => {
+            if (w === wfl || idx <= targetIdx) return;
+            if (w.end < w.start && w.start >= at) {
+              w.start += insertCount;
+              w.end = w.start - 1;
+            }
           });
         }
 
@@ -961,9 +993,10 @@
     chunks.push('<div class="cell lane emd-corner"></div>');
 
     // WFL row
-    if (state.wfls.length) {
+    const activeWfls = state.wfls.filter((w) => w.end >= w.start);
+    if (activeWfls.length) {
       let cursor = 1;
-      const ordered = [...state.wfls].sort((a, b) => a.start - b.start);
+      const ordered = [...activeWfls].sort((a, b) => a.start - b.start);
       ordered.forEach((w) => {
         const span = Math.max(1, w.end - w.start + 1);
         while (cursor < w.start) {
@@ -1502,6 +1535,7 @@
     reconcileCorridors,
     findProPairs,
     isProSeam,
+    sliceLabel,
     ensureDefaultProLane,
     rmoSvcViolations,
     PRO_HALF_LEFT_SVG,

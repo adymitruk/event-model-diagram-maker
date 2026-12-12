@@ -1,11 +1,13 @@
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ai_chat::{
-    AiWorkerResult, build_provider_request, build_system_prompt, build_tool_definitions,
-    spawn_ai_request,
+    AiLocalWorkerMsg, AiWorkerResult, build_provider_request, build_system_prompt,
+    build_tool_definitions, ollama_base_host_port, spawn_ai_request, spawn_ollama_pull,
+    spawn_ollama_tags,
 };
 use crate::ai_chat::{
-    AiCapabilities, AiChatMsg, AiChatState, AiDrawerAction, AiFocusField, AiMsgRole, AiSubPanel,
-    AiToolCall, PendingEditApproval, is_edit_tool_name, paint_chat_icon, render_ai_drawer,
+    AiCapabilities, AiChatMsg, AiChatState, AiDrawerAction, AiFocusField, AiMsgRole, AiProvider,
+    AiSubPanel, AiToolCall, PendingEditApproval, is_edit_tool_name, paint_chat_icon,
+    render_ai_drawer,
 };
 use crate::card_editor::{CardEditorAction, CardEditorState, render_card_editor_popover};
 use crate::connectors_view::{
@@ -216,6 +218,8 @@ pub struct EmdBoardView {
     ai_chat: AiChatState,
     #[cfg(not(target_arch = "wasm32"))]
     ai_rx: Option<std::sync::mpsc::Receiver<AiWorkerResult>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    ai_local_rx: Option<std::sync::mpsc::Receiver<AiLocalWorkerMsg>>,
     ast_state: AstViewerState,
     header_open: bool,
     header_pinned: bool,
@@ -383,6 +387,8 @@ impl EmdBoardView {
             ai_chat: AiChatState::default(),
             #[cfg(not(target_arch = "wasm32"))]
             ai_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ai_local_rx: None,
             ast_state: AstViewerState::default(),
             header_open: false,
             header_pinned: false,
@@ -1486,7 +1492,7 @@ impl EmdBoardView {
                         format!("MAP: {raw}")
                     }
                 } else {
-                    format!("MAP (SLC{slc})")
+                    format!("MAP (SLC{})", self.state.slice_label(*slc))
                 }
             }
             FocusTarget::Connector { .. } => "Connector".to_string(),
@@ -2151,7 +2157,10 @@ impl EmdBoardView {
                 ];
                 self.append_events(evs, cx);
                 if let Some(new_card) = self.state.card(&next_id).cloned() {
-                    self.card_editor = Some(CardEditorState::from_card(&new_card));
+                    self.card_editor = Some(
+                        CardEditorState::from_card(&new_card)
+                            .with_slc_label(self.state.slice_label(new_card.slc)),
+                    );
                 } else {
                     self.card_editor = None;
                 }
@@ -2190,6 +2199,7 @@ impl EmdBoardView {
             .cards
             .iter()
             .find(|c| c.slc == slc && c.band == "lba");
+        let slc_lbl = self.state.slice_label(slc);
         let mut cards = Vec::new();
         if let Some(m) = mba {
             cards.push(GwtCard {
@@ -2201,7 +2211,7 @@ impl EmdBoardView {
         } else {
             cards.push(GwtCard {
                 kind: "com".into(),
-                title: format!("Given SLC{slc}"),
+                title: format!("Given SLC{slc_lbl}"),
                 props: vec![Prop {
                     name: "example".into(),
                     value: "value".into(),
@@ -2219,7 +2229,7 @@ impl EmdBoardView {
         } else {
             cards.push(GwtCard {
                 kind: "evt".into(),
-                title: format!("Then SLC{slc}"),
+                title: format!("Then SLC{slc_lbl}"),
                 props: vec![Prop {
                     name: "example".into(),
                     value: "value".into(),
@@ -2740,6 +2750,22 @@ impl EmdBoardView {
                                 this.open_rmo_replay(card_idx, cx);
                             }),
                         )
+                        .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            if this
+                                .active_replay
+                                .as_ref()
+                                .is_none_or(|ar| ar.rmo_card_idx != card_idx)
+                            {
+                                this.open_rmo_replay(card_idx, cx);
+                            }
+                            let dy = match ev.delta {
+                                ScrollDelta::Pixels(p) => -f32::from(p.y) * 0.6,
+                                ScrollDelta::Lines(l) => -l.y * 28.0,
+                            };
+                            this.scroll_replay_tape(dy, cx);
+                        }))
                         .child(paint_clock_icon(icon_sz, text_primary())),
                 )
             })
@@ -2776,7 +2802,8 @@ impl EmdBoardView {
                                 cx.stop_propagation();
                                 this.focus_handle.focus(window, cx);
                                 if let Some(c) = this.state.card(&cid_ed).cloned() {
-                                    this.card_editor = Some(CardEditorState::from_card(&c));
+                                    let slc_lbl = this.state.slice_label(c.slc);
+                                    this.card_editor = Some(CardEditorState::from_card(&c).with_slc_label(slc_lbl));
                                     this.connect_picker_card_id = None;
                                     this.history_open = false;
                                     this.history_list_open = false;
@@ -3160,7 +3187,7 @@ impl EmdBoardView {
                             .text_size(px(11.0))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(text_muted())
-                            .child(format!("SLC{s}")),
+                            .child(format!("SLC{}", self.state.slice_label(s))),
                     )
                     .when(self.editing, |d| {
                         d.child(
@@ -3289,6 +3316,11 @@ impl EmdBoardView {
                             .card_by_id
                             .get(if is_left { &pair.rmo_id } else { &pair.com_id })
                             .is_some_and(|&pi| self.analysis.is_local_edge_error(c_idx, pi));
+                    let dock_shaft_alpha = if !filter.active {
+                        1.0
+                    } else {
+                        upper_corridor_alpha(s)
+                    };
                     let dock_el = if has_pro_card {
                         let lp_rect = self
                             .state
@@ -3304,7 +3336,7 @@ impl EmdBoardView {
                             card_cy,
                             self.layout.col_cx(si) - col_x_start,
                             tile,
-                            pro_alpha,
+                            dock_shaft_alpha,
                             dock_err,
                         )
                     } else {
@@ -3315,7 +3347,7 @@ impl EmdBoardView {
                             self.layout.col_cx(si) - col_x_start,
                             tile,
                             gear_fill,
-                            pro_alpha,
+                            pro_alpha.min(dock_shaft_alpha.max(pro_alpha * 0.85)),
                             dock_err,
                         )
                     };
@@ -3370,7 +3402,8 @@ impl EmdBoardView {
                                             }
                                             if this.editing {
                                                 if let Some(c) = this.state.card(&cid_ed).cloned() {
-                                                    this.card_editor = Some(CardEditorState::from_card(&c));
+                                                    let slc_lbl = this.state.slice_label(c.slc);
+                                                    this.card_editor = Some(CardEditorState::from_card(&c).with_slc_label(slc_lbl));
                                                     this.connect_picker_card_id = None;
                                                     this.clear_hover_state();
                                                     cx.notify();
@@ -3621,7 +3654,8 @@ impl EmdBoardView {
                             }
                             if this.editing {
                                 if let Some(c) = this.state.card(&cid_ed2).cloned() {
-                                    this.card_editor = Some(CardEditorState::from_card(&c));
+                                    let slc_lbl = this.state.slice_label(c.slc);
+                                    this.card_editor = Some(CardEditorState::from_card(&c).with_slc_label(slc_lbl));
                                     this.connect_picker_card_id = None;
                                     this.clear_hover_state();
                                     cx.notify();
@@ -3681,7 +3715,8 @@ impl EmdBoardView {
                                                 cx.stop_propagation();
                                                 this.focus_handle.focus(window, cx);
                                                 if let Some(c) = this.state.card(&cid_ed3).cloned() {
-                                                    this.card_editor = Some(CardEditorState::from_card(&c));
+                                                    let slc_lbl = this.state.slice_label(c.slc);
+                                                    this.card_editor = Some(CardEditorState::from_card(&c).with_slc_label(slc_lbl));
                                                     this.connect_picker_card_id = None;
                                                     this.clear_hover_state();
                                                     cx.notify();
@@ -3801,7 +3836,8 @@ impl EmdBoardView {
                                         cx.stop_propagation();
                                         this.focus_handle.focus(window, cx);
                                         if let Some(c) = this.state.card(&cid_ed).cloned() {
-                                            this.card_editor = Some(CardEditorState::from_card(&c));
+                                            let slc_lbl = this.state.slice_label(c.slc);
+                                            this.card_editor = Some(CardEditorState::from_card(&c).with_slc_label(slc_lbl));
                                             this.connect_picker_card_id = None;
                                             this.clear_hover_state();
                                             cx.notify();
@@ -6761,6 +6797,7 @@ impl Render for EmdBoardView {
                     Some(MergePopoutItem {
                         join_idx: jid,
                         from_slc: fc.slc,
+                        from_slc_label: self.state.slice_label(fc.slc),
                         from_kind: fc.kind.clone(),
                         from_title: if fc.title.trim().is_empty() {
                             fc.kind.to_uppercase()
@@ -6986,7 +7023,7 @@ impl Render for EmdBoardView {
                                     .text_size(px(10.0))
                                     .font_weight(gpui_kit::FontWeight::BOLD)
                                     .text_color(text_muted())
-                                    .child(format!("SLC{}", src.slc)),
+                                    .child(format!("SLC{}", self.state.slice_label(src.slc))),
                             )
                             .when_some(svc_label, |d, lbl| {
                                 d.child(
@@ -7631,6 +7668,368 @@ impl EmdBoardView {
             .map_err(|e| format!("Invalid wire object: {e}"))
     }
 
+    fn mcp_wire_from_params(
+        o: Option<&serde_json::Map<String, serde_json::Value>>,
+        default_dc: &str,
+        submit_lbl: Option<&str>,
+    ) -> Result<Option<WireNode>, String> {
+        let Some(map) = o else {
+            return Ok(None);
+        };
+        if let Some(w) = map.get("wire")
+            && !w.is_null()
+        {
+            return Self::mcp_parse_wire(w);
+        }
+        let fields = map.get("screenFields").and_then(|v| v.as_array());
+        let areas = map.get("screenAreas").and_then(|v| v.as_array());
+        if fields.is_none_or(|a| a.is_empty()) && areas.is_none_or(|a| a.is_empty()) {
+            return Ok(None);
+        }
+        let node_for = |f: &serde_json::Value| -> Option<WireNode> {
+            let obj = f.as_object()?;
+            let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let caption = obj
+                .get("caption")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| name.clone());
+            let val = match obj.get("value") {
+                Some(serde_json::Value::String(s)) => s.clone(),
+                Some(serde_json::Value::Null) | None => String::new(),
+                Some(other) => other.to_string(),
+            };
+            let kind = obj
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or(if default_dc == "com-data" { "text" } else { "label" })
+                .to_ascii_lowercase();
+            let dc = obj
+                .get("dataClass")
+                .and_then(|v| v.as_str())
+                .unwrap_or(default_dc)
+                .to_string();
+            match kind.as_str() {
+                "label" | "display" => Some(WireNode::Label {
+                    caption: if caption.is_empty() { String::new() } else { format!("{caption}:") },
+                    text: val,
+                    data_prop: name,
+                    data_class: dc,
+                }),
+                "button" => Some(WireNode::Button {
+                    text: if !caption.is_empty() { caption } else if !val.is_empty() { val } else { "Action".to_string() },
+                    data_prop: name,
+                    data_class: dc,
+                }),
+                "date" => Some(WireNode::Date {
+                    caption,
+                    value: val,
+                    data_prop: name,
+                    data_class: dc,
+                    readonly: Some(false),
+                }),
+                _ => Some(WireNode::Text {
+                    caption,
+                    value: val,
+                    data_prop: name,
+                    data_class: dc,
+                    readonly: Some(false),
+                }),
+            }
+        };
+        let mut children = Vec::new();
+        if let Some(arr) = areas {
+            for a in arr {
+                let Some(ao) = a.as_object() else { continue };
+                let legend = ao
+                    .get("legend")
+                    .or_else(|| ao.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let sub = ao
+                    .get("items")
+                    .or_else(|| ao.get("fields"))
+                    .and_then(|v| v.as_array())
+                    .map(|items| items.iter().filter_map(node_for).collect())
+                    .unwrap_or_default();
+                children.push(WireNode::Area { legend, children: sub });
+            }
+        }
+        let mut field_count = 0usize;
+        if let Some(arr) = fields {
+            for f in arr {
+                if let Some(n) = node_for(f) {
+                    children.push(n);
+                    field_count += 1;
+                }
+            }
+        }
+        if let Some(btn) = submit_lbl
+            && !btn.is_empty()
+            && field_count > 0
+        {
+            children.push(WireNode::Row {
+                align: "end".to_string(),
+                children: vec![WireNode::Button {
+                    text: btn.to_string(),
+                    data_prop: String::new(),
+                    data_class: String::new(),
+                }],
+            });
+        }
+        Ok(Some(WireNode::Col { children }))
+    }
+
+    fn mcp_append_annotations(
+        evs: &mut Vec<BoardEvent>,
+        slc: usize,
+        rmo_id: Option<&str>,
+        o: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<(), String> {
+        let Some(map) = o else {
+            return Ok(());
+        };
+        if let Some(maps) = map.get("maps").and_then(|v| v.as_array()) {
+            for m in maps {
+                let text = match m {
+                    serde_json::Value::String(s) => s.trim().to_string(),
+                    serde_json::Value::Object(mo) => mo
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string(),
+                    _ => String::new(),
+                };
+                if !text.is_empty() {
+                    evs.push(BoardEvent::MapAdded { slc, text });
+                }
+            }
+        }
+        if let Some(gwts) = map.get("gwt").and_then(|v| v.as_array())
+            && !gwts.is_empty()
+        {
+            let mut cards = Vec::new();
+            let push_entry = |entry: &serde_json::Value, fallback: &str, out: &mut Vec<GwtCard>| {
+                match entry {
+                    serde_json::Value::String(s) if !s.trim().is_empty() => out.push(GwtCard {
+                        kind: fallback.to_string(),
+                        title: s.trim().to_string(),
+                        props: Vec::new(),
+                        collections: Vec::new(),
+                    }),
+                    serde_json::Value::Object(obj) => {
+                        let title = obj
+                            .get("title")
+                            .or_else(|| obj.get("text"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let props = obj
+                            .get("props")
+                            .and_then(|v| Self::mcp_parse_props(v).ok())
+                            .unwrap_or_default();
+                        let collections = obj
+                            .get("collections")
+                            .and_then(|v| Self::mcp_parse_collections(v).ok())
+                            .unwrap_or_default();
+                        if !title.is_empty() || !props.is_empty() || !collections.is_empty() {
+                            out.push(GwtCard {
+                                kind: obj
+                                    .get("kind")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(fallback)
+                                    .to_ascii_lowercase(),
+                                title: if title.is_empty() {
+                                    fallback.to_ascii_uppercase()
+                                } else {
+                                    title
+                                },
+                                props,
+                                collections,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            };
+            for item in gwts {
+                let Some(obj) = item.as_object() else { continue };
+                if obj.get("kind").is_some() && obj.get("title").is_some() {
+                    push_entry(item, "evt", &mut cards);
+                    continue;
+                }
+                for (key, fk) in [("given", "evt"), ("when", "com"), ("then", "evt")] {
+                    if let Some(v) = obj.get(key) {
+                        if let Some(arr) = v.as_array() {
+                            for el in arr {
+                                push_entry(el, fk, &mut cards);
+                            }
+                        } else {
+                            push_entry(v, fk, &mut cards);
+                        }
+                    }
+                }
+            }
+            if !cards.is_empty() {
+                evs.push(BoardEvent::GwtTimelineAdded {
+                    slc: Some(slc),
+                    id: None,
+                    is_emd: false,
+                    rmo_id: rmo_id.map(String::from),
+                    cards,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn mcp_resolve_macro_target(
+        &self,
+        o: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<(bool, usize, usize), String> {
+        let wfl_count = self.state.wfls.len();
+        let req_wfl = o.and_then(|m| m.get("wflIndex")).filter(|v| !v.is_null());
+        let (need_new_wfl, target_wfl) = if let Some(val) = req_wfl {
+            let idx = val
+                .as_u64()
+                .ok_or_else(|| format!("wflIndex {val} out of range (valid: 0..{}).", wfl_count.saturating_sub(1)))?
+                as usize;
+            if idx >= wfl_count {
+                return Err(format!(
+                    "wflIndex {idx} is out of range (valid: {}). Call edit_add_workflow first.",
+                    if wfl_count == 0 {
+                        "none yet".to_string()
+                    } else {
+                        format!("0..{}", wfl_count - 1)
+                    }
+                ));
+            }
+            (false, idx)
+        } else if wfl_count > 0 {
+            (false, wfl_count - 1)
+        } else {
+            (true, 0)
+        };
+
+        let insert_at = if let Some(at_val) = o.and_then(|m| m.get("at")).filter(|v| !v.is_null()) {
+            let req = at_val
+                .as_u64()
+                .ok_or_else(|| format!("Invalid 'at' position; valid range is 1..={}.", self.state.slices + 1))?
+                as usize;
+            if req < 1 || req > self.state.slices + 1 {
+                return Err(format!(
+                    "Invalid 'at' position {req}; valid range is 1..={}.",
+                    self.state.slices + 1
+                ));
+            }
+            if self.state.is_pro_seam(req) {
+                return Err(format!(
+                    "Cannot insert inside a locked PRO unit between SLC{} and SLC{}.",
+                    self.state.slice_label(req - 1),
+                    self.state.slice_label(req)
+                ));
+            }
+            let strict = o.and_then(|m| m.get("strict")).and_then(|v| v.as_bool()) == Some(true);
+            let allow_insert = o.and_then(|m| m.get("insert")).and_then(|v| v.as_bool()) == Some(true);
+            if strict && req <= self.state.slices && !allow_insert {
+                return Err(format!(
+                    "Slice {req} (SLC{}) is already occupied (strict mode). Omit 'at' to append, or pass insert: true.",
+                    self.state.slice_label(req)
+                ));
+            }
+            req
+        } else if need_new_wfl {
+            self.state.slices + 1
+        } else {
+            let owner = &self.state.wfls[target_wfl];
+            if owner.end >= owner.start {
+                owner.end + 1
+            } else {
+                let prev_end = self.state.wfls[..target_wfl]
+                    .iter()
+                    .rev()
+                    .find(|w| w.end >= w.start)
+                    .map(|w| w.end)
+                    .unwrap_or(0);
+                prev_end + 1
+            }
+        };
+
+        Ok((need_new_wfl, target_wfl, insert_at))
+    }
+
+    fn mcp_validate_canonical_join(
+        &self,
+        from_id: &str,
+        to_id: &str,
+        virtual_to: Option<(&str, usize, &str)>,
+        incoming_override: Option<&[String]>,
+    ) -> Result<(), String> {
+        let from_card = self
+            .state
+            .card(from_id)
+            .ok_or_else(|| format!("Source card not found: {from_id}"))?;
+        let (to_kind, to_slc, to_title) = if let Some((k, s, t)) = virtual_to {
+            (k.to_ascii_lowercase(), s, t.to_string())
+        } else {
+            let tc = self
+                .state
+                .card(to_id)
+                .ok_or_else(|| format!("Target card not found: {to_id}"))?;
+            (tc.kind.to_ascii_lowercase(), tc.slc, tc.title.clone())
+        };
+        let from_kind = from_card.kind.to_ascii_lowercase();
+        let allowed = matches!(
+            (from_kind.as_str(), to_kind.as_str()),
+            ("evt", "rmo") | ("rmo", "scr") | ("err", "scr")
+        );
+        if !allowed {
+            return Err(format!(
+                "Invalid join {} '{}' -> {} '{}'. Only cross-slice EVT->RMO, RMO->SCR, and ERR->SCR connectors are stored.",
+                from_kind.to_ascii_uppercase(),
+                from_card.title,
+                to_kind.to_ascii_uppercase(),
+                to_title
+            ));
+        }
+        if !(from_card.slc < to_slc) {
+            return Err(format!(
+                "Connector from '{}' (SLC{}) to '{}' (SLC{}) must flow strictly left -> right (from.slc < to.slc).",
+                from_card.title,
+                self.state.slice_label(from_card.slc),
+                to_title,
+                to_slc
+            ));
+        }
+        if from_kind == "evt" && to_kind == "rmo" {
+            if let Some(src_ids) = incoming_override {
+                let mut lanes = HashSet::new();
+                for sid in src_ids {
+                    if let Some(sc) = self.state.card(sid)
+                        && sc.kind == "evt"
+                        && !sc.lane.is_empty()
+                    {
+                        lanes.insert(sc.lane.clone());
+                    }
+                }
+                if !from_card.lane.is_empty() {
+                    lanes.insert(from_card.lane.clone());
+                }
+                if lanes.len() > 1 {
+                    return Err(format!(
+                        "RMO '{to_title}' may only project EVTs from one SVC lane; use add_processor_unit to cross services."
+                    ));
+                }
+            } else {
+                self.state.can_join_evt_to_rmo(from_id, to_id)?;
+            }
+        }
+        Ok(())
+    }
+
     fn handle_mcp_call(
         &mut self,
         method: &str,
@@ -7668,6 +8067,8 @@ impl EmdBoardView {
                             "goal": w.goal,
                             "start": w.start,
                             "end": w.end,
+                            "startLabel": if w.end >= w.start { self.state.slice_label(w.start) } else { String::new() },
+                            "endLabel": if w.end >= w.start { self.state.slice_label(w.end) } else { String::new() },
                         })
                     })
                     .collect();
@@ -7709,10 +8110,11 @@ impl EmdBoardView {
                             .state
                             .wfls
                             .iter()
-                            .position(|w| slc >= w.start && slc <= w.end)
+                            .position(|w| w.end >= w.start && slc >= w.start && slc <= w.end)
                             .map(|i| i + 1);
                         serde_json::json!({
                             "slc": slc,
+                            "slcLabel": self.state.slice_label(slc),
                             "type": st,
                             "hasErr": has_err,
                             "wfl": wfl,
@@ -7760,6 +8162,7 @@ impl EmdBoardView {
                             "kind": c.kind.to_uppercase(),
                             "title": c.title,
                             "slc": c.slc,
+                            "slcLabel": self.state.slice_label(c.slc),
                             "band": c.band,
                             "lane": c.lane,
                             "props": c.props,
@@ -8017,8 +8420,15 @@ impl EmdBoardView {
                     .unwrap_or("New workflow")
                     .to_string();
                 let next_slc = self.state.slices + 1;
+                let wfl_index = self.state.wfls.len();
                 self.append_events(vec![BoardEvent::WorkflowAdded { goal: goal.clone() }], cx);
-                Ok(serde_json::json!({ "slc": next_slc, "goal": goal }))
+                Ok(serde_json::json!({
+                    "wflIndex": wfl_index,
+                    "slc": next_slc,
+                    "goal": goal,
+                    "appliedCursor": self.cursor,
+                    "workflowCount": self.state.wfls.len(),
+                }))
             }
             "edit_rename_workflow" => {
                 require_edit(self)?;
@@ -8299,9 +8709,7 @@ impl EmdBoardView {
                     .and_then(|v| v.as_str())
                     .ok_or("toId is required")?
                     .to_string();
-                if self.state.card(&to_id).is_some_and(|c| c.kind == "rmo") {
-                    self.state.can_join_evt_to_rmo(&from_id, &to_id)?;
-                }
+                self.mcp_validate_canonical_join(&from_id, &to_id, None, None)?;
                 self.append_events(
                     vec![BoardEvent::JoinAdded {
                         from_id: from_id.clone(),
@@ -8309,7 +8717,11 @@ impl EmdBoardView {
                     }],
                     cx,
                 );
-                Ok(serde_json::json!({ "fromId": from_id, "toId": to_id }))
+                Ok(serde_json::json!({
+                    "fromId": from_id,
+                    "toId": to_id,
+                    "appliedCursor": self.cursor,
+                }))
             }
             "edit_set_joins" => {
                 require_edit(self)?;
@@ -8325,19 +8737,8 @@ impl EmdBoardView {
                     .iter()
                     .filter_map(|v| v.as_str().map(String::from))
                     .collect();
-                if self.state.card(&target_id).is_some_and(|c| c.kind == "rmo") {
-                    let mut svc_lanes = HashSet::new();
-                    for sid in &source_ids {
-                        if let Some(c) = self.state.card(sid)
-                            && c.kind == "evt"
-                            && !c.lane.is_empty()
-                        {
-                            svc_lanes.insert(c.lane.clone());
-                        }
-                    }
-                    if svc_lanes.len() > 1 {
-                        return Err("RMOs may only project EVTs from one SVC; use a PRO unit to cross services.".to_string());
-                    }
+                for sid in &source_ids {
+                    self.mcp_validate_canonical_join(sid, &target_id, None, Some(&source_ids))?;
                 }
                 self.append_events(
                     vec![BoardEvent::JoinsSet {
@@ -8346,7 +8747,11 @@ impl EmdBoardView {
                     }],
                     cx,
                 );
-                Ok(serde_json::json!({ "targetId": target_id, "sourceIds": source_ids }))
+                Ok(serde_json::json!({
+                    "targetId": target_id,
+                    "sourceIds": source_ids,
+                    "appliedCursor": self.cursor,
+                }))
             }
             "edit_add_map" => {
                 require_edit(self)?;
@@ -8384,6 +8789,17 @@ impl EmdBoardView {
                 Ok(serde_json::json!({
                     "headId": self.history.active_head_id(),
                     "cursor": self.cursor,
+                    "total": events.len(),
+                    "events": slice,
+                }))
+            }
+            "export_events" => {
+                let events = self.active_log().events();
+                let cur = self.cursor.min(events.len());
+                let slice: Vec<_> = events[..cur].to_vec();
+                Ok(serde_json::json!({
+                    "headId": self.history.active_head_id(),
+                    "cursor": cur,
                     "total": events.len(),
                     "events": slice,
                 }))
@@ -8491,23 +8907,16 @@ impl EmdBoardView {
                     .and_then(|v| v.as_str())
                     .map(String::from)
                     .unwrap_or_else(|| format!("{command_title} Done"));
-                let insert_at = p
-                    .and_then(|o| o.get("at"))
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize)
-                    .unwrap_or(self.state.slices + 1);
+                let (need_new_wfl, target_wfl, insert_at) = self.mcp_resolve_macro_target(p)?;
                 let mut evs = Vec::new();
-                let target_wfl = if self.state.wfls.is_empty() {
-                    evs.push(BoardEvent::WorkflowAdded {
-                        goal: "Workflow 1".to_string(),
-                    });
-                    0
-                } else {
-                    p.and_then(|o| o.get("wflIndex"))
-                        .and_then(|v| v.as_u64())
-                        .map(|n| n as usize)
-                        .unwrap_or(self.state.wfls.len().saturating_sub(1))
-                };
+                if need_new_wfl {
+                    let goal = p
+                        .and_then(|o| o.get("workflowGoal"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Workflow 1")
+                        .to_string();
+                    evs.push(BoardEvent::WorkflowAdded { goal });
+                }
                 let user_lane = match p.and_then(|o| o.get("userLane")).and_then(|v| v.as_str()) {
                     Some(l) if !l.trim().is_empty() => l.trim().to_string(),
                     _ => match self.state.usrs.first() {
@@ -8538,6 +8947,11 @@ impl EmdBoardView {
                     Some(v) => Self::mcp_parse_props(v)?,
                     None => Vec::new(),
                 };
+                let collections = match p.and_then(|o| o.get("collections")) {
+                    Some(v) => Self::mcp_parse_collections(v)?,
+                    None => Vec::new(),
+                };
+                let scr_wire = Self::mcp_wire_from_params(p, "com-data", Some(&command_title))?;
                 let mut reserved = HashSet::new();
                 let scr_id = self.unique_card_id_with("scr", &screen_title, &mut reserved);
                 let com_id = self.unique_card_id_with("com", &command_title, &mut reserved);
@@ -8558,7 +8972,7 @@ impl EmdBoardView {
                         title: screen_title,
                         props: Vec::new(),
                         collections: Vec::new(),
-                        wire: None,
+                        wire: scr_wire,
                         emd_gwt_id: None,
                     },
                     BoardEvent::CardAdded {
@@ -8569,7 +8983,7 @@ impl EmdBoardView {
                         kind: Some("com".to_string()),
                         title: command_title,
                         props: props.clone(),
-                        collections: Vec::new(),
+                        collections,
                         wire: None,
                         emd_gwt_id: None,
                     },
@@ -8585,22 +8999,19 @@ impl EmdBoardView {
                         wire: None,
                         emd_gwt_id: None,
                     },
-                    BoardEvent::JoinAdded {
-                        from_id: scr_id.clone(),
-                        to_id: com_id.clone(),
-                    },
-                    BoardEvent::JoinAdded {
-                        from_id: com_id.clone(),
-                        to_id: evt_id.clone(),
-                    },
                 ]);
+                Self::mcp_append_annotations(&mut evs, insert_at, None, p)?;
                 self.append_events(evs, cx);
                 Ok(serde_json::json!({
                     "slc": insert_at,
+                    "slcLabel": self.state.slice_label(insert_at),
                     "scrId": scr_id,
                     "comId": com_id,
                     "evtId": evt_id,
                     "cursor": self.cursor,
+                    "appliedCursor": self.cursor,
+                    "sliceCount": self.state.slices,
+                    "workflowCount": self.state.wfls.len(),
                 }))
             }
             "add_read_model_slice" => {
@@ -8612,29 +9023,43 @@ impl EmdBoardView {
                     .filter(|s| !s.is_empty())
                     .ok_or("rmoTitle is required")?
                     .to_string();
-                let insert_at = p
-                    .and_then(|o| o.get("at"))
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize)
-                    .unwrap_or(self.state.slices + 1);
+                let (need_new_wfl, target_wfl, insert_at) = self.mcp_resolve_macro_target(p)?;
+                let mut reserved = HashSet::new();
+                let rmo_id = self.unique_card_id_with("rmo", &rmo_title, &mut reserved);
+                let src_ids: Vec<String> = p
+                    .and_then(|o| o.get("sourceEventIds"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for sid in &src_ids {
+                    self.mcp_validate_canonical_join(
+                        sid,
+                        &rmo_id,
+                        Some(("rmo", insert_at, &rmo_title)),
+                        Some(&src_ids),
+                    )?;
+                }
                 let mut evs = Vec::new();
-                let target_wfl = if self.state.wfls.is_empty() {
-                    evs.push(BoardEvent::WorkflowAdded {
-                        goal: "Workflow 1".to_string(),
-                    });
-                    0
-                } else {
-                    p.and_then(|o| o.get("wflIndex"))
-                        .and_then(|v| v.as_u64())
-                        .map(|n| n as usize)
-                        .unwrap_or(self.state.wfls.len().saturating_sub(1))
-                };
+                if need_new_wfl {
+                    let goal = p
+                        .and_then(|o| o.get("workflowGoal"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Workflow 1")
+                        .to_string();
+                    evs.push(BoardEvent::WorkflowAdded { goal });
+                }
                 let props = match p.and_then(|o| o.get("props")) {
                     Some(v) => Self::mcp_parse_props(v)?,
                     None => Vec::new(),
                 };
-                let mut reserved = HashSet::new();
-                let rmo_id = self.unique_card_id_with("rmo", &rmo_title, &mut reserved);
+                let collections = match p.and_then(|o| o.get("collections")) {
+                    Some(v) => Self::mcp_parse_collections(v)?,
+                    None => Vec::new(),
+                };
                 evs.push(BoardEvent::SliceAdded {
                     wfl_index: Some(target_wfl),
                     slice_type: Some("rmo".to_string()),
@@ -8649,17 +9074,15 @@ impl EmdBoardView {
                     kind: Some("rmo".to_string()),
                     title: rmo_title,
                     props,
-                    collections: Vec::new(),
+                    collections,
                     wire: None,
                     emd_gwt_id: None,
                 });
-                if let Some(arr) = p.and_then(|o| o.get("sourceEventIds")).and_then(|v| v.as_array()) {
-                    for s in arr.iter().filter_map(|v| v.as_str()) {
-                        evs.push(BoardEvent::JoinAdded {
-                            from_id: s.to_string(),
-                            to_id: rmo_id.clone(),
-                        });
-                    }
+                for sid in src_ids {
+                    evs.push(BoardEvent::JoinAdded {
+                        from_id: sid,
+                        to_id: rmo_id.clone(),
+                    });
                 }
                 let scr_id = if let Some(stitle) = p
                     .and_then(|o| o.get("screenTitle"))
@@ -8680,6 +9103,7 @@ impl EmdBoardView {
                             }
                         },
                     };
+                    let scr_wire = Self::mcp_wire_from_params(p, "", None)?;
                     let sid = self.unique_card_id_with("scr", stitle, &mut reserved);
                     evs.push(BoardEvent::CardAdded {
                         id: Some(sid.clone()),
@@ -8690,23 +9114,24 @@ impl EmdBoardView {
                         title: stitle.to_string(),
                         props: Vec::new(),
                         collections: Vec::new(),
-                        wire: None,
+                        wire: scr_wire,
                         emd_gwt_id: None,
-                    });
-                    evs.push(BoardEvent::JoinAdded {
-                        from_id: rmo_id.clone(),
-                        to_id: sid.clone(),
                     });
                     Some(sid)
                 } else {
                     None
                 };
+                Self::mcp_append_annotations(&mut evs, insert_at, Some(&rmo_id), p)?;
                 self.append_events(evs, cx);
                 Ok(serde_json::json!({
                     "slc": insert_at,
+                    "slcLabel": self.state.slice_label(insert_at),
                     "rmoId": rmo_id,
                     "scrId": scr_id,
                     "cursor": self.cursor,
+                    "appliedCursor": self.cursor,
+                    "sliceCount": self.state.slices,
+                    "workflowCount": self.state.wfls.len(),
                 }))
             }
             "add_processor_unit" => {
@@ -8735,23 +9160,35 @@ impl EmdBoardView {
                     .and_then(|v| v.as_str())
                     .map(String::from)
                     .unwrap_or_else(|| format!("{com_title} Done"));
-                let insert_at = p
-                    .and_then(|o| o.get("at"))
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize)
-                    .unwrap_or(self.state.slices + 1);
+                let (need_new_wfl, target_wfl, insert_at) = self.mcp_resolve_macro_target(p)?;
+                let mut reserved = HashSet::new();
+                let rmo_id = self.unique_card_id_with("rmo", &todo_title, &mut reserved);
+                let src_ids: Vec<String> = p
+                    .and_then(|o| o.get("sourceEventIds"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for sid in &src_ids {
+                    self.mcp_validate_canonical_join(
+                        sid,
+                        &rmo_id,
+                        Some(("rmo", insert_at, &todo_title)),
+                        Some(&src_ids),
+                    )?;
+                }
                 let mut evs = Vec::new();
-                let target_wfl = if self.state.wfls.is_empty() {
-                    evs.push(BoardEvent::WorkflowAdded {
-                        goal: "Workflow 1".to_string(),
-                    });
-                    0
-                } else {
-                    p.and_then(|o| o.get("wflIndex"))
-                        .and_then(|v| v.as_u64())
-                        .map(|n| n as usize)
-                        .unwrap_or(self.state.wfls.len().saturating_sub(1))
-                };
+                if need_new_wfl {
+                    let goal = p
+                        .and_then(|o| o.get("workflowGoal"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Workflow 1")
+                        .to_string();
+                    evs.push(BoardEvent::WorkflowAdded { goal });
+                }
                 let user_lane = match p.and_then(|o| o.get("userLane")).and_then(|v| v.as_str()) {
                     Some(l) if !l.trim().is_empty() => l.trim().to_string(),
                     _ => match self.state.usrs.first() {
@@ -8782,8 +9219,14 @@ impl EmdBoardView {
                     Some(v) => Self::mcp_parse_props(v)?,
                     None => Vec::new(),
                 };
-                let mut reserved = HashSet::new();
-                let rmo_id = self.unique_card_id_with("rmo", &todo_title, &mut reserved);
+                let pro_props = match p.and_then(|o| o.get("proProps")) {
+                    Some(v) => Self::mcp_parse_props(v)?,
+                    None => Vec::new(),
+                };
+                let collections = match p.and_then(|o| o.get("collections")) {
+                    Some(v) => Self::mcp_parse_collections(v)?,
+                    None => Vec::new(),
+                };
                 let pro_l_id = self.unique_card_id_with("pro", &format!("{pro_title}-l"), &mut reserved);
                 let pro_r_id = self.unique_card_id_with("pro", &format!("{pro_title}-r"), &mut reserved);
                 let com_id = self.unique_card_id_with("com", &com_title, &mut reserved);
@@ -8809,7 +9252,7 @@ impl EmdBoardView {
                         kind: Some("rmo".to_string()),
                         title: todo_title,
                         props: props.clone(),
-                        collections: Vec::new(),
+                        collections,
                         wire: None,
                         emd_gwt_id: None,
                     },
@@ -8820,7 +9263,7 @@ impl EmdBoardView {
                         lane: Some(user_lane.clone()),
                         kind: Some("pro".to_string()),
                         title: pro_title.clone(),
-                        props: Vec::new(),
+                        props: pro_props.clone(),
                         collections: Vec::new(),
                         wire: None,
                         emd_gwt_id: None,
@@ -8832,7 +9275,7 @@ impl EmdBoardView {
                         lane: Some(user_lane),
                         kind: Some("pro".to_string()),
                         title: pro_title,
-                        props: Vec::new(),
+                        props: pro_props,
                         collections: Vec::new(),
                         wire: None,
                         emd_gwt_id: None,
@@ -8862,38 +9305,28 @@ impl EmdBoardView {
                         emd_gwt_id: None,
                     },
                 ]);
-                if let Some(arr) = p.and_then(|o| o.get("sourceEventIds")).and_then(|v| v.as_array()) {
-                    for s in arr.iter().filter_map(|v| v.as_str()) {
-                        evs.push(BoardEvent::JoinAdded {
-                            from_id: s.to_string(),
-                            to_id: rmo_id.clone(),
-                        });
-                    }
+                for sid in src_ids {
+                    evs.push(BoardEvent::JoinAdded {
+                        from_id: sid,
+                        to_id: rmo_id.clone(),
+                    });
                 }
-                evs.extend([
-                    BoardEvent::JoinAdded {
-                        from_id: rmo_id.clone(),
-                        to_id: pro_l_id.clone(),
-                    },
-                    BoardEvent::JoinAdded {
-                        from_id: pro_r_id.clone(),
-                        to_id: com_id.clone(),
-                    },
-                    BoardEvent::JoinAdded {
-                        from_id: com_id.clone(),
-                        to_id: evt_id.clone(),
-                    },
-                ]);
+                Self::mcp_append_annotations(&mut evs, insert_at + 1, Some(&rmo_id), p)?;
                 self.append_events(evs, cx);
                 Ok(serde_json::json!({
                     "slc": insert_at,
                     "rightSlc": insert_at + 1,
+                    "slcLabel": self.state.slice_label(insert_at),
+                    "rightSlcLabel": self.state.slice_label(insert_at + 1),
                     "rmoId": rmo_id,
                     "proLeftId": pro_l_id,
                     "proRightId": pro_r_id,
                     "comId": com_id,
                     "evtId": evt_id,
                     "cursor": self.cursor,
+                    "appliedCursor": self.cursor,
+                    "sliceCount": self.state.slices,
+                    "workflowCount": self.state.wfls.len(),
                 }))
             }
             other => Err(format!("Unknown MCP method: {other}")),
@@ -8937,6 +9370,9 @@ impl EmdBoardView {
                 } else {
                     AiSubPanel::Settings
                 };
+                if self.ai_chat.subpanel == AiSubPanel::Settings {
+                    self.ai_trigger_ollama_tags();
+                }
                 cx.notify();
             }
             AiDrawerAction::ClearChat => {
@@ -9002,6 +9438,78 @@ impl EmdBoardView {
                 self.export_toast = Some("Copied snippet to clipboard".to_string());
                 cx.notify();
             }
+            AiDrawerAction::SelectHardwareTier(tier) => {
+                self.ai_chat.selected_tier = tier;
+                cx.notify();
+            }
+            AiDrawerAction::RefreshLocalModels => {
+                self.ai_trigger_ollama_tags();
+                cx.notify();
+            }
+            AiDrawerAction::SelectLocalModel(tag) => {
+                let ep = {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let (h, p, _) = ollama_base_host_port(&self.ai_chat.config.endpoint);
+                        format!("http://{h}:{p}/v1/chat/completions")
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        AiProvider::Local.default_endpoint().to_string()
+                    }
+                };
+                self.ai_chat.config.provider = AiProvider::Local;
+                self.ai_chat.config.endpoint = ep;
+                self.ai_chat.config.model = tag.clone();
+                self.ai_chat.config.api_key.clear();
+                self.ai_chat.config.save();
+                self.ai_chat.local_status = Some(format!("Selected local model {tag}."));
+                cx.notify();
+            }
+            AiDrawerAction::DownloadLocalModel(tag) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let (h, p, _) = ollama_base_host_port(&self.ai_chat.config.endpoint);
+                    let ep = format!("http://{h}:{p}/v1/chat/completions");
+                    self.ai_chat.config.provider = AiProvider::Local;
+                    self.ai_chat.config.endpoint = ep.clone();
+                    self.ai_chat.config.model = tag.clone();
+                    self.ai_chat.config.api_key.clear();
+                    self.ai_chat.config.save();
+                    if !self.ai_chat.local_pull_busy {
+                        self.ai_chat.local_pull_busy = true;
+                        self.ai_chat.local_status = Some(format!("Pulling {tag} from Ollama..."));
+                        self.ai_local_rx = Some(spawn_ollama_pull(ep, tag));
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.ai_chat.config.provider = AiProvider::Local;
+                    self.ai_chat.config.endpoint = AiProvider::Local.default_endpoint().to_string();
+                    self.ai_chat.config.model = tag.clone();
+                    self.ai_chat.config.api_key.clear();
+                    self.ai_chat.local_status = Some(format!(
+                        "Web sandbox cannot pull directly; run: ollama pull {tag}"
+                    ));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn ai_trigger_ollama_tags(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.ai_chat.ollama_online = None;
+            self.ai_local_rx = Some(spawn_ollama_tags(self.ai_chat.config.endpoint.clone()));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.ai_chat.ollama_online = Some(false);
+            self.ai_chat.local_status = Some(
+                "Run `ollama serve` with OLLAMA_ORIGINS=\"*\" or use the HTML version for direct browser Ollama polling."
+                    .to_string(),
+            );
         }
     }
 
@@ -9148,6 +9656,70 @@ impl EmdBoardView {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn poll_ai_worker(&mut self, cx: &mut Context<Self>) {
+        if let Some(local_rx) = self.ai_local_rx.take() {
+            let mut keep_rx = true;
+            let mut changed = false;
+            loop {
+                match local_rx.try_recv() {
+                    Ok(AiLocalWorkerMsg::Tags(res)) => {
+                        keep_rx = false;
+                        changed = true;
+                        match res {
+                            Ok(tags) => {
+                                self.ai_chat.ollama_online = Some(true);
+                                self.ai_chat.ollama_installed = tags;
+                            }
+                            Err(err) => {
+                                self.ai_chat.ollama_online = Some(false);
+                                self.ai_chat.ollama_installed.clear();
+                                if self.ai_chat.local_status.is_none() {
+                                    self.ai_chat.local_status = Some(err);
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    Ok(AiLocalWorkerMsg::PullProgress { status, .. }) => {
+                        changed = true;
+                        self.ai_chat.local_status = Some(status);
+                    }
+                    Ok(AiLocalWorkerMsg::PullDone { tag, result }) => {
+                        keep_rx = false;
+                        changed = true;
+                        self.ai_chat.local_pull_busy = false;
+                        match result {
+                            Ok(()) => {
+                                self.ai_chat.ollama_online = Some(true);
+                                if !self.ai_chat.ollama_installed.iter().any(|t| t == &tag) {
+                                    self.ai_chat.ollama_installed.push(tag.clone());
+                                }
+                                self.ai_chat.local_status =
+                                    Some(format!("Ready: {tag} downloaded and selected."));
+                                self.ai_local_rx =
+                                    Some(spawn_ollama_tags(self.ai_chat.config.endpoint.clone()));
+                            }
+                            Err(err) => {
+                                self.ai_chat.local_status =
+                                    Some(format!("Download failed ({err}). CLI: ollama pull {tag}"));
+                            }
+                        }
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        keep_rx = false;
+                        break;
+                    }
+                }
+            }
+            if keep_rx && self.ai_local_rx.is_none() {
+                self.ai_local_rx = Some(local_rx);
+            }
+            if changed {
+                cx.notify();
+            }
+        }
+
         let Some(rx) = &self.ai_rx else {
             return;
         };

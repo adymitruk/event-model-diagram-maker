@@ -82,8 +82,9 @@ The goal is an EMD that tells the story of a system as a timeline: who does what
    - When the receiving RMO needs the data in a different shape (combined, split, renamed or reformatted), put a MAP on the arrow from the PRO's COM to the new EVT. The PRO passes the raw inputs from its TODO RMO to the COM unchanged, and the EVT records the MAP's outputs, so the receiving SWL only ever holds the shape it needs. Name the MAP and write its inputs and outputs so the dependency can be traced; the implementer decides how the outputs are produced.
    - Choose the MAP position by where the output is needed. On EVT → RMO when only that RMO needs the output and it may change later, since nothing is recorded. On COM → EVT when the output must become a fact that other SWLs or later RMOs rely on, since the EVT then records it and it can never change.
 
-7. **Organize SLCs into WFLs**
+7. **Organize SLCs into WFLs (Hierarchical Numbering `W.S`)**
    - Group the SLCs into the WFLs identified in step 1. Every SLC belongs to exactly one WFL, and the SLCs of one WFL sit next to each other, in the order the steps happen.
+   - **Hierarchical slice numbering:** Number slices as `<WFL>.<index-within-WFL>` (e.g., **`SLC1.2`** means **WFL1, 2nd slice within WFL1**; **`SLC2.1`** is the 1st slice of **WFL2**). Both board headers, AST Markdown (`WFLs`, `Diagram`, `Arrows between SLCs`, `Properties`), and Analyzer diagnostics use hierarchical `SLC<W>.<S>` labels (parsers also accept legacy flat `SLC<N>` tokens for backwards compatibility).
    - Give each WFL a name that states its goal (e.g., "Rent a bike") and label it above its SLC columns, so a reader can see where one process ends and the next begins.
    - A WFL starts with the SLC that begins the process (usually a SCR or PRO acting) and ends with the SLC whose EVT or RMO accomplishes the goal.
    - Place the WFLs left to right in order of use, so that any EVT an RMO projects lies in the same WFL or in an earlier one. A WFL may project EVTs recorded by an earlier WFL, but never from a later one.

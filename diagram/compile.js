@@ -97,6 +97,24 @@
     let currentSlc = 0;
     let currentPropCtx = null; // { type: 'scr' | 'gwt' | 'rmo', obj }
     let currentArea = null;
+    let wflCursor = 1;
+    const slcTokMap = new Map();
+
+    function resolveSlcToken(tok) {
+      const t = String(tok || "").trim().replace(/^SLC/i, "");
+      if (!t) return 0;
+      if (slcTokMap.has(t)) return slcTokMap.get(t);
+      const dm = t.match(/^(\d+)\.(\d+)$/);
+      if (dm) {
+        const wn = parseInt(dm[1], 10);
+        const sn = parseInt(dm[2], 10);
+        const w = ast.wfls.find((x) => x.n === wn);
+        if (w && w.start >= 1) return w.start + sn - 1;
+        return sn;
+      }
+      const fm = t.match(/^\d+$/);
+      return fm ? parseInt(t, 10) : 0;
+    }
 
     function ensureSliceProps(slc) {
       if (!ast.sliceProps[slc]) {
@@ -209,17 +227,40 @@
       }
 
       if (section === "WFLs") {
-        const wm = trimmed.match(/^-\s+WFL(\d+)\s+(.+?):\s*SLC(\d+)(?:[–-]SLC(\d+))?/);
+        const wm = trimmed.match(
+          /^-\s+WFL(\d+)\s+(.+?):\s*SLC(\d+(?:\.\d+)?)(?:[–-]SLC(\d+(?:\.\d+)?))?/
+        );
         if (wm) {
-          const start = parseInt(wm[3], 10);
-          const end = wm[4] ? parseInt(wm[4], 10) : start;
+          const wn = parseInt(wm[1], 10);
+          const sTok = wm[3];
+          const eTok = wm[4] || wm[3];
+          let start = 0;
+          let end = 0;
+          if (sTok.includes(".")) {
+            const k1 = parseInt(sTok.split(".")[1], 10) || 1;
+            const k2 = eTok.includes(".")
+              ? parseInt(eTok.split(".")[1], 10) || k1
+              : parseInt(eTok, 10) || k1;
+            const span = Math.max(1, k2 - k1 + 1);
+            start = wflCursor;
+            end = start + span - 1;
+            wflCursor = end + 1;
+          } else {
+            start = parseInt(sTok, 10);
+            end = parseInt(eTok, 10) || start;
+            wflCursor = Math.max(wflCursor, end + 1);
+          }
+          const span = Math.max(1, end - start + 1);
           ast.wfls.push({
-            n: parseInt(wm[1], 10),
+            n: wn,
             goal: wm[2].trim(),
             start,
             end,
-            span: end - start + 1,
+            span,
           });
+          for (let s = start; s <= end; s += 1) {
+            slcTokMap.set(wn + "." + (s - start + 1), s);
+          }
         }
         continue;
       }
@@ -227,13 +268,14 @@
       if (section === "MAPs") {
         const mm = trimmed.match(/^-\s+MAP\s+([^:]+):\s*(.+?)\s*→\s*([^,]+)(?:,\s*on\s+(.+))?$/);
         if (mm) {
-          const slcM = (mm[4] || "").match(/SLC(\d+)/);
+          const slcM = (mm[4] || "").match(/SLC(\d+(?:\.\d+)?)/);
           ast.maps.push({
             name: mm[1].trim(),
             inputs: mm[2].trim(),
             outputs: mm[3].trim(),
             on: (mm[4] || "").trim(),
-            slc: slcM ? parseInt(slcM[1], 10) : 0,
+            slcTok: slcM ? slcM[1] : "",
+            slc: slcM ? resolveSlcToken(slcM[1]) : 0,
           });
         }
         continue;
@@ -250,7 +292,11 @@
         if (!cells.length) continue;
         if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
         const head = cells[0];
-        if (!head && cells.slice(1).some((c) => /^SLC\d+$/i.test(c))) {
+        if (!head && cells.slice(1).some((c) => /^SLC\d+(?:\.\d+)?$/i.test(c))) {
+          cells.slice(1).forEach((c, ci) => {
+            const hm = c.match(/^SLC(\d+\.\d+)$/i);
+            if (hm) slcTokMap.set(hm[1], ci + 1);
+          });
           ast.slices = Math.max(ast.slices, cells.length - 1);
           continue;
         }
@@ -282,7 +328,7 @@
 
       if (section === "Arrows between SLCs") {
         const am = trimmed.match(
-          /^-\s+(EVT|RMO|ERR)\s+(.+?)\s+\(SLC(\d+)\)\s*→(?:\s*MAP\s+[^→]+→)?\s*(RMO|SCR|PRO)\s+(.+?)\s+\(SLC(\d+)\)/
+          /^-\s+(EVT|RMO|ERR)\s+(.+?)\s+\(SLC(\d+(?:\.\d+)?)\)\s*→(?:\s*MAP\s+[^→]+→)?\s*(RMO|SCR|PRO)\s+(.+?)\s+\(SLC(\d+(?:\.\d+)?)\)/
         );
         if (am) {
           let toTitle = am[5].trim();
@@ -295,20 +341,22 @@
           ast.arrows.push({
             fromKind: am[1].toLowerCase(),
             fromTitle: am[2].trim(),
-            fromSlc: parseInt(am[3], 10),
+            fromSlcTok: am[3],
+            fromSlc: resolveSlcToken(am[3]),
             toKind: am[4].toLowerCase(),
             toTitle,
             toUsr,
-            toSlc: parseInt(am[6], 10),
+            toSlcTok: am[6],
+            toSlc: resolveSlcToken(am[6]),
           });
         }
         continue;
       }
 
       if (section === "Properties") {
-        const slcHead = trimmed.match(/^\*\*SLC(\d+)\b/);
+        const slcHead = trimmed.match(/^\*\*SLC(\d+(?:\.\d+)?)\b/);
         if (slcHead) {
-          currentSlc = parseInt(slcHead[1], 10);
+          currentSlc = resolveSlcToken(slcHead[1]);
           ast.slices = Math.max(ast.slices, currentSlc);
           ensureSliceProps(currentSlc);
           currentPropCtx = null;
@@ -457,6 +505,20 @@
       });
       if (cur) ast.wfls.push(cur);
     }
+
+    // Populate any missing WFL label mappings and re-resolve tokens in case Diagram arrived after MAPs
+    ast.wfls.forEach((w) => {
+      for (let s = w.start; s <= w.end; s += 1) {
+        slcTokMap.set(w.n + "." + (s - w.start + 1), s);
+      }
+    });
+    ast.maps.forEach((m) => {
+      if (m.slcTok) m.slc = resolveSlcToken(m.slcTok);
+    });
+    ast.arrows.forEach((a) => {
+      if (a.fromSlcTok) a.fromSlc = resolveSlcToken(a.fromSlcTok);
+      if (a.toSlcTok) a.toSlc = resolveSlcToken(a.toSlcTok);
+    });
 
     return ast;
   }
@@ -744,9 +806,6 @@
       if (eTitle === "Payment Submitted" && col) {
         col.rows.push([
           { name: "poNumber", value: po },
-          { name: "attendeeId", value: propsMap.get("attendeeId") || "" },
-          { name: "name", value: propsMap.get("name") || "" },
-          { name: "eventId", value: propsMap.get("eventId") || "" },
           { name: "amount", value: propsMap.get("amount") || "" },
           { name: "cardLast4", value: propsMap.get("cardLast4") || "" },
           { name: "result", value: "Pending" },
@@ -772,31 +831,42 @@
     }
 
     if (rmoTitle === "Payment Confirmation") {
-      if (eTitle === "Payment Succeeded" || eTitle === "Payment Processed") {
+      const prevMap = new Map((snap.props || []).map((p) => [p.name, p.value]));
+      if (eTitle === "Payment Submitted") {
         snap.props = [
-          { name: "poNumber", value: propsMap.get("poNumber") || propsMap.get("paymentId") || "" },
-          { name: "attendeeId", value: propsMap.get("attendeeId") || "" },
-          { name: "name", value: propsMap.get("name") || "" },
-          { name: "eventId", value: propsMap.get("eventId") || "" },
-          { name: "amount", value: propsMap.get("amount") || "" },
-          { name: "cardLast4", value: propsMap.get("cardLast4") || "" },
-          { name: "confirmationNumber", value: propsMap.get("confirmationNumber") || "" },
+          { name: "poNumber", value: propsMap.get("poNumber") || prevMap.get("poNumber") || "" },
+          { name: "amount", value: propsMap.get("amount") || prevMap.get("amount") || "" },
+          { name: "cardLast4", value: propsMap.get("cardLast4") || prevMap.get("cardLast4") || "" },
+          { name: "confirmationNumber", value: prevMap.get("confirmationNumber") || "" },
+        ];
+      } else if (eTitle === "Payment Succeeded" || eTitle === "Payment Processed") {
+        snap.props = [
+          { name: "poNumber", value: propsMap.get("poNumber") || prevMap.get("poNumber") || "" },
+          { name: "amount", value: propsMap.get("amount") || prevMap.get("amount") || "" },
+          { name: "cardLast4", value: propsMap.get("cardLast4") || prevMap.get("cardLast4") || "" },
+          { name: "confirmationNumber", value: propsMap.get("confirmationNumber") || prevMap.get("confirmationNumber") || "" },
         ];
       }
       return;
     }
 
     if (rmoTitle === "Payment Failure") {
-      if (eTitle === "Payment Failed") {
+      const prevMap = new Map((snap.props || []).map((p) => [p.name, p.value]));
+      if (eTitle === "Payment Submitted") {
         snap.props = [
-          { name: "poNumber", value: propsMap.get("poNumber") || "" },
-          { name: "attendeeId", value: propsMap.get("attendeeId") || "" },
-          { name: "name", value: propsMap.get("name") || "" },
-          { name: "eventId", value: propsMap.get("eventId") || "" },
-          { name: "amount", value: propsMap.get("amount") || "" },
-          { name: "cardLast4", value: propsMap.get("cardLast4") || "" },
-          { name: "errorCode", value: propsMap.get("errorCode") || "" },
-          { name: "failureReason", value: propsMap.get("failureReason") || "" },
+          { name: "poNumber", value: propsMap.get("poNumber") || prevMap.get("poNumber") || "" },
+          { name: "amount", value: propsMap.get("amount") || prevMap.get("amount") || "" },
+          { name: "cardLast4", value: propsMap.get("cardLast4") || prevMap.get("cardLast4") || "" },
+          { name: "errorCode", value: prevMap.get("errorCode") || "" },
+          { name: "failureReason", value: prevMap.get("failureReason") || "" },
+        ];
+      } else if (eTitle === "Payment Failed") {
+        snap.props = [
+          { name: "poNumber", value: propsMap.get("poNumber") || prevMap.get("poNumber") || "" },
+          { name: "amount", value: propsMap.get("amount") || prevMap.get("amount") || "" },
+          { name: "cardLast4", value: propsMap.get("cardLast4") || prevMap.get("cardLast4") || "" },
+          { name: "errorCode", value: propsMap.get("errorCode") || prevMap.get("errorCode") || "" },
+          { name: "failureReason", value: propsMap.get("failureReason") || prevMap.get("failureReason") || "" },
         ];
       }
       return;
@@ -1292,8 +1362,8 @@
             gwtCards.push({ kind: "rmo", title: c.title, props: cloneSnap(startSnap.props), collections: cloneSnap(startSnap.collections) });
             feeds.forEach((evCard) => {
               gwtCards.push({ kind: "evt", title: evCard.title, props: cloneSnap(evCard.props) });
+              applyEvtToRmoSnapshot(c.title, curSnap, evCard);
               const midSnap = cloneSnap(curSnap);
-              applyEvtToRmoSnapshot(c.title, midSnap, evCard);
               // Apply explicit RMO final values on last feed (handles MAP renames like signupToken -> signupUrl)
               if (evCard === feeds[feeds.length - 1]) {
                 midSnap.props = cloneSnap(rmoInfo.props);
@@ -1621,56 +1691,60 @@
     return builder.renderStateToBoardHtml(state);
   }
 
-  function compileHtml(markdown, opts) {
-    const events = emdToEvents(markdown);
-    const state = builder.projectEvents(events);
+  function renderEventsBoardHtml(events, opts) {
+    const list = Array.isArray(events) ? events : [];
+    const state = builder.projectEvents(list);
     const base = (opts && opts.diagramBase) || "../../diagram/";
     const prefix = base.endsWith("/") ? base : base + "/";
     const escTitle = String(state.title || "EMD")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;");
-
-    if (opts && opts.embedEvents) {
-      const emptyBoard = builder.renderStateToBoardHtml(builder.createEmptyState());
-      const json = JSON.stringify(events).replace(/<\/script>/gi, "<\\/script>");
-      return (
-        "<!DOCTYPE html>\n" +
-        '<html lang="en">\n' +
-        "<head>\n" +
-        '  <meta charset="utf-8">\n' +
-        "  <title>" + escTitle + "</title>\n" +
-        '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod9">\n' +
-        "</head>\n" +
-        "<body>\n" +
-        emptyBoard + "\n" +
-        '<script type="application/json" id="emd-events">' + json + "</script>\n" +
-        '<script src="' + prefix + 'builder.js?v=mod9"></script>\n' +
-        '<script src="' + prefix + 'connectors.js?v=mod9"></script>\n' +
-        '<script src="' + prefix + 'settings.js?v=mod9"></script>\n' +
-        '<script src="' + prefix + 'modules.js?v=mod9"></script>\n' +
-        "</body>\n" +
-        "</html>\n"
-      );
-    }
-
     const board = builder.renderStateToBoardHtml(state);
+    const embed = !opts || opts.embedEvents !== false;
+    const eventsTag = embed
+      ? '<script type="application/json" id="emd-events">' +
+        JSON.stringify(list).replace(/<\/script>/gi, "<\\/script>") +
+        "</script>\n"
+      : "";
     return (
       "<!DOCTYPE html>\n" +
       '<html lang="en">\n' +
       "<head>\n" +
       '  <meta charset="utf-8">\n' +
-      "  <title>" + escTitle + "</title>\n" +
-      '  <link rel="stylesheet" href="' + prefix + 'diagram.css?v=mod9">\n' +
+      "  <title>" +
+      escTitle +
+      "</title>\n" +
+      '  <link rel="stylesheet" href="' +
+      prefix +
+      'diagram.css?v=mod10">\n' +
       "</head>\n" +
       "<body>\n" +
-      board + "\n" +
-      '<script src="' + prefix + 'builder.js?v=mod9"></script>\n' +
-      '<script src="' + prefix + 'connectors.js?v=mod9"></script>\n' +
-      '<script src="' + prefix + 'settings.js?v=mod9"></script>\n' +
-      '<script src="' + prefix + 'modules.js?v=mod9"></script>\n' +
+      board +
+      "\n" +
+      eventsTag +
+      '<script src="' +
+      prefix +
+      'builder.js?v=mod10"></script>\n' +
+      '<script src="' +
+      prefix +
+      'connectors.js?v=mod10"></script>\n' +
+      '<script src="' +
+      prefix +
+      'settings.js?v=mod10"></script>\n' +
+      '<script src="' +
+      prefix +
+      'modules.js?v=mod10"></script>\n' +
       "</body>\n" +
       "</html>\n"
     );
+  }
+
+  function compileHtml(markdown, opts) {
+    const events = emdToEvents(markdown);
+    return renderEventsBoardHtml(events, {
+      diagramBase: (opts && opts.diagramBase) || "../../diagram/",
+      embedEvents: !!(opts && opts.embedEvents),
+    });
   }
 
   const api = {
@@ -1682,6 +1756,7 @@
     },
     compileBoard,
     compileHtml,
+    renderEventsBoardHtml,
   };
 
   if (typeof window !== "undefined") {

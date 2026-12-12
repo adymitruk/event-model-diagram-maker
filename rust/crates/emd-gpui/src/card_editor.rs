@@ -29,6 +29,7 @@ pub struct CardEditorState {
     pub card_id: String,
     pub kind: String,
     pub slc: usize,
+    pub slc_label: String,
     pub lane: String,
     pub title: String,
     pub props: Vec<Prop>,
@@ -77,6 +78,7 @@ impl CardEditorState {
             card_id: card.id.clone(),
             kind: card.kind.clone(),
             slc: card.slc,
+            slc_label: card.slc.to_string(),
             lane: card.lane.clone(),
             title: card.title.clone(),
             props: card.props.clone(),
@@ -86,6 +88,11 @@ impl CardEditorState {
             has_wire,
             focused: EditorField::Title,
         }
+    }
+
+    pub fn with_slc_label(mut self, slc_label: String) -> Self {
+        self.slc_label = slc_label;
+        self
     }
 
     pub fn push_str_to_focused(&mut self, ch: &str) {
@@ -984,7 +991,7 @@ pub fn render_card_editor_popover<V: Render + 'static>(
                             .text_size(px(12.5))
                             .font_weight(gpui_kit::FontWeight::BOLD)
                             .text_color(text_primary())
-                            .child(format!("Edit {} · SLC{}", ed.kind.to_uppercase(), ed.slc)),
+                            .child(format!("Edit {} · SLC{}", ed.kind.to_uppercase(), ed.slc_label)),
                     )
                     .child(
                         div()

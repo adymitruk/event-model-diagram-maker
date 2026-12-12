@@ -51,6 +51,25 @@
     mbaCells.forEach((cell, idx) => {
       sliceIndex[sliceOf(cell)] = idx;
     });
+    const sliceOfEl = sliceOf;
+    const wflSpans = [...emd.querySelectorAll('.board > .cell.wfl')]
+      .filter((w) => w.hasAttribute('data-span') || (w.querySelector('span') && w.querySelector('span').textContent.trim()))
+      .map((w, i) => {
+        const start = parseInt(w.getAttribute('data-slc') || '1', 10) || 1;
+        const span = parseInt(w.getAttribute('data-span') || '1', 10) || 1;
+        return { n: i + 1, start, end: start + span - 1, goal: w.textContent.trim() };
+      });
+    function slcLabelOf(slc) {
+      const n = Number(slc) || 0;
+      if (n < 1 || !wflSpans.length) return String(slc);
+      for (let i = 0; i < wflSpans.length; i += 1) {
+        const w = wflSpans[i];
+        if (w.end >= w.start && n >= w.start && n <= w.end) {
+          return w.n + '.' + (n - w.start + 1);
+        }
+      }
+      return String(n);
+    }
     const sliceCount = mbaCells.length;
     if (!sliceCount) return;
 
@@ -1054,7 +1073,7 @@
       btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'emd-rmo-replay-btn';
-      btn.title = 'Replay read-model history';
+      btn.title = 'Replay read-model history (click or scroll wheel)';
       btn.setAttribute('aria-label', 'Replay read-model history');
       btn.innerHTML =
         '<svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true">' +
@@ -1066,6 +1085,21 @@
         e.stopPropagation();
         toggleRmoReplay(rmoEl);
       });
+      btn.addEventListener('wheel', (e) => {
+        if (!rmoEmdGwtTimeline(rmoEl)) return;
+        let delta = e.deltaY === 0 ? e.deltaX : e.deltaY;
+        if (delta === 0) return;
+        if (e.deltaMode === 1) delta *= 16;
+        else if (e.deltaMode === 2) delta *= 48;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!emd._rmoReplay || emd._rmoReplay.rmo !== rmoEl) {
+          openRmoReplay(rmoEl);
+        }
+        if (emd._rmoReplay && typeof emd._rmoReplay.scrollByWheel === 'function') {
+          emd._rmoReplay.scrollByWheel(delta);
+        }
+      }, { passive: false });
       h2.appendChild(btn);
       return btn;
     }
@@ -1142,7 +1176,21 @@
       col.className = 'emd-rmo-replay-col';
       col.tabIndex = 0;
 
+      let lastWflKey = null;
       const stepEls = steps.map((step, idx) => {
+        if (step.kind !== 'blank' && step.boardEvt) {
+          const evtSlc = sliceOfEl(step.boardEvt);
+          const ownerWfl = wflSpans.find((w) => evtSlc >= w.start && evtSlc <= w.end);
+          if (ownerWfl && ownerWfl.n !== lastWflKey) {
+            lastWflKey = ownerWfl.n;
+            const bar = document.createElement('div');
+            bar.className = 'emd-rmo-wfl-bar';
+            const lbl = 'WFL' + ownerWfl.n + (ownerWfl.goal ? ' ' + ownerWfl.goal : '');
+            bar.textContent = lbl;
+            bar.title = lbl;
+            col.appendChild(bar);
+          }
+        }
         const row = document.createElement('div');
         row.className = 'emd-rmo-replay-step';
         row.dataset.step = String(idx);
@@ -1165,16 +1213,9 @@
         return row;
       });
 
-      const onWheel = (e) => {
-        if (!emd._rmoReplay) return;
-        e.preventDefault();
-        e.stopPropagation();
-        let delta = e.deltaY === 0 ? e.deltaX : e.deltaY;
-        if (delta === 0) return;
-        // Normalize line/page deltas to pixels so the tape tracks the wheel.
-        if (e.deltaMode === 1) delta *= 16;
-        else if (e.deltaMode === 2) delta *= 48;
+      const scrollByWheel = (delta) => {
         const replay = emd._rmoReplay;
+        if (!replay || delta === 0) return;
         if (replay._seekClear) {
           replay.col.removeEventListener('transitionend', replay._seekClear);
           replay._seekClear = null;
@@ -1188,6 +1229,18 @@
           replay._momentumLast = performance.now();
           replay._momentumRaf = requestAnimationFrame(tickReplayMomentum);
         }
+      };
+
+      const onWheel = (e) => {
+        if (!emd._rmoReplay) return;
+        e.preventDefault();
+        e.stopPropagation();
+        let delta = e.deltaY === 0 ? e.deltaX : e.deltaY;
+        if (delta === 0) return;
+        // Normalize line/page deltas to pixels so the tape tracks the wheel.
+        if (e.deltaMode === 1) delta *= 16;
+        else if (e.deltaMode === 2) delta *= 48;
+        scrollByWheel(delta);
       };
       shell.addEventListener('wheel', onWheel, { passive: false });
 
@@ -1289,6 +1342,7 @@
         onReposition,
         onOutside,
         onRetile,
+        scrollByWheel,
       };
       emd.addEventListener('scroll', onReposition, { passive: true });
       window.addEventListener('scroll', onReposition, { passive: true, capture: true });
@@ -2343,7 +2397,7 @@
       }
 
       if (joinIds.size) {
-        applyJoinHighlight(joinIds);
+        applyJoinHighlight(joinIds, { propTrace: true });
       } else {
         emd.classList.add('path-focus');
       }
@@ -2431,7 +2485,7 @@
       clearConnectionHighlight();
       const related = joinsForMap(mapEl);
       if (related.length) {
-        applyJoinHighlight(new Set(related.map((j) => String(j.id))));
+        applyJoinHighlight(new Set(related.map((j) => String(j.id))), { mapHover: true });
       } else {
         emd.classList.add('path-focus');
       }
@@ -2461,11 +2515,15 @@
       if (!idSet.size) return;
       const skipScr = !!(opts && opts.skipScr);
       const endsOnly = !!(opts && opts.endsOnly);
-      // Tile paint set: a lit COM→EVT write also lights the SCR↔COM upper shaft
-      // in that column (the SCR is already an endpoint of the write path).
+      const propTrace = !!(opts && opts.propTrace);
+      const mapHover = !!(opts && opts.mapHover);
+      const exactOnly = endsOnly || propTrace || mapHover;
+      // Tile paint set: during full-card hover, a lit COM→EVT write also lights
+      // the SCR↔COM upper shaft and paired PRO bridge. During value/MAP/connector
+      // hover (`exactOnly`), only exact traced joins light up.
       const paintIds = new Set(idSet);
       const proPairsToMark = new Set();
-      if (!endsOnly) {
+      if (!exactOnly) {
         joins.forEach((j) => {
           if (!idSet.has(String(j.id))) return;
           if (j.band === 'upper' && j.cellSi != null) {
@@ -2502,7 +2560,7 @@
         const ids = el.dataset.joinIds.split(',');
         if (ids.some((id) => paintIds.has(id))) el.classList.add('path-hot');
       });
-      if (!endsOnly) {
+      if (!exactOnly) {
         proPairsToMark.forEach((pairSlice) => {
           markEndpoint(emd.querySelector(`.cell.mba[data-slc="${pairSlice}"] > .rmo`));
           markEndpoint(emd.querySelector(`.cell.mba[data-slc="${pairSlice + 1}"] > .com`));
@@ -2515,8 +2573,8 @@
         .forEach((j) => {
           markEndpoint(j.fromEl);
           markEndpoint(j.toEl);
-          // Connector hover: path tiles + the two ends only (no SCR / MAP fan-out).
-          if (endsOnly) return;
+          // Value / MAP / connector hover: path tiles + the exact endpoints only (no SCR / PRO / MAP fan-out).
+          if (exactOnly) return;
           // Same-slice write: keep SCR / PRO above the COM lit.
           if (!skipScr && j.cellSi != null) {
             emd
@@ -2856,7 +2914,7 @@
 
         const slcSpan = document.createElement('span');
         slcSpan.className = 'emd-merge-popout-slc';
-        slcSpan.textContent = 'SLC' + (j.fromSi || j.from.si + 1);
+        slcSpan.textContent = 'SLC' + slcLabelOf(j.fromSi || j.from.si + 1);
 
         const titleSpan = document.createElement('span');
         titleSpan.className = 'emd-merge-popout-title';
@@ -3138,14 +3196,21 @@
     // Tag CSS corridor shafts/tiles so card/connector hover can light them;
     // hover/click stay on those elements (and cards / values / MAP / JS tiles).
     function bindCssCorridors() {
+      // Lower local COM→EVT: MBA bottom gap (after .com) + LBA gaps only.
+      // Upper SCR/PRO↔COM corridors stay tagged exclusively by localUpper.
       local.forEach((j) => {
         const si = j.cellSi;
-        const pieces = piecesFromGaps([
-          ...emd.querySelectorAll(`.cell.uba[data-slc="${si}"] .gap`),
-        ]);
+        const pieces = [];
         const mba = emd.querySelector(`.cell.mba[data-slc="${si}"]`);
         if (mba) {
-          pieces.push(...piecesFromGaps([...mba.querySelectorAll(':scope > .gap')]));
+          const gaps = [...mba.querySelectorAll(':scope > .gap')];
+          if (gaps.length > 1) {
+            pieces.push(...piecesFromGaps([gaps[gaps.length - 1]]));
+          } else if (gaps.length === 1 && !gaps[0].previousElementSibling) {
+            // Skip sole gap if it sits above the card (gaps[0] before article)
+          } else if (gaps.length === 1) {
+            pieces.push(...piecesFromGaps([gaps[0]]));
+          }
         }
         const lbaCells = emd.querySelectorAll(`.cell.lba[data-slc="${si}"]`);
         lbaCells.forEach((lba) => {
@@ -3870,8 +3935,53 @@
       });
     }
 
+    const layoutSliceHeaderBar = () => {
+      const board = emd.querySelector('.board');
+      if (!board) return;
+      const br = board.getBoundingClientRect();
+      let bar = board.querySelector(':scope > .emd-slc-bar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'emd-slc-bar';
+        bar.setAttribute('aria-hidden', 'true');
+        board.appendChild(bar);
+      }
+      const cols = mbaCells.map((cell) => {
+        const s = sliceOfEl(cell);
+        const r = cell.getBoundingClientRect();
+        return {
+          s,
+          label: 'SLC' + slcLabelOf(s),
+          left: Math.round(r.left - br.left),
+          width: Math.max(24, Math.round(r.width)),
+        };
+      });
+      if (bar.children.length !== cols.length) {
+        bar.replaceChildren(
+          ...cols.map((c) => {
+            const el = document.createElement('span');
+            el.className = 'emd-slc-no';
+            el.dataset.slc = String(c.s);
+            el.textContent = c.label;
+            el.style.left = c.left + 'px';
+            el.style.width = c.width + 'px';
+            return el;
+          })
+        );
+      } else {
+        cols.forEach((c, idx) => {
+          const el = bar.children[idx];
+          el.dataset.slc = String(c.s);
+          if (el.textContent !== c.label) el.textContent = c.label;
+          el.style.left = c.left + 'px';
+          el.style.width = c.width + 'px';
+        });
+      }
+    };
+
     const paintBands = () => {
       layoutInterleavedUba();
+      layoutSliceHeaderBar();
       if (lowerCells.length) paintBandLayout(lowerLayout, crossLower, 'lower');
       if (upperCells.length) paintBandLayout(upperLayout, crossUpper, 'upper');
       if (
