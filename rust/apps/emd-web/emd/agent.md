@@ -2,7 +2,17 @@
 
 URL: `https://eventmodeling.ai/emd/`
 
-Use `/emd/` to render and inspect any Event Model Diagram (`EMD.md`, `.events.json`, or standalone `.emd.html`) in a clean, read-only Rust/WASM GPUI canvas — without Edit controls, AI Chat, or MCP prompts.
+Use `/emd/` to render and inspect any Event Model Diagram (`EMD.md`, `.events.json`, or standalone `.emd.html`) in a clean, read-only Rust/WASM GPUI canvas — without Edit controls, AI Chat, or MCP prompts. When passed an event-sourced `.events.json` / `#events-gz=` payload (such as the `viewerUrl` returned by `create_board` / `save_board` in the MCP server), the bottom-left **History Scrubber** lets anyone step through every step of how the EMD was constructed.
+
+---
+
+## Core Event Sourcing Rules (For Agents Authoring EMDs)
+
+- **Event Sourcing ONLY (transaction log, never pub/sub):** Every `EVT` records a **decision or minimal state change** like an append-only database log entry — **never** pub/sub event-carried DTOs that "publish information".
+- **Mandatory Event Vetting Gate (Deletion Test):**
+  1. Strip any property derivable from earlier `EVT`s (already recorded for that same entity ID or a referenced foreign entity ID — including retries sharing the same parent ID like `orderId` repeating `amount`, implied flags like `status`/`paid`/`completed`, or calculated totals/counts like `total`, `subtotal`, `voteCount`, `balance`). Hold only the ID; join and calculate via `MAP` inside `RMO`s.
+  2. Remove any entire `EVT` whose removal makes no difference to reconstructing full state (e.g. deterministic `Game Ended` / `Expired` / `Threshold Reached` when prior EVTs + elapsed time already determine it — compute it in an `RMO` instead; only emit voluntary human/external decisions, RNG, or cross-SVC `PRO` channels).
+- **MCP Event-Sourced Workflow:** Build boards incrementally via `emd-mcp` (`create_board` → `add_*` with separate `comProps` and minimal 3NF `evtProps` → `analyze_board` = `0` issues → `save_board`), then hand the user the `#events-gz=` `viewerUrl` so the history scrubber works out of the box.
 
 ---
 

@@ -51,6 +51,84 @@ fn is_minted_id_prop(prop: &str) -> bool {
         || p.ends_with("_token")
 }
 
+fn is_evt_key_prop(prop: &str) -> bool {
+    let p = prop.trim();
+    if p.is_empty()
+        || p.eq_ignore_ascii_case("errorCode")
+        || p.eq_ignore_ascii_case("error_code")
+    {
+        return false;
+    }
+    is_minted_id_prop(p) || p == "poNumber" || p.ends_with("Number") || p == "sku" || p == "room"
+}
+
+fn is_derivable_evt_prop_name(prop: &str) -> bool {
+    let norm: String = prop
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .collect();
+    if norm.is_empty() || is_evt_key_prop(prop) {
+        return false;
+    }
+    if matches!(
+        norm.as_str(),
+        "status"
+            | "state"
+            | "completed"
+            | "iscompleted"
+            | "done"
+            | "isdone"
+            | "paid"
+            | "ispaid"
+            | "deleted"
+            | "isdeleted"
+            | "cancelled"
+            | "iscancelled"
+            | "canceled"
+            | "iscanceled"
+            | "active"
+            | "isactive"
+            | "closed"
+            | "isclosed"
+            | "open"
+            | "isopen"
+            | "valid"
+            | "isvalid"
+            | "count"
+            | "total"
+            | "subtotal"
+            | "grandtotal"
+            | "runningtotal"
+            | "balance"
+            | "votecount"
+            | "itemcount"
+            | "totalamount"
+            | "totalprice"
+            | "score"
+            | "length"
+            | "snakelength"
+            | "alive"
+            | "isalive"
+    ) {
+        return true;
+    }
+    (norm.ends_with("count") || norm.ends_with("total") || norm.ends_with("balance"))
+        && norm != "discount"
+        && norm != "account"
+}
+
+fn primary_key_site_of_evt(sites: &[PropSite]) -> Option<&PropSite> {
+    sites
+        .iter()
+        .find(|s| is_evt_key_prop(&s.prop) && !s.value.trim().is_empty())
+}
+
+fn norm_svc_lane(lane: &str) -> String {
+    lane.trim().to_ascii_lowercase()
+}
+
 fn is_err_diagnostic_prop(prop: &str) -> bool {
     matches!(
         prop.trim().to_ascii_lowercase().as_str(),
@@ -322,6 +400,53 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
             let src_names: HashSet<&str> = sources.iter().map(|s| s.prop.as_str()).collect();
             let map_outputs = apply_map_outputs(map_by_slc.get(&card.slc).map(Vec::as_slice), &src_names);
 
+            let card_svc = norm_svc_lane(&card.lane);
+            let same_svc_prev_idxs: Vec<usize> = if card.kind == "evt" {
+                (0..n_cards)
+                    .filter(|&pi| {
+                        let p = &state.cards[pi];
+                        p.slc < card.slc
+                            && p.band == "lba"
+                            && p.kind == "evt"
+                            && norm_svc_lane(&p.lane) == card_svc
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let prev_svc_prop_names: HashSet<&str> = same_svc_prev_idxs
+                .iter()
+                .flat_map(|&pi| sites_by_card[pi].iter().map(|ps| ps.prop.as_str()))
+                .collect();
+            let com_pro_pair = com_idx_opt.and_then(|ci| {
+                let com_id = &state.cards[ci].id;
+                pro_pairs.iter().find(|p| &p.com_id == com_id)
+            });
+            let is_cross_svc_pro_evt = if let Some(pair) = com_pro_pair {
+                if let Some(&rmo_idx) = state.card_by_id.get(&pair.rmo_id) {
+                    let incoming_svcs: HashSet<String> = joins_to
+                        .get(&rmo_idx)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|&(_, fi)| {
+                            let fc = &state.cards[fi];
+                            (fc.kind == "evt").then(|| norm_svc_lane(&fc.lane))
+                        })
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    !incoming_svcs.is_empty()
+                        && (!incoming_svcs.contains(&card_svc) || incoming_svcs.len() > 1)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            let card_slc_maps: Vec<(Vec<String>, Vec<String>)> = map_by_slc
+                .get(&card.slc)
+                .map(|v| v.iter().flat_map(|txt| parse_map_rules(txt)).collect())
+                .unwrap_or_default();
+
             for s in sites {
                 if card.kind == "err" && is_err_diagnostic_prop(&s.prop) {
                     continue;
@@ -360,6 +485,146 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                             state.slice_label(card.slc)
                         ),
                     });
+                }
+
+                if card.kind != "evt" {
+                    continue;
+                }
+                let val = s.value.trim();
+
+                if !is_evt_key_prop(&s.prop) && !val.is_empty() {
+                    let mut dup: Option<(&crate::state::Card, &PropSite)> = None;
+                    for &pi in &same_svc_prev_idxs {
+                        let prev = &state.cards[pi];
+                        let Some(pk) = primary_key_site_of_evt(&sites_by_card[pi]) else {
+                            continue;
+                        };
+                        let pk_val = pk.value.trim();
+                        let shares_pk = sites
+                            .iter()
+                            .any(|cs| cs.prop == pk.prop && cs.value.trim() == pk_val);
+                        if !shares_pk {
+                            continue;
+                        }
+                        if sites_by_card[pi]
+                            .iter()
+                            .any(|ps| ps.prop == s.prop && ps.value.trim() == val)
+                        {
+                            dup = Some((prev, pk));
+                            break;
+                        }
+                    }
+                    if let Some((prev, pk)) = dup {
+                        report
+                            .error_sites
+                            .insert((card_idx, s.prop.clone(), s.value.clone()));
+                        report.error_cards.set(card_idx);
+                        if let Some(com_idx) = com_idx_opt {
+                            report.mark_local_edge(com_idx, card_idx);
+                        }
+                        report.issues.push(AnalysisIssue {
+                            severity: "error".to_string(),
+                            kind: "redundant-evt-property".to_string(),
+                            card_idx: Some(card_idx),
+                            card_id: card.id.clone(),
+                            slc: card.slc,
+                            slc_label: state.slice_label(card.slc),
+                            prop: s.prop.clone(),
+                            value: s.value.clone(),
+                            join_idxs: Vec::new(),
+                            local_band: Some("lower".to_string()),
+                            message: format!(
+                                "3NF violation: '{}' ({}) on EVT '{}' (SLC{}) was already recorded for {}={} on earlier EVT '{}' (SLC{})",
+                                s.prop,
+                                s.value,
+                                card.title,
+                                state.slice_label(card.slc),
+                                pk.prop,
+                                pk.value,
+                                prev.title,
+                                state.slice_label(prev.slc)
+                            ),
+                            hint: format!(
+                                "EVTs capture new decisions only (never copy/publish existing state). Strip '{}' from EVT '{}' (keep via comProps if needed) and join '{}' by '{}' in the RMO.",
+                                s.prop, card.title, prev.title, pk.prop
+                            ),
+                        });
+                        continue;
+                    }
+                }
+
+                if is_derivable_evt_prop_name(&s.prop) {
+                    report
+                        .error_sites
+                        .insert((card_idx, s.prop.clone(), s.value.clone()));
+                    report.error_cards.set(card_idx);
+                    if let Some(com_idx) = com_idx_opt {
+                        report.mark_local_edge(com_idx, card_idx);
+                    }
+                    report.issues.push(AnalysisIssue {
+                        severity: "error".to_string(),
+                        kind: "derivable-evt-property".to_string(),
+                        card_idx: Some(card_idx),
+                        card_id: card.id.clone(),
+                        slc: card.slc,
+                        slc_label: state.slice_label(card.slc),
+                        prop: s.prop.clone(),
+                        value: s.value.clone(),
+                        join_idxs: Vec::new(),
+                        local_band: Some("lower".to_string()),
+                        message: format!(
+                            "Superfluous or derivable property '{}' ({}) on EVT '{}' (SLC{}) — EVTs record minimal decisions only, never implied status flags or calculated totals",
+                            s.prop,
+                            s.value,
+                            card.title,
+                            state.slice_label(card.slc)
+                        ),
+                        hint: format!(
+                            "Remove '{}' from EVT '{}'; imply status from the event name or compute totals/counts inside an RMO via EVT->RMO MAP.",
+                            s.prop, card.title
+                        ),
+                    });
+                } else if !is_cross_svc_pro_evt && !is_evt_key_prop(&s.prop) {
+                    let derivable_via_map = card_slc_maps.iter().any(|(inputs, outputs)| {
+                        outputs.iter().any(|o| o == &s.prop)
+                            && !inputs.is_empty()
+                            && inputs
+                                .iter()
+                                .all(|inp| prev_svc_prop_names.contains(inp.as_str()))
+                    });
+                    if derivable_via_map {
+                        report
+                            .error_sites
+                            .insert((card_idx, s.prop.clone(), s.value.clone()));
+                        report.error_cards.set(card_idx);
+                        if let Some(com_idx) = com_idx_opt {
+                            report.mark_local_edge(com_idx, card_idx);
+                        }
+                        report.issues.push(AnalysisIssue {
+                            severity: "error".to_string(),
+                            kind: "derivable-evt-property".to_string(),
+                            card_idx: Some(card_idx),
+                            card_id: card.id.clone(),
+                            slc: card.slc,
+                            slc_label: state.slice_label(card.slc),
+                            prop: s.prop.clone(),
+                            value: s.value.clone(),
+                            join_idxs: Vec::new(),
+                            local_band: Some("lower".to_string()),
+                            message: format!(
+                                "Derivable COM->EVT property '{}' ({}) on EVT '{}' (SLC{}) computes from inputs already recorded in earlier '{}' EVTs",
+                                s.prop,
+                                s.value,
+                                card.title,
+                                state.slice_label(card.slc),
+                                card.lane
+                            ),
+                            hint: format!(
+                                "Remove '{}' from EVT '{}' and move the MAP to EVT->RMO so the RMO derives it on read.",
+                                s.prop, card.title
+                            ),
+                        });
+                    }
                 }
             }
         } else if card.band == "uba" && card.kind == "scr" {
@@ -532,6 +797,100 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                     }
                 }
             }
+        }
+    }
+
+    // Check C: Same-SVC bare PRO unit whose resulting EVT records zero new facts not already in earlier EVTs of that SVC.
+    for pair in &pro_pairs {
+        let Some((evt_idx, pro_evt)) = state
+            .cards
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.slc == pair.right_slc && c.band == "lba" && c.kind == "evt")
+        else {
+            continue;
+        };
+        let has_pro_props = state
+            .card_by_id
+            .get(&pair.left_pro_id)
+            .is_some_and(|&i| !sites_by_card[i].is_empty())
+            || state
+                .card_by_id
+                .get(&pair.right_pro_id)
+                .is_some_and(|&i| !sites_by_card[i].is_empty());
+        if has_pro_props {
+            continue;
+        }
+        let Some(&rmo_idx) = state.card_by_id.get(&pair.rmo_id) else {
+            continue;
+        };
+        let incoming_svcs: HashSet<String> = joins_to
+            .get(&rmo_idx)
+            .into_iter()
+            .flatten()
+            .filter_map(|&(_, fi)| {
+                let fc = &state.cards[fi];
+                (fc.kind == "evt").then(|| norm_svc_lane(&fc.lane))
+            })
+            .filter(|l| !l.is_empty())
+            .collect();
+        let target_svc = norm_svc_lane(&pro_evt.lane);
+        if target_svc.is_empty() || incoming_svcs.len() != 1 || !incoming_svcs.contains(&target_svc) {
+            continue;
+        }
+        let evt_sites = &sites_by_card[evt_idx];
+        if evt_sites.is_empty() {
+            continue;
+        }
+        let prev_evts: Vec<usize> = (0..n_cards)
+            .filter(|&pi| {
+                let p = &state.cards[pi];
+                p.slc < pro_evt.slc
+                    && p.band == "lba"
+                    && p.kind == "evt"
+                    && norm_svc_lane(&p.lane) == target_svc
+            })
+            .collect();
+        let all_already_in_log = evt_sites.iter().all(|es| {
+            let val = es.value.trim();
+            prev_evts.iter().any(|&pi| {
+                sites_by_card[pi]
+                    .iter()
+                    .any(|ps| ps.prop == es.prop && (val.is_empty() || ps.value.trim() == val))
+            })
+        });
+        if all_already_in_log {
+            report.error_cards.set(evt_idx);
+            if let Some(&com_idx) = state.card_by_id.get(&pair.com_id) {
+                report.mark_local_edge(com_idx, evt_idx);
+            }
+            let pro_title = state
+                .card_by_id
+                .get(&pair.left_pro_id)
+                .map(|&i| state.cards[i].title.as_str())
+                .unwrap_or(pair.left_pro_id.as_str());
+            report.issues.push(AnalysisIssue {
+                severity: "error".to_string(),
+                kind: "redundant-derived-evt".to_string(),
+                card_idx: Some(evt_idx),
+                card_id: pro_evt.id.clone(),
+                slc: pro_evt.slc,
+                slc_label: state.slice_label(pro_evt.slc),
+                prop: String::new(),
+                value: String::new(),
+                join_idxs: Vec::new(),
+                local_band: Some("lower".to_string()),
+                message: format!(
+                    "Redundant derivable EVT '{}' (SLC{}) emitted by same-service PRO '{}' with no new external facts",
+                    pro_evt.title,
+                    state.slice_label(pro_evt.slc),
+                    pro_title
+                ),
+                hint: format!(
+                    "Remove this same-service PRO unit and EVT '{}' — its facts already exist in '{}', so removing the EVT loses no state.",
+                    pro_evt.title, pro_evt.lane
+                ),
+            });
         }
     }
 
@@ -815,14 +1174,14 @@ mod tests {
             card_id: pair.com_id.clone(),
             props: vec![
                 Prop { name: "item".into(), value: "Widget".into() },
-                Prop { name: "status".into(), value: "Paid".into() },
+                Prop { name: "confirmationNumber".into(), value: "CONF-100".into() },
             ],
         });
         evs.push(BoardEvent::CardPropsSet {
             card_id: pro_evt_id,
             props: vec![
                 Prop { name: "item".into(), value: "Widget".into() },
-                Prop { name: "status".into(), value: "Paid".into() },
+                Prop { name: "confirmationNumber".into(), value: "CONF-100".into() },
             ],
         });
 
@@ -830,7 +1189,7 @@ mod tests {
         let bare_report = analyze_board(&bare_state);
         assert!(
             bare_report.issues.iter().any(|i| {
-                i.kind == "unsourced-pro-com-value" && i.card_id == pair.com_id && i.prop == "status"
+                i.kind == "unsourced-pro-com-value" && i.card_id == pair.com_id && i.prop == "confirmationNumber"
             }),
             "expected unsourced-pro-com-value on PRO COM when PRO introduces no props, got {:?}",
             bare_report.issues
@@ -838,7 +1197,7 @@ mod tests {
 
         evs.push(BoardEvent::CardPropsSet {
             card_id: pair.left_pro_id,
-            props: vec![Prop { name: "status".into(), value: "Paid".into() }],
+            props: vec![Prop { name: "confirmationNumber".into(), value: "CONF-100".into() }],
         });
         let rich_state = EventLog::from_events(evs).current_state().clone();
         let rich_report = analyze_board(&rich_state);
@@ -847,5 +1206,117 @@ mod tests {
             "expected 0 issues with data-introducing white-card PRO, got: {:?}",
             rich_report.issues
         );
+    }
+
+    #[test]
+    fn vetts_redundant_derivable_and_same_svc_pro_evts() {
+        let mut evs = valid_board_events();
+        evs.push(BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".into()),
+            at: Some(3),
+            auto_placeholder: Some(false),
+        });
+        evs.push(BoardEvent::CardAdded {
+            id: Some("scr-3".into()),
+            slc: Some(3),
+            band: Some("uba".into()),
+            lane: Some("alex".into()),
+            kind: Some("scr".into()),
+            title: "Ship".into(),
+            props: vec![],
+            collections: vec![],
+            wire: Some(WireNode::Col {
+                children: vec![
+                    WireNode::Text {
+                        caption: "Status".into(),
+                        value: "Shipped".into(),
+                        data_prop: "status".into(),
+                        data_class: "com-data".into(),
+                        readonly: None,
+                    },
+                    WireNode::Text {
+                        caption: "Total".into(),
+                        value: "$10".into(),
+                        data_prop: "total".into(),
+                        data_class: "com-data".into(),
+                        readonly: None,
+                    },
+                ],
+            }),
+            emd_gwt_id: None,
+        });
+        evs.push(BoardEvent::CardAdded {
+            id: Some("com-3".into()),
+            slc: Some(3),
+            band: Some("mba".into()),
+            lane: None,
+            kind: Some("com".into()),
+            title: "Ship Order".into(),
+            props: vec![
+                Prop { name: "orderId".into(), value: "O-1".into() },
+                Prop { name: "item".into(), value: "Widget".into() },
+                Prop { name: "status".into(), value: "Shipped".into() },
+                Prop { name: "total".into(), value: "$10".into() },
+            ],
+            collections: vec![],
+            wire: None,
+            emd_gwt_id: None,
+        });
+        evs.push(BoardEvent::CardAdded {
+            id: Some("evt-3".into()),
+            slc: Some(3),
+            band: Some("lba".into()),
+            lane: Some("orders".into()),
+            kind: Some("evt".into()),
+            title: "Order Shipped".into(),
+            props: vec![
+                Prop { name: "orderId".into(), value: "O-1".into() },
+                Prop { name: "item".into(), value: "Widget".into() },
+                Prop { name: "status".into(), value: "Shipped".into() },
+                Prop { name: "total".into(), value: "$10".into() },
+            ],
+            collections: vec![],
+            wire: None,
+            emd_gwt_id: None,
+        });
+        evs.push(BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("pro".into()),
+            at: Some(4),
+            auto_placeholder: Some(true),
+        });
+        let mid_state = EventLog::from_events(evs.clone()).current_state().clone();
+        let pair = mid_state.pro_pairs().into_iter().next().expect("pro pair");
+        let pro_evt_id = mid_state
+            .cards
+            .iter()
+            .find(|c| c.slc == pair.right_slc && c.kind == "evt")
+            .expect("pro evt")
+            .id
+            .clone();
+        evs.push(BoardEvent::JoinAdded {
+            from_id: "evt-1".into(),
+            to_id: pair.rmo_id.clone(),
+        });
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: pair.rmo_id,
+            props: vec![Prop { name: "orderId".into(), value: "O-1".into() }],
+        });
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: pair.com_id,
+            props: vec![Prop { name: "orderId".into(), value: "O-1".into() }],
+        });
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: pro_evt_id,
+            props: vec![Prop { name: "orderId".into(), value: "O-1".into() }],
+        });
+
+        let st = EventLog::from_events(evs).current_state().clone();
+        let rep = analyze_board(&st);
+        let kinds: HashSet<&str> = rep.issues.iter().map(|i| i.kind.as_str()).collect();
+        assert!(kinds.contains("redundant-evt-property"), "got {:?}", rep.issues);
+        assert!(kinds.contains("derivable-evt-property"), "got {:?}", rep.issues);
+        assert!(kinds.contains("redundant-derived-evt"), "got {:?}", rep.issues);
     }
 }

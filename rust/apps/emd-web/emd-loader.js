@@ -61,11 +61,35 @@
 
   async function runStreamTransform(bytes, StreamCtor) {
     const stream = new StreamCtor("gzip");
-    const readPromise = new Response(stream.readable).arrayBuffer();
+    const reader = stream.readable.getReader();
     const writer = stream.writable.getWriter();
     const writePromise = writer.write(bytes).then(() => writer.close());
-    const [, buf] = await Promise.all([writePromise, readPromise]);
-    return new Uint8Array(buf);
+    const readAll = async () => {
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength) {
+          chunks.push(value);
+          total += value.byteLength;
+        }
+      }
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        out.set(c, offset);
+        offset += c.byteLength;
+      }
+      return out;
+    };
+    try {
+      const [, out] = await Promise.all([writePromise, readAll()]);
+      return out;
+    } catch (err) {
+      const detail = err && err.message ? err.message : String(err);
+      throw new Error(`Invalid or corrupted gzip EMD payload (${detail})`);
+    }
   }
 
   async function gzipBytes(bytes) {

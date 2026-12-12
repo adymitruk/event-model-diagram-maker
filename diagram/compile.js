@@ -1743,7 +1743,7 @@
     const events = emdToEvents(markdown);
     return renderEventsBoardHtml(events, {
       diagramBase: (opts && opts.diagramBase) || "../../diagram/",
-      embedEvents: !!(opts && opts.embedEvents),
+      embedEvents: !opts || opts.embedEvents !== false,
     });
   }
 
