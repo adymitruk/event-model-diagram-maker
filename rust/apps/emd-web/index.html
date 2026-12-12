@@ -450,8 +450,9 @@
 
       <div class="emd-splash-foot">
         <div class="emd-foot-actions">
-          <input type="file" id="emd-import-input" accept=".json,application/json" hidden>
-          <button type="button" class="emd-link-btn" id="emd-import-btn">Import .events.json</button>
+          <input type="file" id="emd-import-input" accept=".json,.md,.emd,.emd.md,.html,application/json,text/markdown" hidden>
+          <button type="button" class="emd-link-btn" id="emd-import-btn">Import .emd.md / .json</button>
+          <a href="./emd/" class="emd-link-btn" style="text-decoration:none;">EMD-Only Viewer</a>
           <label class="emd-chk">
             <input type="checkbox" id="emd-hide-splash">
             <span>Don't show on startup</span>
@@ -482,6 +483,8 @@
     </div>
   </div>
 
+  <script src="./pkg/compile.js"></script>
+  <script src="./pkg/emd-loader.js"></script>
   <script type="module">
     import init, {
       mount_emd_editor,
@@ -572,6 +575,7 @@
       const blank = qp.get("blank") === "1" || qp.get("blank") === "true";
       const reset = qp.get("reset") === "1" || qp.get("reset") === "true";
       const tutorial = qp.get("tutorial") === "1" || qp.get("tutorial") === "true";
+      const emdOnly = qp.get("view") === "1" || qp.get("emd-only") === "1";
 
       return {
         boardId,
@@ -581,6 +585,7 @@
         blank,
         reset,
         tutorial,
+        emdOnly,
         label: boardId === "default" ? "browser storage" : `board: ${boardId}`,
       };
     }
@@ -958,12 +963,12 @@
         if (!file) return;
         try {
           const text = await file.text();
-          JSON.parse(text);
+          const parsed = window.emdLoader.parseEmdInput(text);
           hideSplash();
           closeTutorial();
-          load_board_json(text);
+          load_board_json(parsed.json);
         } catch (err) {
-          alert(`Could not import JSON: ${err && err.message ? err.message : err}`);
+          alert(`Could not import EMD file: ${err && err.message ? err.message : err}`);
         }
       });
 
@@ -1027,7 +1032,25 @@
         if (tutorialStep >= 0) positionTutorialUi();
       });
 
-      // Drag and drop .events.json
+      window.addEventListener("hashchange", async () => {
+        if (!window.location.hash || window.location.hash.length <= 1 || !window.emdLoader) return;
+        try {
+          const payload = await window.emdLoader.decodePayloadFromLocation({
+            href: window.location.href,
+            search: "",
+            hash: window.location.hash,
+          });
+          if (payload) {
+            hideSplash();
+            closeTutorial();
+            load_board_json(payload.json);
+          }
+        } catch (err) {
+          alert(`Could not load EMD hash: ${err && err.message ? err.message : err}`);
+        }
+      });
+
+      // Drag and drop .emd.md / .events.json / .emd.html
       let depth = 0;
       window.addEventListener("dragenter", (ev) => {
         if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes("Files")) return;
@@ -1051,18 +1074,11 @@
         if (!file) return;
         try {
           const text = await file.text();
-          const parsed = JSON.parse(text);
-          const valid =
-            Array.isArray(parsed) ||
-            (parsed && typeof parsed === "object" && (Array.isArray(parsed.events) || Array.isArray(parsed.heads)));
-          if (!valid) {
-            alert("Unsupported JSON file. Drop an exported .events.json file.");
-            return;
-          }
-          localStorage.setItem(cfg.storageKey, text);
+          const parsed = window.emdLoader.parseEmdInput(text);
+          localStorage.setItem(cfg.storageKey, parsed.json);
           hideSplash();
           closeTutorial();
-          load_board_json(text);
+          load_board_json(parsed.json);
         } catch (err) {
           alert(`Could not import file: ${err && err.message ? err.message : err}`);
         }
@@ -1072,6 +1088,17 @@
     async function loadInitialEvents(cfg) {
       if (cfg.reset) {
         try { localStorage.removeItem(cfg.storageKey); } catch (_) {}
+      }
+      if (window.emdLoader) {
+        try {
+          const payload = await window.emdLoader.decodePayloadFromLocation(window.location);
+          if (payload) {
+            return { json: payload.json, hasData: true, fromUrl: true, label: payload.label };
+          }
+        } catch (err) {
+          console.warn("URL EMD load failed:", err);
+          alert(`Could not load EMD from URL: ${err && err.message ? err.message : err}`);
+        }
       }
       if (cfg.example) {
         try {
@@ -1115,7 +1142,13 @@
 
       try {
         const [, initial] = await Promise.all([init(), loadInitialEvents(activeCfg)]);
-        mount_emd_editor(initial.json, activeCfg.label, activeCfg.storageKey, activeCfg.mcpUrl);
+        mount_emd_editor(
+          initial.json,
+          initial.label || activeCfg.label,
+          activeCfg.storageKey,
+          activeCfg.mcpUrl,
+          activeCfg.emdOnly
+        );
 
         requestAnimationFrame(() => {
           bootEl.classList.add("hidden");
@@ -1125,10 +1158,10 @@
         let hidePref = false;
         try { hidePref = localStorage.getItem(HIDE_SPLASH_KEY) === "1"; } catch (_) {}
 
-        if (activeCfg.tutorial) {
+        if (activeCfg.tutorial && !initial.fromUrl) {
           tutorialStep = 0;
           renderTutorialStep();
-        } else if (!initial.hasData && !activeCfg.blank && !activeCfg.example && !activeCfg.mcpUrl && !hidePref) {
+        } else if (!initial.hasData && !activeCfg.blank && !activeCfg.example && !activeCfg.mcpUrl && !hidePref && !activeCfg.emdOnly) {
           showSplash();
         }
       } catch (err) {

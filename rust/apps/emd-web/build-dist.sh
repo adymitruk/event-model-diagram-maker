@@ -41,14 +41,20 @@ if command -v wasm-opt >/dev/null 2>&1; then
   mv "$PKG_DIR/emd_web_bg.wasm.opt" "$PKG_DIR/emd_web_bg.wasm"
 fi
 
-echo "==> Copying index.html..."
+echo "==> Copying Studio and EMD-only viewer assets..."
 cp "$SCRIPT_DIR/index.html" "$DIST_DIR/index.html"
+cp "$ROOT_DIR/diagram/compile.js" "$PKG_DIR/compile.js"
+cp "$SCRIPT_DIR/emd-loader.js" "$PKG_DIR/emd-loader.js"
+mkdir -p "$DIST_DIR/emd"
+cp "$SCRIPT_DIR/emd/index.html" "$DIST_DIR/emd/index.html"
+cp "$SCRIPT_DIR/emd/agent.md" "$DIST_DIR/emd/agent.md"
 
 if command -v node >/dev/null 2>&1; then
   TODO_EMD="$SCRIPT_DIR/examples/todo-app.emd.md"
   UNCONF_EMD="$ROOT_DIR/projects/unconference-organizer/EMD.md"
   if [ -f "$TODO_EMD" ]; then
-    echo "==> Generating examples/todo.events.json..."
+    echo "==> Generating examples/todo.events.json and copying todo-app.emd.md..."
+    cp "$TODO_EMD" "$EXAMPLES_DIR/todo-app.emd.md"
     (
       cd "$ROOT_DIR"
       node -e "const fs=require('fs'),c=require('./diagram/compile.js');fs.writeFileSync(process.argv[1], JSON.stringify(c.emdToEvents(fs.readFileSync(process.argv[2],'utf8'))));" \
@@ -67,8 +73,8 @@ fi
 
 if command -v gzip >/dev/null 2>&1; then
   echo "==> Pre-compressing static assets (.gz) for nginx gzip_static..."
-  gzip -9 -k -f "$PKG_DIR/emd_web_bg.wasm" "$PKG_DIR/emd_web.js" "$EXAMPLES_DIR"/*.events.json 2>/dev/null || true
+  gzip -9 -k -f "$PKG_DIR/emd_web_bg.wasm" "$PKG_DIR/emd_web.js" "$PKG_DIR/compile.js" "$PKG_DIR/emd-loader.js" "$EXAMPLES_DIR"/*.events.json "$EXAMPLES_DIR"/*.emd.md 2>/dev/null || true
 fi
 
 echo "==> Built static bundle in $DIST_DIR:"
-ls -lh "$DIST_DIR" "$EXAMPLES_DIR" "$PKG_DIR"
+ls -lh "$DIST_DIR" "$DIST_DIR/emd" "$EXAMPLES_DIR" "$PKG_DIR"

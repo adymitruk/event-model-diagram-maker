@@ -111,6 +111,7 @@ pub struct BoardLaunchOptions {
     pub store_label: Option<String>,
     pub mcp_url: Option<String>,
     pub web_storage_key: Option<String>,
+    pub emd_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +170,7 @@ pub struct EmdBoardView {
     clipped_ends_cue: bool,
     hover_delay_ms: u32,
     modules: ModuleRegistry,
+    emd_only: bool,
     editing: bool,
     inline_edit: Option<InlineEdit>,
     connect_picker_card_id: Option<String>,
@@ -255,7 +257,14 @@ impl EmdBoardView {
             opts.store_label.unwrap_or_else(|| "browser storage".to_string()),
         );
 
-        let modules = ModuleRegistry::discover_and_load(opts.modules_dir.as_deref());
+        let mut modules = ModuleRegistry::discover_and_load(opts.modules_dir.as_deref());
+        if opts.emd_only {
+            for m in &mut modules.modules {
+                if matches!(m.id.as_str(), "edit" | "ai" | "mcp") {
+                    m.enabled = false;
+                }
+            }
+        }
         let cursor = history.active_log().len();
         let state = history.active_log().current_state().clone();
         let config = LayoutConfig::default();
@@ -290,8 +299,10 @@ impl EmdBoardView {
         let mcp_connected_last = mcp_bridge.as_ref().is_some_and(|b| b.is_connected());
         let has_mcp_target = mcp_url.as_deref().is_some_and(|s| !s.trim().is_empty())
             || mcp_bridge.is_some();
-        let initial_editing =
-            (cursor == 0 || state.slices == 0) && modules.is_enabled("edit") && !has_mcp_target;
+        let initial_editing = !opts.emd_only
+            && (cursor == 0 || state.slices == 0)
+            && modules.is_enabled("edit")
+            && !has_mcp_target;
 
         #[cfg(target_arch = "wasm32")]
         let initial_theme = match crate::web_io::storage_get("emd:v2:theme").as_deref() {
@@ -358,6 +369,7 @@ impl EmdBoardView {
             clipped_ends_cue: true,
             hover_delay_ms: 0,
             modules,
+            emd_only: opts.emd_only,
             editing: initial_editing,
             inline_edit: None,
             connect_picker_card_id: None,
@@ -461,8 +473,10 @@ impl EmdBoardView {
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
             || self.mcp_bridge.is_some();
-        self.editing =
-            (self.cursor == 0 || self.state.slices == 0) && self.modules.is_enabled("edit") && !has_mcp;
+        self.editing = !self.emd_only
+            && (self.cursor == 0 || self.state.slices == 0)
+            && self.modules.is_enabled("edit")
+            && !has_mcp;
         self.persist_web_history();
         self.recompute_layout();
         cx.notify();
@@ -486,7 +500,7 @@ impl EmdBoardView {
                     }
                 }
                 crate::web_io::WebCommand::SetEditing(on) => {
-                    self.editing = on && self.modules.is_enabled("edit");
+                    self.editing = !self.emd_only && on && self.modules.is_enabled("edit");
                     if !self.editing {
                         self.commit_inline_edit(cx);
                         self.connect_picker_card_id = None;
@@ -6782,12 +6796,16 @@ impl EmdBoardView {
                     clipped_ends_cue: self.clipped_ends_cue,
                     hover_delay_ms: self.hover_delay_ms,
                     native_export_enabled,
-                    web_studio_enabled: cfg!(target_arch = "wasm32"),
+                    web_studio_enabled: cfg!(target_arch = "wasm32") && !self.emd_only,
                     edit_enabled: self.modules.is_enabled("edit"),
                     export_enabled: self.modules.is_enabled("export"),
                     viewport_h: self.viewport_h + self.header_offset_y(),
                     mcp_connected,
-                    modules: self.modules.modules.clone(),
+                    modules: if self.emd_only {
+                        Vec::new()
+                    } else {
+                        self.modules.modules.clone()
+                    },
                 },
                 cx,
                 |this, act, window, cx| {

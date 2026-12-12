@@ -20,6 +20,7 @@ mod web_mount {
         label: Option<String>,
         storage_key: Option<String>,
         mcp_url: Option<String>,
+        emd_only: Option<bool>,
     ) -> Result<(), JsValue> {
         console_error_panic_hook::set_once();
         gpui_kit::web::init_logging();
@@ -27,6 +28,7 @@ mod web_mount {
         let initial_history = parse_history_json(events_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid events JSON: {e}")))?;
 
+        let emd_only = emd_only.unwrap_or(false);
         let platform = gpui_kit::web::WebPlatform::new(false);
         let opts = BoardLaunchOptions {
             initial_events: Vec::new(),
@@ -34,8 +36,17 @@ mod web_mount {
             store_dir: None,
             modules_dir: None,
             store_label: label.or_else(|| Some("browser storage".to_string())),
-            mcp_url: mcp_url.filter(|s| !s.trim().is_empty()),
-            web_storage_key: storage_key.filter(|s| !s.trim().is_empty()),
+            mcp_url: if emd_only {
+                None
+            } else {
+                mcp_url.filter(|s| !s.trim().is_empty())
+            },
+            web_storage_key: if emd_only {
+                None
+            } else {
+                storage_key.filter(|s| !s.trim().is_empty())
+            },
+            emd_only,
         };
 
         Application::with_platform(Rc::new(platform)).run(move |cx| {

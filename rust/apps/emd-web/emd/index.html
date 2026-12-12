@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EMD Viewer — eventmodeling.ai</title>
+  <meta name="description" content="Zero-clutter Event Model Diagram (EMD) viewer powered by Rust + WebAssembly. Pass #emd-gz=..., #emd=..., or ?url=... directly from an agent or CLI.">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #111827;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: rgba(37, 99, 235, 0.12);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.12);
+      --panel: #ffffff;
+      --panel-alt: #f8fafc;
+      --border: #e5e7eb;
+      --shadow: 0 22px 54px rgba(15, 23, 42, 0.22);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --fg: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #3b82f6;
+        --accent-hover: #60a5fa;
+        --accent-soft: rgba(59, 130, 246, 0.18);
+        --danger: #f87171;
+        --danger-soft: rgba(248, 113, 113, 0.16);
+        --panel: #111827;
+        --panel-alt: #1e293b;
+        --border: #334155;
+        --shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    #emd-boot {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: var(--bg);
+      z-index: 9999;
+      padding: 24px;
+      text-align: center;
+      transition: opacity 0.18s ease;
+    }
+    #emd-boot.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .emd-spinner {
+      width: 30px;
+      height: 30px;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: emd-spin 0.8s linear infinite;
+    }
+    @keyframes emd-spin { to { transform: rotate(360deg); } }
+    #emd-boot-title { font-size: 16px; font-weight: 600; }
+    #emd-boot-sub { font-size: 13px; color: var(--muted); max-width: 480px; line-height: 1.45; }
+
+    #emd-drop-overlay {
+      position: fixed;
+      inset: 16px;
+      border: 2px dashed var(--accent);
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--panel) 88%, transparent);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      font-weight: 600;
+      z-index: 10000;
+      pointer-events: none;
+    }
+    #emd-drop-overlay.active { display: flex; }
+
+    /* Error banner when URL/payload decoding fails */
+    #emd-error-banner {
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(640px, calc(100vw - 28px));
+      display: none;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--danger);
+      box-shadow: var(--shadow);
+      z-index: 9500;
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    #emd-error-banner.open { display: flex; }
+    .emd-err-title { font-weight: 700; color: var(--danger); margin-bottom: 2px; }
+    .emd-err-msg { color: var(--fg); word-break: break-word; }
+    .emd-err-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+    /* Non-blocking floating EMD Viewer Loader (shown when opened without payload) */
+    #emd-viewer-loader {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 9000;
+      pointer-events: none;
+    }
+    #emd-viewer-loader.open { display: flex; }
+    .emd-loader-card {
+      pointer-events: auto;
+      width: min(610px, 100%);
+      max-height: calc(100vh - 36px);
+      overflow-y: auto;
+      background: color-mix(in srgb, var(--panel) 96%, transparent);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      padding: 20px 22px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .emd-loader-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .emd-badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-bottom: 6px;
+    }
+    .emd-title { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+    .emd-desc { margin: 4px 0 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
+    .emd-close {
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--fg);
+      border-radius: 8px;
+      width: 30px;
+      height: 30px;
+      cursor: pointer;
+      font-size: 15px;
+      line-height: 1;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .emd-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .emd-input {
+      flex: 1 1 260px;
+      min-width: 0;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--fg);
+      font: 12.5px/1.35 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .emd-textarea {
+      width: 100%;
+      min-height: 128px;
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--fg);
+      resize: vertical;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .emd-btn {
+      padding: 8px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--fg);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .emd-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .emd-btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .emd-btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #ffffff; }
+    .emd-cli-box {
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--muted);
+    }
+    .emd-cli-code {
+      display: block;
+      margin-top: 5px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: color-mix(in srgb, var(--bg) 75%, transparent);
+      border: 1px solid var(--border);
+      color: var(--fg);
+      font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .emd-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .emd-links { display: flex; gap: 12px; }
+    .emd-links a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .emd-links a:hover { text-decoration: underline; }
+    .emd-section-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: -6px;
+    }
+  </style>
+</head>
+<body>
+  <div id="emd-boot">
+    <div class="emd-spinner" aria-hidden="true"></div>
+    <div id="emd-boot-title">Loading EMD Viewer…</div>
+    <div id="emd-boot-sub">Compiling Event Model Diagram client-side with Rust + WebAssembly.</div>
+  </div>
+
+  <div id="emd-drop-overlay">Drop an EMD file (.emd.md, .md, .events.json, .emd.html)</div>
+
+  <div id="emd-error-banner" role="alert">
+    <div>
+      <div class="emd-err-title">Could not load Event Model</div>
+      <div id="emd-err-msg" class="emd-err-msg"></div>
+    </div>
+    <div class="emd-err-actions">
+      <button type="button" id="emd-err-open-loader" class="emd-btn">Open Loader</button>
+      <button type="button" id="emd-err-dismiss" class="emd-btn">Dismiss</button>
+    </div>
+  </div>
+
+  <div id="emd-viewer-loader" aria-modal="false" role="dialog" aria-label="Load Event Model Diagram">
+    <div class="emd-loader-card">
+      <div class="emd-loader-head">
+        <div>
+          <span class="emd-badge">EMD Viewer · Read &amp; Inspect</span>
+          <h1 class="emd-title">Display an Event Model Diagram</h1>
+          <p class="emd-desc">Clean viewer without Edit, AI Chat, or MCP clutter. Load a model from a URL payload, file, or raw <code>EMD.md</code> Markdown.</p>
+        </div>
+        <button type="button" id="emd-loader-close" class="emd-close" title="Dismiss" aria-label="Dismiss">&times;</button>
+      </div>
+
+      <div class="emd-row">
+        <button type="button" id="emd-open-file-btn" class="emd-btn primary">Open EMD File (.md / .json / .html)</button>
+        <input type="text" id="emd-url-input" class="emd-input" placeholder="https://example.com/EMD.md or http://127.0.0.1:8080/EMD.md">
+        <button type="button" id="emd-load-url-btn" class="emd-btn">Load URL</button>
+      </div>
+
+      <div class="emd-section-label">Paste EMD.md (or events JSON / .emd.html)</div>
+      <textarea id="emd-paste-input" class="emd-textarea" placeholder="# EMD: Todo App&#10;&#10;**USRs:** Owner&#10;**SVCs:** Todos&#10;..."></textarea>
+      <div class="emd-row">
+        <button type="button" id="emd-display-paste-btn" class="emd-btn primary">Display EMD</button>
+        <button type="button" id="emd-copy-link-btn" class="emd-btn">Copy Shareable #emd-gz Link</button>
+        <span id="emd-share-status" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+
+      <div class="emd-cli-box">
+        <div class="emd-row" style="justify-content:space-between;">
+          <span><strong>For Agents / Hermes CLI</strong> — turn any <code>EMD.md</code> into a direct viewable link (no server or CORS needed):</span>
+          <button type="button" id="emd-copy-cli-btn" class="emd-btn" style="padding:4px 9px;font-size:11.5px;">Copy Command</button>
+        </div>
+        <code id="emd-cli-cmd" class="emd-cli-code">echo "https://eventmodeling.ai/emd/#emd-gz=$(gzip -c EMD.md | base64 -w0 | tr '+/' '-_' | tr -d '=')"</code>
+      </div>
+
+      <div class="emd-footer">
+        <span>Drag &amp; drop an <code>.emd.md</code> file anywhere at any time</span>
+        <div class="emd-links">
+          <a href="./agent.md">Agent URL Guide</a>
+          <a href="../">Open Full Studio</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <input id="emd-file-input" type="file" accept=".md,.emd,.emd.md,.json,.html" hidden>
+
+  <script src="../pkg/compile.js"></script>
+  <script src="../pkg/emd-loader.js"></script>
+  <script type="module">
+    import init, { mount_emd_editor, load_board_json } from "../pkg/emd_web.js";
+
+    const bootEl = document.getElementById("emd-boot");
+    const bootTitle = document.getElementById("emd-boot-title");
+    const bootSub = document.getElementById("emd-boot-sub");
+    const bootSpinner = bootEl.querySelector(".emd-spinner");
+    const dropOverlay = document.getElementById("emd-drop-overlay");
+    const loaderEl = document.getElementById("emd-viewer-loader");
+    const loaderCard = loaderEl.querySelector(".emd-loader-card");
+    const fileInput = document.getElementById("emd-file-input");
+    const urlInput = document.getElementById("emd-url-input");
+    const pasteInput = document.getElementById("emd-paste-input");
+    const shareStatus = document.getElementById("emd-share-status");
+    const errBanner = document.getElementById("emd-error-banner");
+    const errMsgEl = document.getElementById("emd-err-msg");
+
+    function hasWebGpuOrWebGl2() {
+      if (navigator.gpu) return true;
+      try {
+        const c = document.createElement("canvas");
+        return Boolean(c.getContext("webgl2"));
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function showBootError(title, details) {
+      if (bootSpinner) bootSpinner.style.display = "none";
+      bootTitle.textContent = title;
+      bootSub.textContent = details;
+    }
+
+    function showErrorBanner(message) {
+      errMsgEl.textContent = message;
+      errBanner.classList.add("open");
+    }
+
+    function hideErrorBanner() {
+      errBanner.classList.remove("open");
+    }
+
+    function showLoader() {
+      loaderEl.classList.add("open");
+    }
+
+    function hideLoader() {
+      loaderEl.classList.remove("open");
+    }
+
+    function applyParsedBoard(parsed, opts) {
+      hideErrorBanner();
+      hideLoader();
+      if (parsed && parsed.title) {
+        document.title = `${parsed.title} — EMD Viewer`;
+      }
+      load_board_json(parsed.json);
+      if (opts && opts.updateHash) {
+        window.history.replaceState(null, "", opts.updateHash);
+      }
+    }
+
+    async function loadFromUrlText(rawUrl) {
+      const target = String(rawUrl || "").trim();
+      if (!target) return;
+      const nextHref = `${window.location.pathname}?url=${encodeURIComponent(target)}`;
+      window.history.replaceState(null, "", nextHref);
+      try {
+        const payload = await window.emdLoader.decodePayloadFromLocation({
+          href: window.location.href,
+          search: `?url=${encodeURIComponent(target)}`,
+          hash: "",
+        });
+        if (payload) {
+          applyParsedBoard(payload);
+        }
+      } catch (err) {
+        showErrorBanner(err && err.message ? err.message : String(err));
+      }
+    }
+
+    function wireInteractions() {
+      document.getElementById("emd-loader-close").addEventListener("click", () => hideLoader());
+      document.getElementById("emd-err-dismiss").addEventListener("click", () => hideErrorBanner());
+      document.getElementById("emd-err-open-loader").addEventListener("click", () => {
+        hideErrorBanner();
+        showLoader();
+      });
+
+      document.getElementById("emd-open-file-btn").addEventListener("click", () => {
+        fileInput.value = "";
+        fileInput.click();
+      });
+      fileInput.addEventListener("change", async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsed = window.emdLoader.parseEmdInput(text);
+          if (!parsed.title) parsed.title = file.name;
+          applyParsedBoard(parsed);
+        } catch (err) {
+          showErrorBanner(err && err.message ? err.message : String(err));
+        }
+      });
+
+      document.getElementById("emd-load-url-btn").addEventListener("click", () => {
+        loadFromUrlText(urlInput.value);
+      });
+      urlInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          loadFromUrlText(urlInput.value);
+        }
+      });
+
+      document.getElementById("emd-display-paste-btn").addEventListener("click", () => {
+        try {
+          const parsed = window.emdLoader.parseEmdInput(pasteInput.value);
+          applyParsedBoard(parsed);
+        } catch (err) {
+          showErrorBanner(err && err.message ? err.message : String(err));
+        }
+      });
+
+      document.getElementById("emd-copy-link-btn").addEventListener("click", async () => {
+        try {
+          const text = pasteInput.value.trim();
+          const parsed = window.emdLoader.parseEmdInput(text);
+          const hash = parsed.format === "emd"
+            ? await window.emdLoader.encodeEmdGzHash(text)
+            : await window.emdLoader.encodeEventsGzHash(parsed.json);
+          const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
+          applyParsedBoard(parsed, { updateHash: hash });
+          try {
+            await navigator.clipboard.writeText(shareUrl);
+            shareStatus.textContent = `Copied (${shareUrl.length} chars)`;
+          } catch (_) {
+            shareStatus.textContent = "URL updated in address bar";
+          }
+        } catch (err) {
+          showErrorBanner(err && err.message ? err.message : String(err));
+        }
+      });
+
+      document.getElementById("emd-copy-cli-btn").addEventListener("click", async () => {
+        const cmd = document.getElementById("emd-cli-cmd").textContent.trim();
+        try {
+          await navigator.clipboard.writeText(cmd);
+        } catch (_) {}
+      });
+
+      window.addEventListener("pointerdown", (ev) => {
+        if (!loaderEl.classList.contains("open")) return;
+        if (loaderCard && loaderCard.contains(ev.target)) return;
+        hideLoader();
+      }, true);
+
+      window.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          if (errBanner.classList.contains("open")) hideErrorBanner();
+          else if (loaderEl.classList.contains("open")) hideLoader();
+        }
+      });
+
+      window.addEventListener("hashchange", async () => {
+        if (!window.location.hash || window.location.hash.length <= 1) return;
+        try {
+          const payload = await window.emdLoader.decodePayloadFromLocation({
+            href: window.location.href,
+            search: "",
+            hash: window.location.hash,
+          });
+          if (payload) applyParsedBoard(payload);
+        } catch (err) {
+          showErrorBanner(err && err.message ? err.message : String(err));
+        }
+      });
+
+      let depth = 0;
+      window.addEventListener("dragenter", (ev) => {
+        if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes("Files")) return;
+        ev.preventDefault();
+        depth += 1;
+        dropOverlay.classList.add("active");
+      });
+      window.addEventListener("dragover", (ev) => {
+        if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes("Files")) return;
+        ev.preventDefault();
+      });
+      window.addEventListener("dragleave", () => {
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) dropOverlay.classList.remove("active");
+      });
+      window.addEventListener("drop", async (ev) => {
+        ev.preventDefault();
+        depth = 0;
+        dropOverlay.classList.remove("active");
+        const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsed = window.emdLoader.parseEmdInput(text);
+          if (!parsed.title) parsed.title = file.name;
+          applyParsedBoard(parsed);
+        } catch (err) {
+          showErrorBanner(err && err.message ? err.message : String(err));
+        }
+      });
+    }
+
+    async function boot() {
+      if (!hasWebGpuOrWebGl2()) {
+        showBootError(
+          "WebGPU or WebGL2 is required",
+          "This Rust + WASM EMD Viewer renders via WebGPU/WebGL2. Please enable hardware acceleration or use a modern browser."
+        );
+        return;
+      }
+
+      wireInteractions();
+
+      let payload = null;
+      let loadErr = null;
+      try {
+        const [ , decoded ] = await Promise.all([
+          init(),
+          window.emdLoader.decodePayloadFromLocation(window.location).catch((e) => {
+            loadErr = e;
+            return null;
+          }),
+        ]);
+        payload = decoded;
+
+        const initialJson = payload ? payload.json : "[]";
+        const initialLabel = payload ? payload.label : "EMD Viewer";
+        if (payload && payload.title) {
+          document.title = `${payload.title} — EMD Viewer`;
+        }
+
+        mount_emd_editor(initialJson, initialLabel, null, null, true);
+
+        requestAnimationFrame(() => {
+          bootEl.classList.add("hidden");
+          setTimeout(() => bootEl.remove(), 220);
+        });
+
+        if (loadErr) {
+          showErrorBanner(loadErr && loadErr.message ? loadErr.message : String(loadErr));
+        } else if (!payload) {
+          showLoader();
+        }
+      } catch (err) {
+        console.error("Failed to boot EMD Viewer:", err);
+        showBootError(
+          "Failed to start EMD Viewer",
+          String(err && err.message ? err.message : err)
+        );
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>

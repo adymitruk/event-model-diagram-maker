@@ -1,0 +1,313 @@
+/**
+ * Shared EMD payload encoder/decoder for eventmodeling.ai and /emd/.
+ * Supports:
+ *   - Raw EMD.md Markdown (via window.emdCompile / diagram/compile.js)
+ *   - Events / History JSON ([...], { events }, { heads })
+ *   - Standalone .emd.html (<script id="emd-events">)
+ *   - URL hash / query payloads: #emd-gz=, #events-gz=, #emd=, #events=, ?url=
+ *
+ * Dual-mode: browser global (`window.emdLoader`) and Node.js (`module.exports`).
+ */
+(function (rootScope) {
+  function resolveCompileApi(explicit) {
+    if (explicit && typeof explicit.emdToEvents === "function") return explicit;
+    if (typeof window !== "undefined" && window.emdCompile && typeof window.emdCompile.emdToEvents === "function") {
+      return window.emdCompile;
+    }
+    if (rootScope && rootScope.emdCompile && typeof rootScope.emdCompile.emdToEvents === "function") {
+      return rootScope.emdCompile;
+    }
+    if (typeof require === "function") {
+      return require("../../../diagram/compile.js");
+    }
+    throw new Error("EMD compiler (compile.js) is not loaded");
+  }
+
+  function bytesToBase64Url(bytes) {
+    let b64;
+    if (typeof Buffer !== "undefined" && Buffer.from) {
+      b64 = Buffer.from(bytes).toString("base64");
+    } else {
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        const sub = bytes.subarray(i, Math.min(i + chunk, bytes.length));
+        binary += String.fromCharCode.apply(null, sub);
+      }
+      b64 = btoa(binary);
+    }
+    return b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  function base64UrlToBytes(input) {
+    const cleaned = String(input || "")
+      .trim()
+      .replace(/-/g, "+")
+      .replace(/_/g, "/")
+      .replace(/\s+/g, "");
+    if (!cleaned) return new Uint8Array(0);
+    const padLen = (4 - (cleaned.length % 4)) % 4;
+    const padded = cleaned + "=".repeat(padLen);
+    if (typeof Buffer !== "undefined" && Buffer.from) {
+      return new Uint8Array(Buffer.from(padded, "base64"));
+    }
+    const binary = atob(padded);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  }
+
+  async function runStreamTransform(bytes, StreamCtor) {
+    const stream = new StreamCtor("gzip");
+    const readPromise = new Response(stream.readable).arrayBuffer();
+    const writer = stream.writable.getWriter();
+    const writePromise = writer.write(bytes).then(() => writer.close());
+    const [, buf] = await Promise.all([writePromise, readPromise]);
+    return new Uint8Array(buf);
+  }
+
+  async function gzipBytes(bytes) {
+    if (typeof CompressionStream !== "undefined") {
+      return await runStreamTransform(bytes, CompressionStream);
+    }
+    if (typeof require === "function") {
+      const zlib = require("node:zlib");
+      return new Uint8Array(zlib.gzipSync(bytes));
+    }
+    throw new Error("Browser does not support gzip CompressionStream");
+  }
+
+  async function gunzipBytes(bytes) {
+    if (typeof DecompressionStream !== "undefined") {
+      return await runStreamTransform(bytes, DecompressionStream);
+    }
+    if (typeof require === "function") {
+      const zlib = require("node:zlib");
+      return new Uint8Array(zlib.gunzipSync(bytes));
+    }
+    throw new Error("Browser does not support gzip DecompressionStream");
+  }
+
+  function utf8ToBytes(text) {
+    return new TextEncoder().encode(String(text || ""));
+  }
+
+  function bytesToUtf8(bytes) {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  }
+
+  function titleFromParsedJson(parsed) {
+    if (!parsed) return "";
+    if (typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.title === "string") {
+      return parsed.title.trim();
+    }
+    const events = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed.events)
+        ? parsed.events
+        : Array.isArray(parsed.heads) && parsed.heads[0] && Array.isArray(parsed.heads[0].events)
+          ? parsed.heads[0].events
+          : [];
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (ev && ev.type === "BoardTitleSet" && typeof ev.title === "string") {
+        return ev.title.trim();
+      }
+    }
+    return "";
+  }
+
+  function isValidBoardJson(parsed) {
+    return Boolean(
+      Array.isArray(parsed) ||
+        (parsed && typeof parsed === "object" && (Array.isArray(parsed.events) || Array.isArray(parsed.heads)))
+    );
+  }
+
+  function parseEmdInput(rawText, compileApi) {
+    const cleaned = String(rawText || "").replace(/^\uFEFF/, "").trim();
+    if (!cleaned) {
+      throw new Error("Empty EMD input");
+    }
+
+    if (cleaned.startsWith("[") || cleaned.startsWith("{")) {
+      const parsed = JSON.parse(cleaned);
+      if (!isValidBoardJson(parsed)) {
+        throw new Error("Unsupported JSON board format (expected events array or v2 history JSON)");
+      }
+      return {
+        json: JSON.stringify(parsed),
+        format: "events",
+        title: titleFromParsedJson(parsed),
+      };
+    }
+
+    const htmlMatch = cleaned.match(/<script[^>]*\bid=["']emd-events["'][^>]*>([\s\S]*?)<\/script>/i);
+    if (htmlMatch) {
+      const parsed = JSON.parse(htmlMatch[1].trim());
+      if (!isValidBoardJson(parsed)) {
+        throw new Error("Embedded #emd-events JSON in HTML is invalid");
+      }
+      return {
+        json: JSON.stringify(parsed),
+        format: "html",
+        title: titleFromParsedJson(parsed),
+      };
+    }
+
+    const compiler = resolveCompileApi(compileApi);
+    const events = compiler.emdToEvents(cleaned);
+    if (!Array.isArray(events) || events.length === 0) {
+      throw new Error("Could not parse any Event Model elements from Markdown input");
+    }
+    return {
+      json: JSON.stringify(events),
+      format: "emd",
+      title: titleFromParsedJson(events),
+    };
+  }
+
+  async function encodeEmdGzHash(markdown) {
+    const gz = await gzipBytes(utf8ToBytes(String(markdown || "")));
+    return `#emd-gz=${bytesToBase64Url(gz)}`;
+  }
+
+  async function encodeEventsGzHash(jsonText) {
+    const gz = await gzipBytes(utf8ToBytes(String(jsonText || "")));
+    return `#events-gz=${bytesToBase64Url(gz)}`;
+  }
+
+  function decodeRawOrBase64Url(raw, looksPlainFn) {
+    const s = String(raw || "");
+    if (looksPlainFn(s)) return s;
+    try {
+      const decoded = bytesToUtf8(base64UrlToBytes(s));
+      if (decoded.trim()) return decoded;
+    } catch (_) {}
+    return s;
+  }
+
+  async function decodePayloadFromLocation(loc, opts) {
+    const options = opts || {};
+    const hash = String((loc && loc.hash) || "");
+    const search = String((loc && loc.search) || "");
+    const hashParams = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash);
+    const searchParams = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+    const getParam = (k) => {
+      const hv = hashParams.get(k);
+      if (hv !== null && hv !== "") return hv;
+      const sv = searchParams.get(k);
+      if (sv !== null && sv !== "") return sv;
+      return null;
+    };
+
+    const customLabel = getParam("label");
+    const emdGz = getParam("emd-gz") || getParam("emd_gz");
+    if (emdGz) {
+      const md = bytesToUtf8(await gunzipBytes(base64UrlToBytes(emdGz)));
+      const parsed = parseEmdInput(md, options.compileApi);
+      return {
+        ...parsed,
+        source: "hash:emd-gz",
+        rawText: md,
+        label: customLabel || parsed.title || "EMD link",
+      };
+    }
+
+    const eventsGz = getParam("events-gz") || getParam("events_gz");
+    if (eventsGz) {
+      const jsonText = bytesToUtf8(await gunzipBytes(base64UrlToBytes(eventsGz)));
+      const parsed = parseEmdInput(jsonText, options.compileApi);
+      return {
+        ...parsed,
+        source: "hash:events-gz",
+        rawText: jsonText,
+        label: customLabel || parsed.title || "Events link",
+      };
+    }
+
+    const emdRaw = getParam("emd");
+    if (emdRaw) {
+      const md = decodeRawOrBase64Url(emdRaw, (s) => /(^|\n)\s*#\s+EMD:|^\s*#|\*\*USRs:/i.test(s));
+      const parsed = parseEmdInput(md, options.compileApi);
+      return {
+        ...parsed,
+        source: "hash:emd",
+        rawText: md,
+        label: customLabel || parsed.title || "EMD link",
+      };
+    }
+
+    const eventsRaw = getParam("events");
+    if (eventsRaw) {
+      const jsonText = decodeRawOrBase64Url(eventsRaw, (s) => {
+        const t = s.trim();
+        return t.startsWith("[") || t.startsWith("{");
+      });
+      const parsed = parseEmdInput(jsonText, options.compileApi);
+      return {
+        ...parsed,
+        source: "hash:events",
+        rawText: jsonText,
+        label: customLabel || parsed.title || "Events link",
+      };
+    }
+
+    const remoteUrl = getParam("url");
+    if (remoteUrl) {
+      const trimmedUrl = remoteUrl.trim();
+      const baseHref = (loc && loc.href) || "http://localhost/";
+      const resolved = new URL(trimmedUrl, baseHref);
+      if (!["http:", "https:"].includes(resolved.protocol)) {
+        throw new Error(`Unsupported URL protocol "${resolved.protocol}" for ?url= (only http and https are allowed)`);
+      }
+      const fetchFn = options.fetchImpl || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
+      if (!fetchFn) {
+        throw new Error("fetch() is unavailable in this environment");
+      }
+      let resp;
+      try {
+        resp = await fetchFn(resolved.href, { cache: "no-cache" });
+      } catch (err) {
+        const msg = err && err.message ? err.message : String(err);
+        throw new Error(
+          `Could not fetch EMD from ${resolved.href}: ${msg}. If loading from another origin or local server, enable Access-Control-Allow-Origin: * or encode the file into #emd-gz=.`
+        );
+      }
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} loading EMD from ${resolved.href}`);
+      }
+      const text = await resp.text();
+      const parsed = parseEmdInput(text, options.compileApi);
+      const filePart = decodeURIComponent(resolved.pathname.split("/").filter(Boolean).pop() || "");
+      return {
+        ...parsed,
+        source: `url:${resolved.href}`,
+        rawText: text,
+        label: customLabel || parsed.title || filePart || resolved.hostname,
+      };
+    }
+
+    return null;
+  }
+
+  const api = {
+    bytesToBase64Url,
+    base64UrlToBytes,
+    gzipBytes,
+    gunzipBytes,
+    parseEmdInput,
+    encodeEmdGzHash,
+    encodeEventsGzHash,
+    decodePayloadFromLocation,
+  };
+
+  if (typeof window !== "undefined") {
+    window.emdLoader = api;
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
+})(typeof globalThis !== "undefined" ? globalThis : this);

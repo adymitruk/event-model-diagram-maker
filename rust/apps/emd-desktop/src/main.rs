@@ -113,6 +113,7 @@ fn main() {
         store_label: None,
         mcp_url: cli.mcp_url,
         web_storage_key: None,
+        emd_only: false,
     };
 
     gpui_kit::application().run(move |cx| {
