@@ -273,7 +273,7 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
     );
     let rust_html = render_state_to_board_html(state);
     assert!(rust_html.contains("has-pro-card"));
-    assert!(rust_html.contains("pro-card-gear"));
+    assert!(rust_html.contains("pro-gear-row"));
     let ref_html = std::fs::read_to_string(
         repo_root().join("projects/unconference-organizer/unconference-organizer.emd.html"),
     )

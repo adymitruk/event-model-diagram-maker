@@ -515,7 +515,12 @@ fn build_export_model(state: &BoardState) -> ExportModel {
         let mut by_slc: HashMap<usize, Vec<i32>> = HashMap::new();
         for c in &sized {
             if band_key_of(c) == b.key {
-                by_slc.entry(c.slc).or_default().push(c.h);
+                let visual_h = if c.kind == "pro" && c.has_body {
+                    c.h + 54
+                } else {
+                    c.h
+                };
+                by_slc.entry(c.slc).or_default().push(visual_h);
             }
         }
         let mut max_h = 80i32;
@@ -1737,16 +1742,30 @@ pub fn export_svg(state: &BoardState) -> String {
         else {
             continue;
         };
-        let up_flow = dst.y < src.y;
-        let sx = src.x + src.w / 2;
-        let sy = if up_flow { src.y } else { src.y + src.h };
-        let tx = dst.x + dst.w / 2;
-        let ty = if up_flow { dst.y + dst.h } else { dst.y };
-        let mid_y = (sy + ty) / 2;
-        let d = if sx == tx {
-            format!("M {sx} {sy} L {tx} {ty}")
+        let d = if dst.kind == "pro" && dst.has_body {
+            let sx = src.x + src.w / 2;
+            let sy = src.y;
+            let tx = dst.x + dst.w / 2 - 21;
+            let ty = dst.y + dst.h + 30;
+            format!("M {sx} {sy} L {sx} {ty} L {tx} {ty}")
+        } else if src.kind == "pro" && src.has_body {
+            let sx = src.x + src.w / 2 + 21;
+            let sy = src.y + src.h + 30;
+            let tx = dst.x + dst.w / 2;
+            let ty = dst.y;
+            format!("M {sx} {sy} L {tx} {sy} L {tx} {ty}")
         } else {
-            format!("M {sx} {sy} L {sx} {mid_y} L {tx} {mid_y} L {tx} {ty}")
+            let up_flow = dst.y < src.y;
+            let sx = src.x + src.w / 2;
+            let sy = if up_flow { src.y } else { src.y + src.h };
+            let tx = dst.x + dst.w / 2;
+            let ty = if up_flow { dst.y + dst.h } else { dst.y };
+            let mid_y = (sy + ty) / 2;
+            if sx == tx {
+                format!("M {sx} {sy} L {tx} {ty}")
+            } else {
+                format!("M {sx} {sy} L {sx} {mid_y} L {tx} {mid_y} L {tx} {ty}")
+            }
         };
         parts.push(format!(
             "  <path d=\"{d}\" fill=\"none\" stroke=\"#1f2937\" stroke-width=\"1.6\" marker-end=\"url(#emd-arrow)\"/>"
@@ -1794,10 +1813,11 @@ pub fn export_svg(state: &BoardState) -> String {
             ));
         }
         if c.kind == "pro" && c.has_body {
-            let gx = c.x + c.w - 28;
-            let gy = c.y + 7;
+            let cx = c.x + c.w / 2;
+            let gx = cx - 24;
+            let gy = c.y + c.h + 6;
             parts.push(format!(
-                "  <g transform=\"translate({gx},{gy}) scale(0.45)\"><path fill=\"#334155\" fill-rule=\"evenodd\" d=\"M39.10 20.51 L44.74 20.71 L44.74 27.29 L39.10 27.49 L37.14 32.21 L40.99 36.34 L36.34 40.99 L32.21 37.14 L27.49 39.10 L27.29 44.74 L20.71 44.74 L20.51 39.10 L15.79 37.14 L11.66 40.99 L7.01 36.34 L10.86 32.21 L8.90 27.49 L3.26 27.29 L3.26 20.71 L8.90 20.51 L10.86 15.79 L7.01 11.66 L11.66 7.01 L15.79 10.86 L20.51 8.90 L20.71 3.26 L27.29 3.26 L27.49 8.90 L32.21 10.86 L36.34 7.01 L40.99 11.66 L37.14 15.79 Z M24 17 A7 7 0 1 0 24 31 A7 7 0 1 0 24 17 Z\"/></g>",
+                "  <g transform=\"translate({gx},{gy})\"><path fill=\"#334155\" fill-rule=\"evenodd\" d=\"M39.10 20.51 L44.74 20.71 L44.74 27.29 L39.10 27.49 L37.14 32.21 L40.99 36.34 L36.34 40.99 L32.21 37.14 L27.49 39.10 L27.29 44.74 L20.71 44.74 L20.51 39.10 L15.79 37.14 L11.66 40.99 L7.01 36.34 L10.86 32.21 L8.90 27.49 L3.26 27.29 L3.26 20.71 L8.90 20.51 L10.86 15.79 L7.01 11.66 L11.66 7.01 L15.79 10.86 L20.51 8.90 L20.71 3.26 L27.29 3.26 L27.49 8.90 L32.21 10.86 L36.34 7.01 L40.99 11.66 L37.14 15.79 Z M24 17 A7 7 0 1 0 24 31 A7 7 0 1 0 24 17 Z\"/><line x1=\"24\" y1=\"2\" x2=\"24\" y2=\"46\" stroke=\"#ffffff\" stroke-opacity=\"0.45\" stroke-width=\"1\"/></g>",
             ));
         }
     }
@@ -1825,7 +1845,7 @@ mod tests {
     use crate::{BoardEvent, EventLog, Prop};
 
     #[test]
-    fn white_card_pro_exports_with_rect_props_and_top_right_gear() {
+    fn white_card_pro_exports_with_rect_props_and_gear_below() {
         let mut evs = vec![
             BoardEvent::BoardTitleSet {
                 title: "PRO Export".into(),
@@ -1861,7 +1881,8 @@ mod tests {
         let rich_svg = export_svg(&rich);
         assert!(rich_svg.contains("fill=\"#ffffff\""));
         assert!(rich_svg.contains("status: Paid"));
-        assert!(rich_svg.contains("scale(0.45)"));
+        assert!(!rich_svg.contains("scale(0.45)"));
         assert!(rich_svg.contains("fill-rule=\"evenodd\""));
+        assert!(rich_svg.contains("line x1=\"24\" y1=\"2\" x2=\"24\" y2=\"46\""));
     }
 }

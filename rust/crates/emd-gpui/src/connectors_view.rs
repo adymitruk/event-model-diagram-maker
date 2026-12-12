@@ -697,30 +697,6 @@ pub fn paint_pro_gear_half_dock(
     )
 }
 
-/// Paints the horizontal arrow/stem dock connecting to a data-introducing white PRO card straddling the seam.
-#[allow(clippy::too_many_arguments)]
-pub fn paint_pro_card_half_dock(
-    is_left: bool,
-    card_half_w: f32,
-    center_y_rel: f32,
-    col_cx_rel: f32,
-    tile: f32,
-    shaft_alpha: f32,
-    shaft_error: bool,
-) -> AnyElement {
-    paint_pro_dock_impl(
-        is_left,
-        0.0,
-        center_y_rel,
-        col_cx_rel,
-        Some(card_half_w),
-        tile,
-        hsla(0.0, 0.0, 0.0, 0.0),
-        shaft_alpha,
-        shaft_error,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint_pro_dock_impl(
     is_left: bool,

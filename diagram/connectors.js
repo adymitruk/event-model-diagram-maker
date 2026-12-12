@@ -3388,22 +3388,25 @@
     // elsewhere, the padlock, or Escape to release. MBA RMO time replaying is
     // separate (replay control on the title — see bindRmoReplayControls).
     emd
-      .querySelectorAll('article.scr, article.pro, article.com, article.rmo, article.evt, article.err')
+      .querySelectorAll('article.scr, article.pro, article.com, article.rmo, article.evt, article.err, .pro-dock.has-pro-card > .pro-gear-row > .gear-half')
       .forEach((el) => {
         if (el._joinHover) {
           el.removeEventListener('mouseover', el._joinHover.over);
           el.removeEventListener('mouseout', el._joinHover.out);
           el.removeEventListener('click', el._joinHover.click);
         }
+        const targetCard = el.matches('.gear-half')
+          ? (el.closest('.pro-dock')?.querySelector(':scope > article.pro') || el)
+          : el;
         const over = (e) => {
           if (emd.classList.contains('emd-editing') || focusLock() || emd._rmoReplay || hasMenuDialogOpen()) return;
-          const propEl = propTargetFromEvent(el, e.target);
+          const propEl = propTargetFromEvent(targetCard, e.target);
           if (propEl && hoverOn('values')) {
             scheduleHoverHighlight(() => highlightPropTrace(propEl));
             return;
           }
           if (hoverOn('cards')) {
-            scheduleHoverHighlight(() => highlightCard(el));
+            scheduleHoverHighlight(() => highlightCard(targetCard));
             return;
           }
           clearHoverHighlight();
@@ -3424,24 +3427,24 @@
             unlockFocus();
             return;
           }
-          const propEl = propTargetFromEvent(el, e.target);
+          const propEl = propTargetFromEvent(targetCard, e.target);
           if (propEl && hoverOn('values')) {
             e.stopPropagation();
             const start = resolvePropStart(propEl);
             lockFocus(() => highlightPropTrace(propEl), propLockLabel(propEl), {
               kind: 'prop',
               propEl,
-              startEl: start?.card || el,
+              startEl: start?.card || targetCard,
               instances: propTraceInstances(propEl),
             });
             return;
           }
           if (!hoverOn('cards')) return;
           e.stopPropagation();
-          lockFocus(() => highlightCard(el), cardLockLabel(el), {
+          lockFocus(() => highlightCard(targetCard), cardLockLabel(targetCard), {
             kind: 'card',
-            startEl: el,
-            instances: sameTitleInstances(el),
+            startEl: targetCard,
+            instances: sameTitleInstances(targetCard),
           });
         };
         el._joinHover = { over, out, click };
@@ -3826,6 +3829,9 @@
       });
       emd.querySelectorAll('.board > .cell.uba .pro-dock.has-pro-card').forEach((dock) => {
         dock.style.minHeight = '';
+        dock.querySelectorAll('.pro-card-ghost').forEach((ghost) => {
+          ghost.style.height = '';
+        });
         dock.querySelectorAll('.pro-route-left, .pro-route-right').forEach((route) => {
           route.style.top = '';
           route.style.bottom = '';
@@ -3886,20 +3892,17 @@
                 : emd.querySelector(`.pro-dock-left[data-pro-pair="${escCss(pairVal)}"]`);
               const proCard = leftDock ? leftDock.querySelector('.pro-card') : null;
               if (leftDock && proCard) {
-                const lRect = leftDock.getBoundingClientRect();
+                const cr = proCard.getBoundingClientRect();
                 if (!isLeft) {
+                  const ghost = dock.querySelector('.pro-card-ghost');
+                  if (ghost) ghost.style.height = Math.round(cr.height) + 'px';
+                  const lRect = leftDock.getBoundingClientRect();
                   dock.style.minHeight = Math.ceil(lRect.height) + 'px';
                 }
                 const dr = dock.getBoundingClientRect();
-                const cr = proCard.getBoundingClientRect();
-                const midY = (cr.top + cr.height / 2) - dr.top - TILE / 2;
-                route.style.top = Math.round(midY) + 'px';
-                route.style.bottom = 'auto';
                 if (isLeft) {
                   if (arrRect) route.style.left = Math.round(arrRect.left - dr.left) + 'px';
-                  route.style.right = Math.round(dr.right - cr.left) + 'px';
                 } else {
-                  route.style.left = Math.round(cr.right - dr.left) + 'px';
                   if (arrRect) route.style.right = Math.round(dr.right - arrRect.right) + 'px';
                 }
               }

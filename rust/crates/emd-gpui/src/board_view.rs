@@ -8,8 +8,7 @@ use crate::ai_chat::{
 use crate::connectors_view::{
     HighlightFilter, PortShaft, paint_band_canvas, paint_burger_icon, paint_export_icon,
     paint_flex_scrub_canvas, paint_pin_icon, paint_ports_gap_fixed, paint_ports_gap_flex,
-    paint_pro_card_half_dock, paint_pro_gear_full, paint_pro_gear_half_dock,
-    paint_vertical_riser, paint_wfl_arrow,
+    paint_pro_gear_full, paint_pro_gear_half_dock, paint_vertical_riser, paint_wfl_arrow,
 };
 use crate::inline_edit::{
     EditTarget, InlineCardAction, InlineEdit, append_wire_node, apply_wire_slot_edit,
@@ -2936,6 +2935,7 @@ impl EmdBoardView {
                 border_subtle().into()
             })
             .shadow_sm()
+            .when(self.hover_card_raw == Some(card_idx), |d| d.shadow_lg())
             .opacity(opacity)
             .overflow_hidden()
             .on_hover(cx.listener(move |this, hovered, _window, cx| {
@@ -3307,13 +3307,14 @@ impl EmdBoardView {
                             .flex()
                             .flex_col()
                             .gap(px(4.0 * s_scale))
+                            .children(body_nodes)
                             .child(
                                 div()
+                                    .pt(px(2.0 * s_scale))
                                     .flex()
-                                    .justify_end()
-                                    .child(paint_pro_gear_full(18.0 * s_scale, gear_col)),
-                            )
-                            .children(body_nodes),
+                                    .justify_center()
+                                    .child(paint_pro_gear_full(26.0 * s_scale, gear_col)),
+                            ),
                     );
                 }
             } else if card.props.is_empty() {
@@ -3378,13 +3379,14 @@ impl EmdBoardView {
                         .flex()
                         .flex_col()
                         .gap(px(4.0 * s_scale))
+                        .children(body_nodes)
                         .child(
                             div()
+                                .pt(px(2.0 * s_scale))
                                 .flex()
-                                .justify_end()
-                                .child(paint_pro_gear_full(18.0 * s_scale, gear_col)),
-                        )
-                        .children(body_nodes),
+                                .justify_center()
+                                .child(paint_pro_gear_full(26.0 * s_scale, gear_col)),
+                        ),
                 );
             }
         } else if card.kind == "scr" {
@@ -3696,10 +3698,42 @@ impl EmdBoardView {
         };
 
         // UBA rows for visible slices only: interleaved rows share vertical space below each
-        // top-aligned UI down to `upper_conn_y`. Render stems & PRO docks behind active SCRs.
+        // top-aligned UI down to `upper_conn_y`. Render stems & PRO docks behind active SCRs,
+        // and elevate any hovered/locked/edited SCR above overlapping sibling SCRs in the slice.
         let mut uba_pro_docks: Vec<AnyElement> = Vec::new();
-        let mut uba_cards: Vec<AnyElement> = Vec::new();
+        let mut uba_cards_base: Vec<AnyElement> = Vec::new();
+        let mut uba_cards_elevated: Vec<AnyElement> = Vec::new();
         let uba_bottom_y = self.layout.upper_conn_y;
+        let mut scr_count_by_slc: HashMap<usize, usize> = HashMap::new();
+        for c in &self.state.cards {
+            if c.band == "uba" && c.kind == "scr" && c.slc >= 1 {
+                *scr_count_by_slc.entry(c.slc).or_default() += 1;
+            }
+        }
+        let is_card_idx_elevated = |ci: usize| -> bool {
+            if self.hover_card_raw == Some(ci) {
+                return true;
+            }
+            if matches!(self.lock_target, Some(FocusTarget::Card { card_idx }) | Some(FocusTarget::Prop { card_idx, .. }) if card_idx == ci)
+            {
+                return true;
+            }
+            if let Some(cid) = self.state.cards.get(ci).map(|c| c.id.as_str())
+                && let Some(edit) = &self.inline_edit
+            {
+                return match &edit.target {
+                    EditTarget::CardTitle(t)
+                    | EditTarget::CardPropName { card_id: t, .. }
+                    | EditTarget::CardPropVal { card_id: t, .. }
+                    | EditTarget::CardColCaption { card_id: t, .. }
+                    | EditTarget::CardColHeader { card_id: t, .. }
+                    | EditTarget::CardColCell { card_id: t, .. }
+                    | EditTarget::CardWireItem { card_id: t, .. } => t == cid,
+                    _ => false,
+                };
+            }
+            false
+        };
 
         for (u_idx, usr) in self.state.usrs.iter().enumerate() {
             let Some(&uba_y) = self.layout.uba_y.get(u_idx) else {
@@ -3784,7 +3818,7 @@ impl EmdBoardView {
                     } else {
                         upper_corridor_alpha(s)
                     };
-                    let dock_el = if has_pro_card {
+                    let gear_top_offset = if has_pro_card {
                         let lp_rect = self
                             .state
                             .card_by_id
@@ -3792,28 +3826,20 @@ impl EmdBoardView {
                             .and_then(|&li| self.layout.card_rects.get(li))
                             .copied()
                             .unwrap_or_default();
-                        let card_cy = (lp_rect.y - uba_y) + lp_rect.h * 0.5;
-                        paint_pro_card_half_dock(
-                            is_left,
-                            lp_rect.w,
-                            card_cy,
-                            self.layout.col_cx(si) - col_x_start,
-                            tile,
-                            dock_shaft_alpha,
-                            dock_err,
-                        )
+                        ((lp_rect.y - uba_y) + lp_rect.h + (6.0 * s_scale).round()).round()
                     } else {
-                        paint_pro_gear_half_dock(
-                            is_left,
-                            (44.0 * s_scale).round(),
-                            (24.0 * s_scale).round(),
-                            self.layout.col_cx(si) - col_x_start,
-                            tile,
-                            gear_fill,
-                            pro_alpha.min(dock_shaft_alpha.max(pro_alpha * 0.85)),
-                            dock_err,
-                        )
+                        (28.0 * s_scale).round()
                     };
+                    let dock_el = paint_pro_gear_half_dock(
+                        is_left,
+                        (44.0 * s_scale).round(),
+                        gear_top_offset,
+                        self.layout.col_cx(si) - col_x_start,
+                        tile,
+                        gear_fill,
+                        pro_alpha.min(dock_shaft_alpha.max(pro_alpha * 0.85)),
+                        dock_err,
+                    );
                     uba_pro_docks.push(
                         div()
                             .id(("pro-half-cell", c_idx))
@@ -3822,9 +3848,8 @@ impl EmdBoardView {
                             .top(px(uba_y - oy))
                             .w(px(w))
                             .h(px(dock_h))
-                            .when(!has_pro_card, |d| {
-                                d.cursor_pointer()
-                                    .on_hover(cx.listener(move |this, hovered, _window, cx| {
+                            .cursor_pointer()
+                            .on_hover(cx.listener(move |this, hovered, _window, cx| {
                                         if this.active_replay.is_some() || this.has_menu_dialog_open() {
                                             return;
                                         }
@@ -3867,7 +3892,6 @@ impl EmdBoardView {
                                             }
                                         }),
                                     )
-                            })
                             .child(dock_el)
                             .into_any_element(),
                     );
@@ -3911,6 +3935,8 @@ impl EmdBoardView {
                     }
 
                     let cell_h = (uba_bottom_y - uba_y).max(40.0 * s_scale);
+                    let elevated = scr_count_by_slc.get(&s).copied().unwrap_or(0) > 1
+                        && cards_here.iter().any(|&ci| is_card_idx_elevated(ci));
                     let mut cell = div()
                         .absolute()
                         .left(px(x))
@@ -3929,12 +3955,17 @@ impl EmdBoardView {
                     if !bottom_shafts.is_empty() {
                         cell = cell.child(paint_ports_gap_flex(8.0, tile, bottom_shafts));
                     }
-                    uba_cards.push(cell.into_any_element());
+                    if elevated {
+                        uba_cards_elevated.push(cell.into_any_element());
+                    } else {
+                        uba_cards_base.push(cell.into_any_element());
+                    }
                 }
             }
         }
         out.extend(uba_pro_docks);
-        out.extend(uba_cards);
+        out.extend(uba_cards_base);
+        out.extend(uba_cards_elevated);
 
         // Centered PRO pair title overlay across the slice seam
         for (pair_idx, pair) in self.layout.pro_pairs.iter().enumerate() {
@@ -3997,11 +4028,6 @@ impl EmdBoardView {
                     .copied()
                     .unwrap_or_default();
                 let card_w = (lp_rect.w * 2.0).max(176.0 * s_scale);
-                let gear_col = if is_dark_mode() {
-                    rgb(0xcbd5e1).into()
-                } else {
-                    rgb(0x334155).into()
-                };
                 let error_sites = an_on.then_some(&self.analysis.error_sites);
                 let view_interactive = !self.editing && self.active_replay.is_none();
                 let body_nodes = if self.editing {
@@ -4198,8 +4224,7 @@ impl EmdBoardView {
                                         )
                                         .child("×"),
                                 )
-                            })
-                            .child(paint_pro_gear_full(17.0 * s_scale, gear_col)),
+                            }),
                     )
                     .child(
                         div()
@@ -4220,7 +4245,7 @@ impl EmdBoardView {
                     .id(("pro-seam-title", pair_idx))
                     .absolute()
                     .left(px(seam_x - 130.0))
-                    .top(px(row_y + 4.0 * s_scale))
+                    .top(px(row_y + (8.0 * s_scale).round()))
                     .w(px(260.0))
                     .flex()
                     .flex_row()

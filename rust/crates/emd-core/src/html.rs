@@ -550,18 +550,19 @@ pub fn render_state_to_board_html(state: &BoardState) -> String {
                     push_esc(&mut out, &pair.right_pro_id);
                     out.push_str(r#"">"#);
                     if !is_right {
-                        out.push_str(r#"<div class="pro-route-left"><div class="tile turn-br"></div><div class="arr h"><div class="shaft"></div><div class="tile arrow-right"></div></div></div>"#);
                         if has_card {
                             out.push_str(r#"<article class="pro pro-card pro-half-left" id=""#);
                             push_esc(&mut out, &c.id);
-                            out.push_str(r#""><div class="pro-card-head"><h2>"#);
+                            out.push_str(r#""><h2>"#);
                             push_esc(&mut out, &c.title);
                             out.push_str("</h2>");
-                            out.push_str(r#"<svg class="gear pro-card-gear" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 2h-3.8a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.5.39 1.04.7 1.63.94l.36 2.54c.05.24.26.42.49.42h3.8c.23 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.55 1.63-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>"#);
-                            out.push_str("</div>");
                             write_props_html(&mut out, pro_props);
                             out.push_str("</article>");
+                            out.push_str(r#"<div class="pro-gear-row"><div class="pro-route-left"><div class="tile turn-br"></div><div class="arr h"><div class="shaft"></div><div class="tile arrow-right"></div></div></div>"#);
+                            write_pro_half_svg(&mut out, false);
+                            out.push_str("</div>");
                         } else {
+                            out.push_str(r#"<div class="pro-route-left"><div class="tile turn-br"></div><div class="arr h"><div class="shaft"></div><div class="tile arrow-right"></div></div></div>"#);
                             out.push_str(r#"<article class="pro pro-half-left" id=""#);
                             push_esc(&mut out, &c.id);
                             out.push_str(r#""><h2>"#);
@@ -577,6 +578,9 @@ pub fn render_state_to_board_html(state: &BoardState) -> String {
                             out.push_str(r#""><h2>"#);
                             push_esc(&mut out, &c.title);
                             out.push_str("</h2></article>");
+                            out.push_str(r#"<div class="pro-gear-row">"#);
+                            write_pro_half_svg(&mut out, true);
+                            out.push_str(r#"<div class="pro-route-right"><div class="arr h"><div class="shaft"></div></div><div class="tile turn-bl"></div></div></div>"#);
                         } else {
                             out.push_str(r#"<article class="pro pro-half-right" id=""#);
                             push_esc(&mut out, &c.id);
@@ -585,8 +589,8 @@ pub fn render_state_to_board_html(state: &BoardState) -> String {
                             out.push_str("</h2>");
                             write_pro_half_svg(&mut out, true);
                             out.push_str("</article>");
+                            out.push_str(r#"<div class="pro-route-right"><div class="arr h"><div class="shaft"></div></div><div class="tile turn-bl"></div></div>"#);
                         }
-                        out.push_str(r#"<div class="pro-route-right"><div class="arr h"><div class="shaft"></div></div><div class="tile turn-bl"></div></div>"#);
                     }
                     out.push_str("</div>");
                 } else {

@@ -529,31 +529,31 @@ mod tests {
 
         let mcp_meta = reg.modules.iter().find(|m| m.id == "mcp").unwrap().clone();
         assert!(mcp_meta.dependencies.is_empty());
-        assert!(mcp_meta.optional_dependencies.iter().any(|d| d == "edit"));
+        assert!(!mcp_meta.optional_dependencies.iter().any(|d| d == "edit"));
         assert!(mcp_meta.optional_dependencies.iter().any(|d| d == "analyzer"));
 
-        let edit_idx = reg.modules.iter().position(|m| m.id == "edit").unwrap();
+        let analyzer_idx = reg.modules.iter().position(|m| m.id == "analyzer").unwrap();
         let export_idx = reg.modules.iter().position(|m| m.id == "export").unwrap();
 
-        // Disabling `edit` does NOT auto-disable `mcp` when `edit` is an optional dependency.
-        reg.toggle(edit_idx);
-        assert!(!reg.is_enabled("edit"));
+        // Disabling an optional dependency (`analyzer`) does NOT auto-disable `mcp`.
+        reg.toggle(analyzer_idx);
+        assert!(!reg.is_enabled("analyzer"));
         assert!(reg.is_enabled("mcp"));
 
         reg.toggle(export_idx);
 
         let mut reloaded = ModuleRegistry::discover_with_config(Some(&mods_dir), Some(tmp.clone()));
-        assert!(!reloaded.is_enabled("edit"));
+        assert!(!reloaded.is_enabled("analyzer"));
         assert!(!reloaded.is_enabled("export"));
         assert!(reloaded.is_enabled("mcp"));
 
-        // Hard dependency test: synthetic module with `dependencies: ["edit"]` cascades both ways.
+        // Hard dependency test: synthetic module with `dependencies: ["analyzer"]` cascades both ways.
         let mut with_hard = reloaded.clone();
         with_hard.modules.push(ModuleMeta {
             id: "hard-dep".to_string(),
             name: "Hard Dep".to_string(),
             description: String::new(),
-            dependencies: vec!["edit".to_string()],
+            dependencies: vec!["analyzer".to_string()],
             optional_dependencies: Vec::new(),
             optional_dependency_effects: Vec::new(),
             help_summary: String::new(),
@@ -563,16 +563,16 @@ mod tests {
         let hard_idx = with_hard.modules.len() - 1;
         with_hard.toggle(hard_idx);
         assert!(with_hard.is_enabled("hard-dep"));
-        assert!(with_hard.is_enabled("edit"));
-        let edit_idx2 = with_hard.modules.iter().position(|m| m.id == "edit").unwrap();
-        with_hard.toggle(edit_idx2);
-        assert!(!with_hard.is_enabled("edit"));
+        assert!(with_hard.is_enabled("analyzer"));
+        let analyzer_idx2 = with_hard.modules.iter().position(|m| m.id == "analyzer").unwrap();
+        with_hard.toggle(analyzer_idx2);
+        assert!(!with_hard.is_enabled("analyzer"));
         assert!(!with_hard.is_enabled("hard-dep"));
 
-        // Re-enable edit in reloaded state.
-        let edit_idx_r = reloaded.modules.iter().position(|m| m.id == "edit").unwrap();
-        reloaded.toggle(edit_idx_r);
-        assert!(reloaded.is_enabled("edit"));
+        // Re-enable analyzer in reloaded state.
+        let analyzer_idx_r = reloaded.modules.iter().position(|m| m.id == "analyzer").unwrap();
+        reloaded.toggle(analyzer_idx_r);
+        assert!(reloaded.is_enabled("analyzer"));
 
         let _ = std::fs::remove_file(&tmp);
     }

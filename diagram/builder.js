@@ -1058,21 +1058,26 @@
                   [];
                 if (proProps.length) {
                   if (!isRight) {
-                    const cardGearSvg = PRO_GEAR_SVG.replace('class="gear"', 'class="gear pro-card-gear"');
                     return (
                       '<div class="pro-dock pro-dock-left has-pro-card" data-pro-pair="' + pairAttr + '">' +
-                      '<div class="pro-route-left"><div class="tile turn-br"></div><div class="arr h"><div class="shaft"></div><div class="tile arrow-right"></div></div></div>' +
                       '<article class="pro pro-card pro-half-left" id="' + escHtml(c.id) + '">' +
-                      '<div class="pro-card-head"><h2>' + escHtml(c.title) + "</h2>" + cardGearSvg + "</div>" +
+                      "<h2>" + escHtml(c.title) + "</h2>" +
                       renderPropsHtml(proProps) +
                       "</article>" +
+                      '<div class="pro-gear-row">' +
+                      '<div class="pro-route-left"><div class="tile turn-br"></div><div class="arr h"><div class="shaft"></div><div class="tile arrow-right"></div></div></div>' +
+                      PRO_HALF_LEFT_SVG +
+                      "</div>" +
                       "</div>"
                     );
                   }
                   return (
                     '<div class="pro-dock pro-dock-right has-pro-card" data-pro-pair="' + pairAttr + '">' +
                     '<article class="pro pro-card-ghost pro-half-right" id="' + escHtml(c.id) + '"><h2>' + escHtml(c.title) + "</h2></article>" +
+                    '<div class="pro-gear-row">' +
+                    PRO_HALF_RIGHT_SVG +
                     '<div class="pro-route-right"><div class="arr h"><div class="shaft"></div></div><div class="tile turn-bl"></div></div>' +
+                    "</div>" +
                     "</div>"
                   );
                 }

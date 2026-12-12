@@ -374,8 +374,10 @@ impl BoardLayout {
                             .or_else(|| state.card(&pair.right_pro_id))
                             .map(|rc| rc.props.as_slice())
                             .unwrap_or(&[]);
-                        let (ew, eh) = estimate_card_box(&c.title, ref_props, &[], s_scale);
-                        (ew.max(216.0 * s_scale), eh.max(66.0 * s_scale))
+                        let (ew, _) = estimate_card_box(&c.title, ref_props, &[], s_scale);
+                        let compact_h = (30.0 * s_scale + ref_props.len() as f32 * 21.0 * s_scale + 8.0 * s_scale)
+                            .max(54.0 * s_scale);
+                        (ew.max(216.0 * s_scale), compact_h)
                     } else {
                         (130.0 * s_scale, 74.0 * s_scale)
                     }
@@ -569,12 +571,14 @@ impl BoardLayout {
                             .is_some_and(|rc| !rc.props.is_empty())
                 });
                 let top_off = if in_pair && !has_pro_card {
-                    (24.0 * s_scale).round()
+                    (28.0 * s_scale).round()
                 } else {
                     (8.0 * s_scale).round()
                 };
                 let card_h = if in_pair && !has_pro_card {
                     gear_sz
+                } else if in_pair && has_pro_card {
+                    est_sizes[idx].1 + (6.0 * s_scale).round() + gear_sz
                 } else {
                     est_sizes[idx].1
                 };
@@ -818,7 +822,7 @@ impl BoardLayout {
                     } else {
                         col_x[si]
                     };
-                    let y = uba_y[u] + (24.0 * s_scale).round();
+                    let y = uba_y[u] + (28.0 * s_scale).round();
                     card_rects[idx] = Rect {
                         x,
                         y,
