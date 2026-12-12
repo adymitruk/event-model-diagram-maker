@@ -307,7 +307,10 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
 
     let md = state_to_emd_markdown(state);
     assert!(md.starts_with("# EMD: Unconference organizer"));
-    assert!(md.contains("## Joins"));
+    assert!(md.contains("**USRs:**"));
+    assert!(md.contains("**Diagram:**"));
+    assert!(md.contains("**Arrows between SLCs:**"));
+    assert!(md.contains("**Properties:**"));
 
     // Property value & MAP trace graph parity on full unconference-organizer board
     let graph = emd_core::PropGraph::build(state);

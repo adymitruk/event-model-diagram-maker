@@ -226,7 +226,8 @@ body { overflow: hidden; background: #fff; color: var(--ink); font: 14px/1.35 sy
 /* No grid rules on cells by default — slice columns must not show vertical or
    bottom borders. Only the sticky actor/service lane keeps a right edge. */
 .cell { border: 0; padding: 0.4rem; min-height: 2.5rem; }
-/* Slice 1 body cells: clear floating SWL chips without widening the corner. */
+/* Slice 1 body cells (and WFL1 header): clear floating SWL chips without widening the corner. */
+.board > .wfl[data-slc="1"],
 .board > .uba[data-slc="1"],
 .board > .mba[data-slc="1"],
 .board > .lba[data-slc="1"],

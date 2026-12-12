@@ -1,7 +1,7 @@
 pub mod ai_chat;
 pub mod board_view;
-pub mod card_editor;
 pub mod connectors_view;
+pub mod inline_edit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp_bridge;
 #[cfg(target_arch = "wasm32")]
@@ -12,6 +12,7 @@ pub mod web_io;
 pub mod modules;
 pub mod popovers;
 pub mod rmo_scrubber;
+pub mod text_edit;
 pub mod theme;
 pub mod wireframe;
 

@@ -1,3 +1,4 @@
+use crate::text_edit::TextEditBuffer;
 use crate::theme::{
     accent_bg, accent_bg_soft, accent_border, border_subtle, err_bg, err_hdr, popover_border,
     rmo_bg, rmo_hdr, surface_bg, surface_elevated, surface_muted, text_muted, text_primary,
@@ -491,6 +492,7 @@ pub struct AiChatState {
     pub config: AiConfig,
     pub messages: Vec<AiChatMsg>,
     pub draft: String,
+    pub edit_buf: TextEditBuffer,
     pub focus_field: Option<AiFocusField>,
     pub pending_approval: Option<PendingEditApproval>,
     pub generation: u64,
@@ -515,6 +517,7 @@ impl Default for AiChatState {
             config: AiConfig::load(),
             messages: Vec::new(),
             draft: String::new(),
+            edit_buf: TextEditBuffer::default(),
             focus_field: None,
             pending_approval: None,
             generation: 0,
@@ -535,47 +538,60 @@ impl AiChatState {
         self.open && self.focus_field.is_some()
     }
 
-    pub fn push_str_to_focused(&mut self, s: &str) {
+    pub fn focus_on(&mut self, field: AiFocusField) {
+        let already = self.focus_field == Some(field);
+        self.focus_field = Some(field);
+        if !already {
+            let txt = match field {
+                AiFocusField::Composer => self.draft.clone(),
+                AiFocusField::Endpoint => self.config.endpoint.clone(),
+                AiFocusField::Model => self.config.model.clone(),
+                AiFocusField::ApiKey => self.config.api_key.clone(),
+            };
+            self.edit_buf.set_text(txt);
+        }
+    }
+
+    fn commit_edit_buf_to_field(&mut self) {
         let Some(field) = self.focus_field else {
             return;
         };
+        let next = self.edit_buf.text.clone();
         match field {
-            AiFocusField::Composer => self.draft.push_str(s),
+            AiFocusField::Composer => self.draft = next,
             AiFocusField::Endpoint => {
-                self.config.endpoint.push_str(s);
+                self.config.endpoint = next;
                 self.config.save();
             }
             AiFocusField::Model => {
-                self.config.model.push_str(s);
+                self.config.model = next;
                 self.config.save();
             }
             AiFocusField::ApiKey => {
-                self.config.api_key.push_str(s);
+                self.config.api_key = next;
                 self.config.save();
             }
         }
     }
 
-    pub fn backspace_focused(&mut self) {
+    pub fn handle_focused_key(
+        &mut self,
+        ev: &gpui_kit::KeyDownEvent,
+        clipboard_read: impl FnOnce() -> Option<String>,
+        clipboard_write: impl FnOnce(String),
+    ) -> bool {
         let Some(field) = self.focus_field else {
-            return;
+            return false;
         };
-        match field {
-            AiFocusField::Composer => {
-                self.draft.pop();
-            }
-            AiFocusField::Endpoint => {
-                self.config.endpoint.pop();
-                self.config.save();
-            }
-            AiFocusField::Model => {
-                self.config.model.pop();
-                self.config.save();
-            }
-            AiFocusField::ApiKey => {
-                self.config.api_key.pop();
-                self.config.save();
-            }
+        let allow_newline = field == AiFocusField::Composer;
+        if self
+            .edit_buf
+            .handle_key_event(ev, clipboard_read, clipboard_write, allow_newline)
+        {
+            self.commit_edit_buf_to_field();
+            true
+        } else {
+            false
         }
     }
 
@@ -2152,18 +2168,34 @@ pub fn render_ai_drawer<V: Render + 'static>(
                       focused: bool,
                       masked: bool,
                       field: AiFocusField| {
-        let shown = if masked && !value.is_empty() {
-            "•".repeat(value.chars().count().min(18))
-        } else if value.is_empty() {
+        let display: AnyElement = if focused {
             if masked {
-                "(optional for local Hermes)".to_string()
+                let total_chars = value.chars().count();
+                let before_chars = value
+                    .get(..state.edit_buf.cursor.min(value.len()))
+                    .map_or(total_chars, |s| s.chars().count());
+                let mut masked_buf = TextEditBuffer::new("•".repeat(total_chars));
+                masked_buf.cursor = masked_buf
+                    .text
+                    .char_indices()
+                    .nth(before_chars)
+                    .map_or(masked_buf.text.len(), |(idx, _)| idx);
+                masked_buf.render_inline(10.5, text_primary(), wfl_blue(), accent_bg_soft())
             } else {
-                String::new()
+                state
+                    .edit_buf
+                    .render_inline(10.5, text_primary(), wfl_blue(), accent_bg_soft())
             }
         } else {
-            value
+            let shown = if masked && !value.is_empty() {
+                "•".repeat(value.chars().count().min(18))
+            } else if value.is_empty() && masked {
+                "(optional for local Hermes)".to_string()
+            } else {
+                value
+            };
+            div().child(shown).into_any_element()
         };
-        let display = if focused { format!("{shown}|") } else { shown };
         div()
             .flex()
             .flex_col()
@@ -2204,16 +2236,16 @@ pub fn render_ai_drawer<V: Render + 'static>(
         Vec::new()
     };
 
-    let composer_text = if state.draft.is_empty() {
-        if state.focus_field == Some(AiFocusField::Composer) {
-            "|".to_string()
-        } else {
-            "Ask or instruct changes to your Event Model… (Enter to send)".to_string()
-        }
-    } else if state.focus_field == Some(AiFocusField::Composer) {
-        format!("{}|", state.draft)
+    let composer_el: AnyElement = if state.focus_field == Some(AiFocusField::Composer) {
+        state
+            .edit_buf
+            .render_inline(11.0, text_primary(), wfl_blue(), accent_bg_soft())
+    } else if state.draft.is_empty() {
+        div()
+            .child("Ask or instruct changes to your Event Model… (Enter to send)")
+            .into_any_element()
     } else {
-        state.draft.clone()
+        div().child(state.draft.clone()).into_any_element()
     };
 
     let mut root = div()
@@ -2664,7 +2696,7 @@ pub fn render_ai_drawer<V: Render + 'static>(
                                 );
                             }),
                         )
-                        .child(composer_text),
+                        .child(composer_el),
                 )
                 .child(
                     div()
