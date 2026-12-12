@@ -19,3 +19,8 @@ serde_json = "1"
 emd-core = { path = "crates/emd-core" }
 emd-layout = { path = "crates/emd-layout" }
 emd-gpui = { path = "crates/emd-gpui" }
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = "thin"

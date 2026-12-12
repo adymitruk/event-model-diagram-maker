@@ -1,13 +1,9 @@
-#[cfg(not(target_arch = "wasm32"))]
 use crate::ai_chat::{
-    AiLocalWorkerMsg, AiWorkerResult, build_provider_request, build_system_prompt,
-    build_tool_definitions, ollama_base_host_port, spawn_ai_request, spawn_ollama_pull,
+    AiCapabilities, AiChatMsg, AiChatState, AiDrawerAction, AiFocusField, AiLocalWorkerMsg,
+    AiMsgRole, AiProvider, AiSubPanel, AiToolCall, AiWorkerResult, PendingEditApproval,
+    build_provider_request, build_system_prompt, build_tool_definitions, is_edit_tool_name,
+    ollama_base_host_port, paint_chat_icon, render_ai_drawer, spawn_ai_request, spawn_ollama_pull,
     spawn_ollama_tags,
-};
-use crate::ai_chat::{
-    AiCapabilities, AiChatMsg, AiChatState, AiDrawerAction, AiFocusField, AiMsgRole, AiProvider,
-    AiSubPanel, AiToolCall, PendingEditApproval, is_edit_tool_name, paint_chat_icon,
-    render_ai_drawer,
 };
 use crate::card_editor::{CardEditorAction, CardEditorState, render_card_editor_popover};
 use crate::connectors_view::{
@@ -16,7 +12,6 @@ use crate::connectors_view::{
     paint_pro_card_half_dock, paint_pro_gear_full, paint_pro_gear_half_dock,
     paint_vertical_riser, paint_wfl_arrow,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use crate::mcp_bridge::McpBridgeHandle;
 use crate::modules::ModuleRegistry;
 use crate::popovers::{
@@ -37,23 +32,13 @@ use crate::theme::{
 };
 use crate::wireframe::render_wireframe_interactive;
 use emd_core::state::kebab;
-#[cfg(not(target_arch = "wasm32"))]
-use emd_core::{Collection, render_state_to_board_html};
 use emd_core::{
-    AnalysisReport, BitSet, BoardEvent, BoardState, Card, EventHistory, EventLog, GwtCard, Prop,
-    PropGraph, RmoReplayIndex, UbaGapMode, WireNode, analyze_board, describe_event,
-    same_title_instances, state_to_emd_markdown,
-};
-#[cfg(not(target_arch = "wasm32"))]
-use emd_core::{
+    AnalysisReport, BitSet, BoardEvent, BoardState, Card, Collection, EventHistory, EventLog,
+    GwtCard, Prop, PropGraph, RmoReplayIndex, UbaGapMode, WireNode, analyze_board, describe_event,
     events_to_json, export_drawio_xml, export_excalidraw_clipboard_json,
     export_lucid_clipboard_html, export_lucid_zip, export_mermaid, export_miro_csv,
     export_miro_tsv, export_svg, history_to_v2_json, render_standalone_html,
-};
-#[cfg(target_arch = "wasm32")]
-use emd_core::{
-    export_drawio_xml, export_excalidraw_clipboard_json, export_lucid_clipboard_html,
-    export_mermaid, export_miro_tsv, export_svg,
+    render_state_to_board_html, same_title_instances, state_to_emd_markdown,
 };
 use emd_layout::{BoardLayout, ConnectorBand, LayoutConfig, Rect};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -119,6 +104,7 @@ pub struct BoardLaunchOptions {
     pub modules_dir: Option<PathBuf>,
     pub store_label: Option<String>,
     pub mcp_url: Option<String>,
+    pub web_storage_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +125,6 @@ enum FocusTarget {
     Connector { join_idxs: Vec<usize>, is_horizontal: bool },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy)]
 enum ExportKind {
     Markdown,
@@ -172,6 +157,8 @@ pub struct EmdBoardView {
     store: Option<FlatFileEventStore>,
     #[cfg(not(target_arch = "wasm32"))]
     store_dir: Option<PathBuf>,
+    #[cfg(target_arch = "wasm32")]
+    web_storage_key: Option<String>,
     store_label: String,
     history: EventHistory,
     cursor: usize,
@@ -209,16 +196,11 @@ pub struct EmdBoardView {
     analyzer_open: bool,
     module_help_open: Option<usize>,
     analysis: AnalysisReport,
-    #[cfg(not(target_arch = "wasm32"))]
     mcp_bridge: Option<McpBridgeHandle>,
-    #[cfg(not(target_arch = "wasm32"))]
     mcp_connected_last: bool,
-    #[cfg(not(target_arch = "wasm32"))]
     mcp_url: Option<String>,
     ai_chat: AiChatState,
-    #[cfg(not(target_arch = "wasm32"))]
     ai_rx: Option<std::sync::mpsc::Receiver<AiWorkerResult>>,
-    #[cfg(not(target_arch = "wasm32"))]
     ai_local_rx: Option<std::sync::mpsc::Receiver<AiLocalWorkerMsg>>,
     ast_state: AstViewerState,
     header_open: bool,
@@ -276,10 +258,12 @@ impl EmdBoardView {
         };
 
         #[cfg(target_arch = "wasm32")]
+        let web_storage_key = opts.web_storage_key.clone();
+        #[cfg(target_arch = "wasm32")]
         let (history, store_label) = (
             opts.initial_history
                 .unwrap_or_else(|| EventHistory::from_events(opts.initial_events)),
-            opts.store_label.unwrap_or_else(|| "wasm memory".to_string()),
+            opts.store_label.unwrap_or_else(|| "browser storage".to_string()),
         );
 
         let modules = ModuleRegistry::discover_and_load(opts.modules_dir.as_deref());
@@ -294,9 +278,7 @@ impl EmdBoardView {
         let analysis = analyze_board(&state);
         let last_layout_us = finish_timer_us(t0);
 
-        #[cfg(not(target_arch = "wasm32"))]
         let mcp_url = opts.mcp_url.clone();
-        #[cfg(not(target_arch = "wasm32"))]
         let mcp_bridge = if modules.is_enabled("mcp") {
             let caps = crate::mcp_bridge::McpCapabilities {
                 edit: modules.is_enabled("edit"),
@@ -306,18 +288,29 @@ impl EmdBoardView {
             let url = mcp_url
                 .clone()
                 .unwrap_or_else(McpBridgeHandle::configured_url);
-            Some(McpBridgeHandle::start_with_url_and_caps(
-                url,
-                state.title.clone(),
-                caps,
-            ))
+            if !url.trim().is_empty() {
+                Some(McpBridgeHandle::start_with_url_and_caps(
+                    url,
+                    state.title.clone(),
+                    caps,
+                ))
+            } else {
+                None
+            }
         } else {
             None
         };
-        #[cfg(not(target_arch = "wasm32"))]
         let mcp_connected_last = mcp_bridge.as_ref().is_some_and(|b| b.is_connected());
 
+        #[cfg(target_arch = "wasm32")]
+        let initial_theme = match crate::web_io::storage_get("emd:v2:theme").as_deref() {
+            Some("light") => ThemeMode::Light,
+            Some("dark") => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        };
         #[cfg(not(target_arch = "wasm32"))]
+        let initial_theme = ThemeMode::System;
+
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -341,6 +334,8 @@ impl EmdBoardView {
             store,
             #[cfg(not(target_arch = "wasm32"))]
             store_dir,
+            #[cfg(target_arch = "wasm32")]
+            web_storage_key,
             store_label,
             history,
             cursor,
@@ -354,7 +349,7 @@ impl EmdBoardView {
             viewport_w: 1280.0,
             viewport_h: 820.0,
             focus_fade: 0.2,
-            theme_mode: ThemeMode::System,
+            theme_mode: initial_theme,
             hover_connectors: true,
             hover_values: true,
             hover_cards: true,
@@ -378,16 +373,11 @@ impl EmdBoardView {
             analyzer_open: false,
             module_help_open: None,
             analysis,
-            #[cfg(not(target_arch = "wasm32"))]
             mcp_bridge,
-            #[cfg(not(target_arch = "wasm32"))]
             mcp_connected_last,
-            #[cfg(not(target_arch = "wasm32"))]
             mcp_url,
             ai_chat: AiChatState::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             ai_rx: None,
-            #[cfg(not(target_arch = "wasm32"))]
             ai_local_rx: None,
             ast_state: AstViewerState::default(),
             header_open: false,
@@ -421,12 +411,19 @@ impl EmdBoardView {
         self.prop_graph = PropGraph::build(&self.state);
         self.layout = BoardLayout::compute(&self.state, &self.replay_index, &self.config);
         self.analysis = analyze_board(&self.state);
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(b) = &self.mcp_bridge {
             b.update_title(self.state.title.clone());
         }
         self.last_layout_us = finish_timer_us(t0);
         self.clamp_scroll();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn persist_web_history(&self) {
+        if let Some(key) = &self.web_storage_key {
+            let json = history_to_v2_json(&self.history);
+            crate::web_io::storage_set(key, &json);
+        }
     }
 
     fn clamp_scroll(&mut self) {
@@ -454,7 +451,10 @@ impl EmdBoardView {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = active_id;
+        {
+            let _ = active_id;
+            self.persist_web_history();
+        }
         self.cursor = self.active_log().len();
         self.state = self.active_log().current_state().clone();
         if forked {
@@ -484,6 +484,8 @@ impl EmdBoardView {
         if let Some(store) = &self.store {
             let _ = store.save_heads_manifest(&self.history);
         }
+        #[cfg(target_arch = "wasm32")]
+        self.persist_web_history();
         self.cursor = self.active_log().len();
         self.state = self.active_log().current_state().clone();
         self.history_heads_open = false;
@@ -515,6 +517,8 @@ impl EmdBoardView {
         if let Some(store) = &self.store {
             let _ = store.save_heads_manifest(&self.history);
         }
+        #[cfg(target_arch = "wasm32")]
+        self.persist_web_history();
         self.cursor = self.active_log().len();
         self.state = self.active_log().current_state().clone();
         self.history_heads_open = false;
@@ -890,6 +894,8 @@ impl EmdBoardView {
                     if let Some(store) = &self.store {
                         let _ = store.save_heads_manifest(&self.history);
                     }
+                    #[cfg(target_arch = "wasm32")]
+                    self.persist_web_history();
                 }
                 None
             }
@@ -1668,32 +1674,23 @@ impl EmdBoardView {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn export_file(&mut self, kind: ExportKind, cx: &mut Context<Self>) {
-        let base_dir = self
-            .store_dir
-            .as_ref()
-            .and_then(|d| {
-                if d.file_name().is_some_and(|n| n == "events") {
-                    d.parent().map(PathBuf::from)
-                } else {
-                    Some(d.clone())
-                }
-            })
-            .unwrap_or_else(|| PathBuf::from("."));
         let slug = kebab(&self.state.title);
         let events_slice = &self.active_log().events()[..self.cursor];
-        let (path, contents) = match kind {
+        let (filename, mime, contents) = match kind {
             ExportKind::Markdown => (
-                base_dir.join(format!("{slug}.emd.md")),
+                format!("{slug}.emd.md"),
+                "text/markdown;charset=utf-8",
                 state_to_emd_markdown(&self.state),
             ),
             ExportKind::Html => (
-                base_dir.join(format!("{slug}.emd.html")),
+                format!("{slug}.emd.html"),
+                "text/html;charset=utf-8",
                 render_standalone_html(&self.state, Some(events_slice), "diagram/"),
             ),
             ExportKind::EventsJson => (
-                base_dir.join(format!("{slug}.events.json")),
+                format!("{slug}.events.json"),
+                "application/json;charset=utf-8",
                 if self.history.heads().len() > 1 {
                     history_to_v2_json(&self.history)
                 } else {
@@ -1701,15 +1698,36 @@ impl EmdBoardView {
                 },
             ),
         };
-        self.export_toast = match std::fs::write(&path, contents) {
-            Ok(()) => Some(format!("Exported {}", path.display())),
-            Err(e) => Some(format!("Export failed: {e}")),
-        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = mime;
+            let base_dir = self
+                .store_dir
+                .as_ref()
+                .and_then(|d| {
+                    if d.file_name().is_some_and(|n| n == "events") {
+                        d.parent().map(PathBuf::from)
+                    } else {
+                        Some(d.clone())
+                    }
+                })
+                .unwrap_or_else(|| PathBuf::from("."));
+            let path = base_dir.join(&filename);
+            self.export_toast = match std::fs::write(&path, contents) {
+                Ok(()) => Some(format!("Exported {}", path.display())),
+                Err(e) => Some(format!("Export failed: {e}")),
+            };
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.export_toast =
+                match crate::web_io::trigger_download(&filename, mime, contents.as_bytes()) {
+                    Ok(()) => Some(format!("Downloaded {filename}")),
+                    Err(e) => Some(format!("Download failed: {e}")),
+                };
+        }
         cx.notify();
     }
-
-    #[cfg(target_arch = "wasm32")]
-    fn export_markdown_wasm_disabled(&mut self) {}
 
     fn write_html_clipboard(&self, html: &str, plain: &str, cx: &mut Context<Self>) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -1752,25 +1770,43 @@ impl EmdBoardView {
         cx.write_to_clipboard(ClipboardItem::new_string(plain.to_string()));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn save_export_bytes(&mut self, ext: &str, bytes: &[u8]) {
-        let base_dir = self
-            .store_dir
-            .as_ref()
-            .and_then(|d| {
-                if d.file_name().is_some_and(|n| n == "events") {
-                    d.parent().map(PathBuf::from)
-                } else {
-                    Some(d.clone())
-                }
-            })
-            .unwrap_or_else(|| PathBuf::from("."));
         let slug = kebab(&self.state.title);
-        let path = base_dir.join(format!("{slug}.{ext}"));
-        self.export_toast = match std::fs::write(&path, bytes) {
-            Ok(()) => Some(format!("Saved {}", path.display())),
-            Err(e) => Some(format!("Save failed: {e}")),
-        };
+        let filename = format!("{slug}.{ext}");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let base_dir = self
+                .store_dir
+                .as_ref()
+                .and_then(|d| {
+                    if d.file_name().is_some_and(|n| n == "events") {
+                        d.parent().map(PathBuf::from)
+                    } else {
+                        Some(d.clone())
+                    }
+                })
+                .unwrap_or_else(|| PathBuf::from("."));
+            let path = base_dir.join(&filename);
+            self.export_toast = match std::fs::write(&path, bytes) {
+                Ok(()) => Some(format!("Saved {}", path.display())),
+                Err(e) => Some(format!("Save failed: {e}")),
+            };
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mime = match ext {
+                "svg" => "image/svg+xml;charset=utf-8",
+                "drawio" => "application/xml;charset=utf-8",
+                "miro.csv" => "text/csv;charset=utf-8",
+                "mmd" => "text/plain;charset=utf-8",
+                "lucid" => "application/zip",
+                _ => "application/octet-stream",
+            };
+            self.export_toast = match crate::web_io::trigger_download(&filename, mime, bytes) {
+                Ok(()) => Some(format!("Downloaded {filename}")),
+                Err(e) => Some(format!("Download failed: {e}")),
+            };
+        }
     }
 
     fn handle_export_action(&mut self, action: ExportAction, cx: &mut Context<Self>) {
@@ -1787,11 +1823,8 @@ impl EmdBoardView {
                     Some("Copied for Lucidchart — press Ctrl+V on Lucidchart canvas".to_string());
             }
             ExportAction::SaveLucidZip => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let bytes = export_lucid_zip(&self.state);
-                    self.save_export_bytes("lucid", &bytes);
-                }
+                let bytes = export_lucid_zip(&self.state);
+                self.save_export_bytes("lucid", &bytes);
             }
             ExportAction::CopyDrawio => {
                 let xml = export_drawio_xml(&self.state);
@@ -1799,11 +1832,8 @@ impl EmdBoardView {
                 self.export_toast = Some("Copied draw.io XML to clipboard".to_string());
             }
             ExportAction::SaveDrawio => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let xml = export_drawio_xml(&self.state);
-                    self.save_export_bytes("drawio", xml.as_bytes());
-                }
+                let xml = export_drawio_xml(&self.state);
+                self.save_export_bytes("drawio", xml.as_bytes());
             }
             ExportAction::CopyExcalidraw => {
                 let json = export_excalidraw_clipboard_json(&self.state);
@@ -1817,11 +1847,8 @@ impl EmdBoardView {
                     Some("Copied Miro stickies grid — press Ctrl+V on Miro board".to_string());
             }
             ExportAction::SaveMiroCsv => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let csv = export_miro_csv(&self.state);
-                    self.save_export_bytes("miro.csv", csv.as_bytes());
-                }
+                let csv = export_miro_csv(&self.state);
+                self.save_export_bytes("miro.csv", csv.as_bytes());
             }
             ExportAction::CopyMermaid => {
                 let mmd = export_mermaid(&self.state);
@@ -1829,11 +1856,8 @@ impl EmdBoardView {
                 self.export_toast = Some("Copied Mermaid flowchart to clipboard".to_string());
             }
             ExportAction::SaveMermaid => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let mmd = export_mermaid(&self.state);
-                    self.save_export_bytes("mmd", mmd.as_bytes());
-                }
+                let mmd = export_mermaid(&self.state);
+                self.save_export_bytes("mmd", mmd.as_bytes());
             }
             ExportAction::CopySvg => {
                 let svg = export_svg(&self.state);
@@ -1841,11 +1865,8 @@ impl EmdBoardView {
                 self.export_toast = Some("Copied SVG markup to clipboard".to_string());
             }
             ExportAction::SaveSvg => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let svg = export_svg(&self.state);
-                    self.save_export_bytes("svg", svg.as_bytes());
-                }
+                let svg = export_svg(&self.state);
+                self.save_export_bytes("svg", svg.as_bytes());
             }
         }
         cx.notify();
@@ -1866,6 +1887,15 @@ impl EmdBoardView {
             }
             SettingsAction::ThemeSet(mode) => {
                 self.theme_mode = mode;
+                #[cfg(target_arch = "wasm32")]
+                crate::web_io::storage_set(
+                    "emd:v2:theme",
+                    match mode {
+                        ThemeMode::Light => "light",
+                        ThemeMode::Dark => "dark",
+                        ThemeMode::System => "system",
+                    },
+                );
                 cx.notify();
             }
             SettingsAction::ScaleDelta(d) => {
@@ -1957,12 +1987,8 @@ impl EmdBoardView {
                         self.ai_chat.pending_approval = None;
                         self.ai_chat.focus_field = None;
                         self.ai_chat.generation = self.ai_chat.generation.wrapping_add(1);
-                        #[cfg(not(target_arch = "wasm32"))]
-                        {
-                            self.ai_rx = None;
-                        }
+                        self.ai_rx = None;
                     }
-                    #[cfg(not(target_arch = "wasm32"))]
                     {
                         let caps = crate::mcp_bridge::McpCapabilities {
                             edit: self.modules.is_enabled("edit"),
@@ -1975,13 +2001,15 @@ impl EmdBoardView {
                                 .mcp_url
                                 .clone()
                                 .unwrap_or_else(McpBridgeHandle::configured_url);
-                            let h = McpBridgeHandle::start_with_url_and_caps(
-                                url,
-                                self.state.title.clone(),
-                                caps,
-                            );
-                            self.mcp_connected_last = h.is_connected();
-                            self.mcp_bridge = Some(h);
+                            if !url.trim().is_empty() {
+                                let h = McpBridgeHandle::start_with_url_and_caps(
+                                    url,
+                                    self.state.title.clone(),
+                                    caps,
+                                );
+                                self.mcp_connected_last = h.is_connected();
+                                self.mcp_bridge = Some(h);
+                            }
                         } else if !want_mcp && let Some(mut b) = self.mcp_bridge.take() {
                             b.stop();
                             self.mcp_connected_last = false;
@@ -2005,28 +2033,19 @@ impl EmdBoardView {
                 if !self.modules.is_enabled("export") {
                     return;
                 }
-                #[cfg(not(target_arch = "wasm32"))]
                 self.export_file(ExportKind::Markdown, cx);
-                #[cfg(target_arch = "wasm32")]
-                self.export_markdown_wasm_disabled();
             }
             SettingsAction::ExportHtml => {
                 if !self.modules.is_enabled("export") {
                     return;
                 }
-                #[cfg(not(target_arch = "wasm32"))]
                 self.export_file(ExportKind::Html, cx);
-                #[cfg(target_arch = "wasm32")]
-                self.export_markdown_wasm_disabled();
             }
             SettingsAction::ExportEventsJson => {
                 if !self.modules.is_enabled("export") {
                     return;
                 }
-                #[cfg(not(target_arch = "wasm32"))]
                 self.export_file(ExportKind::EventsJson, cx);
-                #[cfg(target_arch = "wasm32")]
-                self.export_markdown_wasm_disabled();
             }
         }
     }
@@ -2084,10 +2103,7 @@ impl EmdBoardView {
                 cx.notify();
             }
             AstAction::ExportMarkdown => {
-                #[cfg(not(target_arch = "wasm32"))]
                 self.export_file(ExportKind::Markdown, cx);
-                #[cfg(target_arch = "wasm32")]
-                self.export_markdown_wasm_disabled();
             }
             AstAction::Close => {
                 self.ast_open = false;
@@ -6201,14 +6217,8 @@ impl EmdBoardView {
 
         // Settings popover (Board Title, Scale zoom, Connector tiles, Focus fade, Hover highlights, Exports)
         if self.settings_open {
-            #[cfg(not(target_arch = "wasm32"))]
             let native_export_enabled = true;
-            #[cfg(target_arch = "wasm32")]
-            let native_export_enabled = false;
-            #[cfg(not(target_arch = "wasm32"))]
             let mcp_connected = self.mcp_bridge.as_ref().is_some_and(|b| b.is_connected());
-            #[cfg(target_arch = "wasm32")]
-            let mcp_connected = false;
             header_popovers.push(render_settings_popover(
                 SettingsViewData {
                     title: self.state.title.clone(),
@@ -6319,10 +6329,7 @@ impl EmdBoardView {
         }
 
         if self.ast_open {
-            #[cfg(not(target_arch = "wasm32"))]
             let native_export_enabled = true;
-            #[cfg(target_arch = "wasm32")]
-            let native_export_enabled = false;
             let md = state_to_emd_markdown(&self.state);
             header_popovers.push(render_ast_popover(
                 md,
@@ -6338,10 +6345,7 @@ impl EmdBoardView {
         }
 
         if self.modules.is_enabled("export") && self.export_open {
-            #[cfg(not(target_arch = "wasm32"))]
             let native_export_enabled = true;
-            #[cfg(target_arch = "wasm32")]
-            let native_export_enabled = false;
             header_popovers.push(render_export_popover(
                 native_export_enabled,
                 cx,
@@ -7564,7 +7568,6 @@ impl Render for EmdBoardView {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl EmdBoardView {
     fn poll_mcp_bridge(&mut self, cx: &mut Context<Self>) {
         if !self.modules.is_enabled("mcp") {
@@ -8912,9 +8915,12 @@ impl EmdBoardView {
                 {
                     let head_id = self.history.active_head_id().to_string();
                     self.history.rename_head(&head_id, name.to_string());
+                    #[cfg(not(target_arch = "wasm32"))]
                     if let Some(store) = &self.store {
                         let _ = store.save_heads_manifest(&self.history);
                     }
+                    #[cfg(target_arch = "wasm32")]
+                    self.persist_web_history();
                 }
                 Ok(serde_json::json!({
                     "headId": self.history.active_head_id(),
@@ -9444,20 +9450,14 @@ impl EmdBoardView {
             }
             AiDrawerAction::ClearChat => {
                 self.ai_chat.clear_chat();
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.ai_rx = None;
-                }
+                self.ai_rx = None;
                 cx.notify();
             }
             AiDrawerAction::SendOrStop => {
                 if self.ai_chat.busy {
                     self.ai_chat.busy = false;
                     self.ai_chat.generation = self.ai_chat.generation.wrapping_add(1);
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        self.ai_rx = None;
-                    }
+                    self.ai_rx = None;
                     cx.notify();
                 } else {
                     let text = self.ai_chat.draft.trim().to_string();
@@ -9514,17 +9514,8 @@ impl EmdBoardView {
                 cx.notify();
             }
             AiDrawerAction::SelectLocalModel(tag) => {
-                let ep = {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        let (h, p, _) = ollama_base_host_port(&self.ai_chat.config.endpoint);
-                        format!("http://{h}:{p}/v1/chat/completions")
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        AiProvider::Local.default_endpoint().to_string()
-                    }
-                };
+                let (h, p, _) = ollama_base_host_port(&self.ai_chat.config.endpoint);
+                let ep = format!("http://{h}:{p}/v1/chat/completions");
                 self.ai_chat.config.provider = AiProvider::Local;
                 self.ai_chat.config.endpoint = ep;
                 self.ai_chat.config.model = tag.clone();
@@ -9534,30 +9525,17 @@ impl EmdBoardView {
                 cx.notify();
             }
             AiDrawerAction::DownloadLocalModel(tag) => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let (h, p, _) = ollama_base_host_port(&self.ai_chat.config.endpoint);
-                    let ep = format!("http://{h}:{p}/v1/chat/completions");
-                    self.ai_chat.config.provider = AiProvider::Local;
-                    self.ai_chat.config.endpoint = ep.clone();
-                    self.ai_chat.config.model = tag.clone();
-                    self.ai_chat.config.api_key.clear();
-                    self.ai_chat.config.save();
-                    if !self.ai_chat.local_pull_busy {
-                        self.ai_chat.local_pull_busy = true;
-                        self.ai_chat.local_status = Some(format!("Pulling {tag} from Ollama..."));
-                        self.ai_local_rx = Some(spawn_ollama_pull(ep, tag));
-                    }
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    self.ai_chat.config.provider = AiProvider::Local;
-                    self.ai_chat.config.endpoint = AiProvider::Local.default_endpoint().to_string();
-                    self.ai_chat.config.model = tag.clone();
-                    self.ai_chat.config.api_key.clear();
-                    self.ai_chat.local_status = Some(format!(
-                        "Web sandbox cannot pull directly; run: ollama pull {tag}"
-                    ));
+                let (h, p, _) = ollama_base_host_port(&self.ai_chat.config.endpoint);
+                let ep = format!("http://{h}:{p}/v1/chat/completions");
+                self.ai_chat.config.provider = AiProvider::Local;
+                self.ai_chat.config.endpoint = ep.clone();
+                self.ai_chat.config.model = tag.clone();
+                self.ai_chat.config.api_key.clear();
+                self.ai_chat.config.save();
+                if !self.ai_chat.local_pull_busy {
+                    self.ai_chat.local_pull_busy = true;
+                    self.ai_chat.local_status = Some(format!("Pulling {tag} from Ollama..."));
+                    self.ai_local_rx = Some(spawn_ollama_pull(ep, tag));
                 }
                 cx.notify();
             }
@@ -9565,19 +9543,8 @@ impl EmdBoardView {
     }
 
     fn ai_trigger_ollama_tags(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.ai_chat.ollama_online = None;
-            self.ai_local_rx = Some(spawn_ollama_tags(self.ai_chat.config.endpoint.clone()));
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.ai_chat.ollama_online = Some(false);
-            self.ai_chat.local_status = Some(
-                "Run `ollama serve` with OLLAMA_ORIGINS=\"*\" or use the HTML version for direct browser Ollama polling."
-                    .to_string(),
-            );
-        }
+        self.ai_chat.ollama_online = None;
+        self.ai_local_rx = Some(spawn_ollama_tags(self.ai_chat.config.endpoint.clone()));
     }
 
     fn ai_start_prompt(&mut self, text: String, cx: &mut Context<Self>) {
@@ -9598,21 +9565,6 @@ impl EmdBoardView {
         cx.notify();
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn ai_continue_loop(&mut self, _steps_left: usize, cx: &mut Context<Self>) {
-        self.ai_chat.busy = false;
-        self.ai_chat.messages.push(AiChatMsg {
-            role: AiMsgRole::Error,
-            content: "Outbound HTTP chat runs in the HTML browser module or native desktop app (`emd-desktop`).".to_string(),
-            ui_text: "Outbound HTTP chat runs in the HTML browser module or native desktop app (`emd-desktop`).".to_string(),
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            tool_name: None,
-        });
-        cx.notify();
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn ai_continue_loop(&mut self, steps_left: usize, cx: &mut Context<Self>) {
         if steps_left == 0 {
             self.ai_chat.busy = false;
@@ -9645,15 +9597,7 @@ impl EmdBoardView {
         args: &serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Result<serde_json::Value, String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.handle_mcp_call(name, args, cx)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (name, args, cx);
-            Err("Tool execution requires native desktop or HTML runtime.".to_string())
-        }
+        self.handle_mcp_call(name, args, cx)
     }
 
     fn ai_run_tool_calls(
@@ -9721,7 +9665,6 @@ impl EmdBoardView {
         self.ai_run_tool_calls(pend.remaining, 0, pend.steps_left, cx);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn poll_ai_worker(&mut self, cx: &mut Context<Self>) {
         if let Some(local_rx) = self.ai_local_rx.take() {
             let mut keep_rx = true;

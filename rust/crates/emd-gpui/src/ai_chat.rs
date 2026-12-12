@@ -16,7 +16,6 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{self, Receiver};
 #[cfg(not(target_arch = "wasm32"))]
 use std::thread;
@@ -320,7 +319,10 @@ pub fn detect_local_hardware() -> LocalHardwareInfo {
 
 #[cfg(target_arch = "wasm32")]
 pub fn detect_local_hardware() -> LocalHardwareInfo {
-    LocalHardwareInfo::default()
+    let mut info = LocalHardwareInfo::default();
+    info.cores = Some(crate::web_io::hardware_concurrency() as u32);
+    info.gpu_name = "Browser sandbox (select tier below)".to_string();
+    info
 }
 
 #[derive(Debug, Clone)]
@@ -357,34 +359,55 @@ fn config_file_path() -> Option<PathBuf> {
 }
 
 impl AiConfig {
+    fn from_json_value(v: &serde_json::Value) -> Self {
+        let mut cfg = Self::default();
+        if let Some(p_str) = v.get("provider").and_then(|x| x.as_str()) {
+            cfg.provider = AiProvider::from_id(p_str);
+            cfg.endpoint = cfg.provider.default_endpoint().to_string();
+            cfg.model = cfg.provider.default_model().to_string();
+        }
+        if let Some(s) = v.get("endpoint").and_then(|x| x.as_str()) {
+            cfg.endpoint = s.to_string();
+        }
+        if let Some(s) = v.get("model").and_then(|x| x.as_str()) {
+            cfg.model = s.to_string();
+        }
+        if let Some(s) = v.get("api_key").and_then(|x| x.as_str()) {
+            cfg.api_key = s.to_string();
+        }
+        if let Some(b) = v.get("confirm_edits").and_then(|x| x.as_bool()) {
+            cfg.confirm_edits = b;
+        }
+        if let Some(b) = v.get("use_hermes_mcp").and_then(|x| x.as_bool()) {
+            cfg.use_hermes_mcp = b;
+        }
+        cfg
+    }
+
+    fn to_json_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "provider": self.provider.id(),
+            "endpoint": self.endpoint,
+            "model": self.model,
+            "api_key": self.api_key,
+            "confirm_edits": self.confirm_edits,
+            "use_hermes_mcp": self.use_hermes_mcp,
+        })
+    }
+
     pub fn load() -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = config_file_path()
             && let Ok(raw) = std::fs::read_to_string(&p)
             && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
         {
-            let mut cfg = Self::default();
-            if let Some(p_str) = v.get("provider").and_then(|x| x.as_str()) {
-                cfg.provider = AiProvider::from_id(p_str);
-                cfg.endpoint = cfg.provider.default_endpoint().to_string();
-                cfg.model = cfg.provider.default_model().to_string();
-            }
-            if let Some(s) = v.get("endpoint").and_then(|x| x.as_str()) {
-                cfg.endpoint = s.to_string();
-            }
-            if let Some(s) = v.get("model").and_then(|x| x.as_str()) {
-                cfg.model = s.to_string();
-            }
-            if let Some(s) = v.get("api_key").and_then(|x| x.as_str()) {
-                cfg.api_key = s.to_string();
-            }
-            if let Some(b) = v.get("confirm_edits").and_then(|x| x.as_bool()) {
-                cfg.confirm_edits = b;
-            }
-            if let Some(b) = v.get("use_hermes_mcp").and_then(|x| x.as_bool()) {
-                cfg.use_hermes_mcp = b;
-            }
-            return cfg;
+            return Self::from_json_value(&v);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(raw) = crate::web_io::storage_get("emd:v2:ai_config")
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            return Self::from_json_value(&v);
         }
         Self::default()
     }
@@ -395,17 +418,13 @@ impl AiConfig {
             if let Some(parent) = p.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let val = serde_json::json!({
-                "provider": self.provider.id(),
-                "endpoint": self.endpoint,
-                "model": self.model,
-                "api_key": self.api_key,
-                "confirm_edits": self.confirm_edits,
-                "use_hermes_mcp": self.use_hermes_mcp,
-            });
-            if let Ok(json) = serde_json::to_string_pretty(&val) {
+            if let Ok(json) = serde_json::to_string_pretty(&self.to_json_value()) {
                 let _ = std::fs::write(p, json);
             }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Ok(json) = serde_json::to_string(&self.to_json_value()) {
+            crate::web_io::storage_set("emd:v2:ai_config", &json);
         }
     }
 }
@@ -962,6 +981,10 @@ pub fn build_provider_request(
             let mut headers = vec![
                 ("Content-Type".to_string(), "application/json".to_string()),
                 ("anthropic-version".to_string(), "2023-06-01".to_string()),
+                (
+                    "anthropic-dangerous-direct-browser-access".to_string(),
+                    "true".to_string(),
+                ),
             ];
             if !cfg.api_key.trim().is_empty() {
                 headers.push(("x-api-key".to_string(), cfg.api_key.trim().to_string()));
@@ -1249,11 +1272,33 @@ pub fn parse_provider_response(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub struct AiWorkerResult {
     pub generation: u64,
     pub format: &'static str,
     pub outcome: Result<(String, Vec<AiToolCall>), String>,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_ai_request(
+    generation: u64,
+    req: PreparedProviderRequest,
+) -> Receiver<AiWorkerResult> {
+    let (tx, rx) = mpsc::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let format = req.format;
+        let outcome = match serde_json::to_string(&req.body) {
+            Ok(body_str) => crate::web_io::fetch_json("POST", &req.url, &req.headers, Some(&body_str))
+                .await
+                .map(|val| parse_provider_response(format, &val)),
+            Err(e) => Err(format!("JSON encode error: {e}")),
+        };
+        let _ = tx.send(AiWorkerResult {
+            generation,
+            format,
+            outcome,
+        });
+    });
+    rx
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1466,7 +1511,6 @@ fn http_post_curl(
         .map_err(|e| format!("Invalid JSON response: {e}"))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub enum AiLocalWorkerMsg {
     Tags(Result<Vec<String>, String>),
@@ -1474,7 +1518,6 @@ pub enum AiLocalWorkerMsg {
     PullDone { tag: String, result: Result<(), String> },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub fn ollama_base_host_port(endpoint: &str) -> (String, u16, String) {
     let trimmed = endpoint.trim();
     if let Some(rest) = trimmed.strip_prefix("http://") {
@@ -1552,6 +1595,53 @@ fn http_get_plain_json(endpoint: &str, path: &str) -> Result<serde_json::Value, 
     }
     serde_json::from_str::<serde_json::Value>(&body_str)
         .map_err(|e| format!("Invalid JSON response: {e}"))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_ollama_tags(endpoint: String) -> std::sync::mpsc::Receiver<AiLocalWorkerMsg> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let (_, _, host_port) = ollama_base_host_port(&endpoint);
+        let url = format!("http://{host_port}/api/tags");
+        let out = crate::web_io::fetch_json("GET", &url, &[], None).await.map(|val| {
+            val.get("models")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("name").and_then(|s| s.as_str()).map(String::from))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
+        let _ = tx.send(AiLocalWorkerMsg::Tags(out));
+    });
+    rx
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_ollama_pull(endpoint: String, tag: String) -> std::sync::mpsc::Receiver<AiLocalWorkerMsg> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let (_, _, host_port) = ollama_base_host_port(&endpoint);
+        let url = format!("http://{host_port}/api/pull");
+        let _ = tx.send(AiLocalWorkerMsg::PullProgress {
+            tag: tag.clone(),
+            status: format!("Pulling {tag} via Ollama API…"),
+        });
+        let body = serde_json::json!({ "name": tag, "stream": false }).to_string();
+        let headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+        let result = crate::web_io::fetch_json("POST", &url, &headers, Some(&body))
+            .await
+            .and_then(|val| {
+                if let Some(err) = val.get("error").and_then(|s| s.as_str()) {
+                    Err(err.to_string())
+                } else {
+                    Ok(())
+                }
+            });
+        let _ = tx.send(AiLocalWorkerMsg::PullDone { tag, result });
+    });
+    rx
 }
 
 #[cfg(not(target_arch = "wasm32"))]

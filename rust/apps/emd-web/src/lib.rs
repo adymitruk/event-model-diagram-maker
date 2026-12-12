@@ -15,7 +15,15 @@ mod web_mount {
     /// Mounts the GPUI WebGPU/WebGL2 EMD editor onto the page canvas from a
     /// v2 event stream JSON string (`[...]` or `{ "events": [...] }` or v2 history).
     #[wasm_bindgen]
-    pub fn mount_emd_editor(events_json: &str, label: Option<String>) -> Result<(), JsValue> {
+    pub fn mount_emd_editor(
+        events_json: &str,
+        label: Option<String>,
+        storage_key: Option<String>,
+        mcp_url: Option<String>,
+    ) -> Result<(), JsValue> {
+        console_error_panic_hook::set_once();
+        gpui_kit::web::init_logging();
+
         let initial_history = parse_history_json(events_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid events JSON: {e}")))?;
 
@@ -25,8 +33,9 @@ mod web_mount {
             initial_history: Some(initial_history),
             store_dir: None,
             modules_dir: None,
-            store_label: label.or_else(|| Some("browser wasm".to_string())),
-            mcp_url: None,
+            store_label: label.or_else(|| Some("browser storage".to_string())),
+            mcp_url: mcp_url.filter(|s| !s.trim().is_empty()),
+            web_storage_key: storage_key.filter(|s| !s.trim().is_empty()),
         };
 
         Application::with_platform(Rc::new(platform)).run(move |cx| {

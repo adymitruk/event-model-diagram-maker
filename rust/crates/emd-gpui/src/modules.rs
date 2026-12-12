@@ -355,9 +355,17 @@ impl ModuleRegistry {
 
     #[cfg(target_arch = "wasm32")]
     pub fn discover_and_load(_modules_dir: Option<&Path>) -> Self {
-        let mut reg = Self {
-            modules: builtin_defaults(),
-        };
+        let mut modules = builtin_defaults();
+        if let Some(raw) = crate::web_io::storage_get("emd:v2:modules_off")
+            && let Ok(off) = serde_json::from_str::<Vec<String>>(&raw)
+        {
+            for m in &mut modules {
+                if off.iter().any(|id| id == &m.id) {
+                    m.enabled = false;
+                }
+            }
+        }
+        let mut reg = Self { modules };
         reg.reconcile_dependencies();
         reg
     }
@@ -475,6 +483,18 @@ impl ModuleRegistry {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(cfg) = &self.config_path {
             save_off_set(cfg, &self.modules);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let off: Vec<&str> = self
+                .modules
+                .iter()
+                .filter(|m| !m.enabled)
+                .map(|m| m.id.as_str())
+                .collect();
+            if let Ok(json) = serde_json::to_string(&off) {
+                crate::web_io::storage_set("emd:v2:modules_off", &json);
+            }
         }
         self.modules.get(index)
     }

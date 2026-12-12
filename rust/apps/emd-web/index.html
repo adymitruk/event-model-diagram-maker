@@ -2,24 +2,277 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>EMD GPUI Editor (WASM)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Event Modeling Studio — eventmodeling.ai</title>
+  <meta name="description" content="Client-only Event Modeling diagram editor, analyzer, history scrubber, and AI/MCP studio powered by Rust + WebAssembly.">
   <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #1f2937;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --panel: #f8fafc;
+      --border: #e5e7eb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --fg: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #60a5fa;
+        --panel: #1e293b;
+        --border: #334155;
+      }
+    }
     html, body {
       margin: 0;
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #ffffff;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #emd-boot {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: var(--bg);
+      z-index: 9999;
+      padding: 24px;
+      text-align: center;
+      transition: opacity 0.2s ease;
+    }
+    #emd-boot.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .emd-spinner {
+      width: 30px;
+      height: 30px;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: emd-spin 0.8s linear infinite;
+    }
+    @keyframes emd-spin {
+      to { transform: rotate(360deg); }
+    }
+    #emd-boot-title {
+      font-size: 16px;
+      font-weight: 600;
+    }
+    #emd-boot-sub {
+      font-size: 13px;
+      color: var(--muted);
+      max-width: 460px;
+      line-height: 1.45;
+    }
+    #emd-drop-overlay {
+      position: fixed;
+      inset: 16px;
+      border: 2px dashed var(--accent);
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--panel) 88%, transparent);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      font-weight: 600;
+      z-index: 10000;
+      pointer-events: none;
+    }
+    #emd-drop-overlay.active {
+      display: flex;
     }
   </style>
 </head>
 <body>
+  <div id="emd-boot" role="status" aria-live="polite">
+    <div class="emd-spinner" id="emd-boot-spinner"></div>
+    <div id="emd-boot-title">Loading Event Modeling Studio…</div>
+    <div id="emd-boot-sub">Initializing Rust + WebAssembly canvas (100% client-only).</div>
+  </div>
+  <div id="emd-drop-overlay">Drop an EMD events JSON file to load it into this board</div>
+
   <script type="module">
     import init, { mount_emd_editor } from "./pkg/emd_web.js";
-    async function boot() {
-      await init();
-      mount_emd_editor("[]", "browser wasm");
+
+    const bootEl = document.getElementById("emd-boot");
+    const bootTitle = document.getElementById("emd-boot-title");
+    const bootSub = document.getElementById("emd-boot-sub");
+    const bootSpinner = document.getElementById("emd-boot-spinner");
+    const dropOverlay = document.getElementById("emd-drop-overlay");
+
+    function sanitizeId(raw) {
+      return String(raw || "")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 64);
     }
+
+    function resolveLaunchConfig() {
+      const qp = new URLSearchParams(window.location.search || "");
+      const rawMcp = (qp.get("mcp") || "").trim();
+      const mcpToken = (qp.get("mcpToken") || "").trim();
+
+      let mcpUrl = "";
+      if (rawMcp.startsWith("ws://") || rawMcp.startsWith("wss://")) {
+        mcpUrl = rawMcp;
+        if (mcpToken) {
+          try {
+            const u = new URL(mcpUrl);
+            u.searchParams.set("token", mcpToken);
+            mcpUrl = u.href;
+          } catch (_) {}
+        }
+      }
+
+      let boardId = sanitizeId(qp.get("board"));
+      if (!boardId && mcpUrl) {
+        try {
+          const u = new URL(mcpUrl);
+          boardId = sanitizeId(`mcp-${u.hostname}-${u.port || "ws"}`);
+        } catch (_) {
+          boardId = "mcp";
+        }
+      }
+      if (!boardId) {
+        boardId = "default";
+      }
+
+      const storageKey = `emd:v2:board:${boardId}`;
+      const blank = qp.get("blank") === "1" || qp.get("blank") === "true";
+      const reset = qp.get("reset") === "1" || qp.get("reset") === "true";
+
+      return {
+        boardId,
+        storageKey,
+        mcpUrl: mcpUrl || null,
+        blank,
+        reset,
+        label: boardId === "default" ? "browser storage" : `board: ${boardId}`,
+      };
+    }
+
+    function hasWebGpuOrWebGl2() {
+      if (navigator.gpu) return true;
+      try {
+        const c = document.createElement("canvas");
+        return Boolean(c.getContext("webgl2"));
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function showBootError(title, details) {
+      if (bootSpinner) bootSpinner.style.display = "none";
+      bootTitle.textContent = title;
+      bootSub.textContent = details;
+    }
+
+    function wireDragAndDropImport(storageKey) {
+      let depth = 0;
+      window.addEventListener("dragenter", (ev) => {
+        if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes("Files")) return;
+        ev.preventDefault();
+        depth += 1;
+        dropOverlay.classList.add("active");
+      });
+      window.addEventListener("dragover", (ev) => {
+        if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes("Files")) return;
+        ev.preventDefault();
+      });
+      window.addEventListener("dragleave", () => {
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) dropOverlay.classList.remove("active");
+      });
+      window.addEventListener("drop", async (ev) => {
+        ev.preventDefault();
+        depth = 0;
+        dropOverlay.classList.remove("active");
+        const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const valid = Array.isArray(parsed) || (parsed && typeof parsed === "object" && (Array.isArray(parsed.events) || Array.isArray(parsed.heads)));
+          if (!valid) {
+            alert("Unsupported JSON file. Drop an exported .events.json file.");
+            return;
+          }
+          localStorage.setItem(storageKey, text);
+          window.location.reload();
+        } catch (err) {
+          alert(`Could not import file: ${err && err.message ? err.message : err}`);
+        }
+      });
+    }
+
+    async function loadInitialEvents(cfg) {
+      if (cfg.reset) {
+        try { localStorage.removeItem(cfg.storageKey); } catch (_) {}
+      }
+      try {
+        const saved = localStorage.getItem(cfg.storageKey);
+        if (saved && saved.trim()) {
+          return saved;
+        }
+      } catch (_) {}
+
+      if (cfg.blank || cfg.mcpUrl) {
+        return "[]";
+      }
+
+      try {
+        const resp = await fetch("./starter.events.json", { cache: "no-cache" });
+        if (resp.ok) {
+          const text = await resp.text();
+          if (text && text.trim()) return text;
+        }
+      } catch (_) {}
+
+      return "[]";
+    }
+
+    async function boot() {
+      if (!hasWebGpuOrWebGl2()) {
+        showBootError(
+          "WebGPU or WebGL2 is required",
+          "This Rust + WASM Event Modeling Studio renders via WebGPU/WebGL2. Please enable hardware acceleration or open the site in a modern Chrome, Firefox, Edge, or Safari browser."
+        );
+        return;
+      }
+
+      const cfg = resolveLaunchConfig();
+      wireDragAndDropImport(cfg.storageKey);
+
+      try {
+        const [, initialJson] = await Promise.all([
+          init(),
+          loadInitialEvents(cfg),
+        ]);
+        mount_emd_editor(initialJson, cfg.label, cfg.storageKey, cfg.mcpUrl);
+        requestAnimationFrame(() => {
+          bootEl.classList.add("hidden");
+          setTimeout(() => bootEl.remove(), 260);
+        });
+      } catch (err) {
+        console.error("Failed to boot Event Modeling Studio:", err);
+        showBootError(
+          "Failed to start Event Modeling Studio",
+          String(err && err.message ? err.message : err)
+        );
+      }
+    }
+
     boot();
   </script>
 </body>

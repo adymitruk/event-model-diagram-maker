@@ -112,6 +112,7 @@ fn main() {
         modules_dir: cli.modules_dir,
         store_label: None,
         mcp_url: cli.mcp_url,
+        web_storage_key: None,
     };
 
     gpui_kit::application().run(move |cx| {

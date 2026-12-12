@@ -15,3 +15,5 @@ diagram/diagram.emd.html
 rust/target/
 rust/**/pkg/
 rust/**/dist/
+
+rust/apps/emd-web/dist/
