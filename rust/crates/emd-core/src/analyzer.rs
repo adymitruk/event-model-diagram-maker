@@ -18,6 +18,8 @@ pub struct AnalysisIssue {
     pub join_idxs: Vec<usize>,
     pub local_band: Option<String>,
     pub message: String,
+    #[serde(default)]
+    pub hint: String,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -126,6 +128,10 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                     "Broken connector: missing source '{}' for '{}'",
                     join.from_id, join.to_id
                 ),
+                hint: format!(
+                    "Remove the dangling join '{}:{}' with edit_set_joins or supply a valid source cardId.",
+                    join.from_id, join.to_id
+                ),
             });
             continue;
         };
@@ -146,6 +152,10 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                 message: format!(
                     "Broken connector: missing target '{}' from '{}'",
                     join.to_id, join.from_id
+                ),
+                hint: format!(
+                    "Remove the dangling join '{}:{}' or restore target card '{}'.",
+                    join.from_id, join.to_id, join.to_id
                 ),
             });
             continue;
@@ -174,6 +184,14 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                     to_card.title,
                     state.slice_label(to_card.slc)
                 ),
+                hint: if from_card.slc == to_card.slc {
+                    "Remove this intra-slice join using edit_set_joins (within-slice SCR->COM, COM->EVT, and RMO->SCR edges are implicit).".to_string()
+                } else {
+                    format!(
+                        "Move target slice right of SLC{} or remove the backward join with edit_set_joins.",
+                        state.slice_label(from_card.slc)
+                    )
+                },
             });
         }
 
@@ -218,6 +236,10 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                     card.title,
                     state.slice_label(card.slc),
                     svc_lanes.len()
+                ),
+                hint: format!(
+                    "Keep only EVTs from a single SVC in RMO '{}' (edit_set_joins) and use add_processor_unit to bridge another SVC.",
+                    card.title
                 ),
             });
         }
@@ -280,6 +302,12 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                             "No source for '{}' ({}) in the EMD (RMO '{}' in SLC{})",
                             s.prop, s.value, card.title, state.slice_label(card.slc)
                         ),
+                        hint: format!(
+                            "Wire an upstream EVT carrying '{}' into RMO '{}' via edit_set_joins, or add a MAP note in SLC{}.",
+                            s.prop,
+                            card.title,
+                            state.slice_label(card.slc)
+                        ),
                     });
                 }
             }
@@ -323,6 +351,12 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                             s.value,
                             card.kind.to_uppercase(),
                             card.title,
+                            state.slice_label(card.slc)
+                        ),
+                        hint: format!(
+                            "Add '{}' to the COM card in SLC{} (edit_update_card) or add a MAP translation note on SLC{}.",
+                            s.prop,
+                            state.slice_label(card.slc),
                             state.slice_label(card.slc)
                         ),
                     });
@@ -379,6 +413,12 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                             "No source for '{}' ({}) in the EMD (SCR '{}' in SLC{})",
                             s.prop, s.value, card.title, state.slice_label(card.slc)
                         ),
+                        hint: format!(
+                            "Expose '{}' in the RMO (or joined upstream RMO/ERR) feeding SCR '{}' in SLC{}.",
+                            s.prop,
+                            card.title,
+                            state.slice_label(card.slc)
+                        ),
                     });
                 }
             }
@@ -430,6 +470,10 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                                 "No source for '{}' ({}) in the EMD (PRO COM '{}' missing from TODO RMO in SLC{})",
                                 s.prop, s.value, card.title, state.slice_label(card.slc)
                             ),
+                            hint: format!(
+                                "Carry '{}' in the TODO RMO or introduce it via white-card PRO 'proProps' / edit_update_card on the PRO card.",
+                                s.prop
+                            ),
                         });
                     }
                 }
@@ -477,6 +521,12 @@ pub fn analyze_board(state: &BoardState) -> AnalysisReport {
                             message: format!(
                                 "No source for '{}' ({}) in the EMD (COM '{}' in SLC{})",
                                 s.prop, s.value, card.title, state.slice_label(card.slc)
+                            ),
+                            hint: format!(
+                                "Add a wireframe field with dataProp='{}' and value='{}' to the SCR in SLC{} (via screenFields or edit_update_card wire).",
+                                s.prop,
+                                s.value,
+                                state.slice_label(card.slc)
                             ),
                         });
                     }

@@ -115,9 +115,35 @@
       areas.forEach((area) => {
         const legend = text(area.querySelector(":scope > legend")) || "area";
         const bits = [];
-        area.querySelectorAll("label, button, td[data-prop]").forEach((el) => {
+        area.querySelectorAll("label, p.label, button, td[data-prop], span[data-prop]").forEach((el) => {
           if (el.tagName === "BUTTON") {
             bits.push("button " + text(el));
+            return;
+          }
+          if (el.tagName === "SPAN") {
+            if (el.closest("label, p.label, td")) return;
+            const prop = el.getAttribute("data-prop") || "";
+            const val = text(el);
+            bits.push((prop || "field") + (val !== "" && val !== prop ? " = " + val : ""));
+            return;
+          }
+          if (el.tagName === "P" && el.classList.contains("label")) {
+            const span = el.querySelector("[data-prop]");
+            const prop = (span && span.getAttribute("data-prop")) || "";
+            const val = span ? text(span) : "";
+            const full = text(el);
+            const rawCap = (span && val ? full.slice(0, full.length - val.length) : full)
+              .replace(/:\s*$/, "")
+              .trim();
+            const cap =
+              prop && rawCap.toLowerCase() !== prop.toLowerCase()
+                ? rawCap
+                : "";
+            if (cap && prop) {
+              bits.push(cap + " (" + prop + ")" + (val !== "" ? " = " + val : ""));
+            } else {
+              bits.push((prop || rawCap || "field") + (val !== "" ? " = " + val : ""));
+            }
             return;
           }
           if (el.tagName === "LABEL") {
@@ -158,7 +184,14 @@
         el.matches("input, select, textarea")
           ? String(el.value || "").trim()
           : text(el);
-      bits.push(prop + (val !== "" ? " = " + val : ""));
+      const pLbl = el.closest("p.label");
+      let cap = "";
+      if (pLbl) {
+        const full = text(pLbl);
+        const rawCap = (val ? full.slice(0, full.length - val.length) : full).replace(/:\s*$/, "").trim();
+        if (rawCap && rawCap.toLowerCase() !== prop.toLowerCase()) cap = rawCap;
+      }
+      bits.push((cap ? cap + " (" + prop + ")" : prop) + (val !== "" ? " = " + val : ""));
     });
     if (bits.length) lines.push("  - " + bits.join("; "));
     return lines;

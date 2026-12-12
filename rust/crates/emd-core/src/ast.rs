@@ -96,6 +96,42 @@ fn format_gwt_card_line(c: &GwtCard) -> String {
 fn collect_wire_bits(node: &WireNode, bits: &mut Vec<String>) {
     match node {
         WireNode::Button { text, .. } => bits.push(format!("button {text}")),
+        WireNode::Label {
+            caption,
+            text,
+            data_prop,
+            ..
+        } => {
+            let cap = caption.trim_end_matches(':').trim();
+            let base = if !cap.is_empty() && !data_prop.is_empty() && cap != data_prop {
+                format!("{cap} ({data_prop})")
+            } else if !data_prop.is_empty() {
+                data_prop.clone()
+            } else {
+                cap.to_string()
+            };
+            if text.is_empty() {
+                if !base.is_empty() {
+                    bits.push(base);
+                }
+            } else {
+                bits.push(format!("{base} = {text}"));
+            }
+        }
+        WireNode::Span { text, data_prop, .. } => {
+            let lbl = if data_prop.is_empty() {
+                text.as_str()
+            } else {
+                data_prop.as_str()
+            };
+            if text.is_empty() || lbl == text {
+                if !lbl.is_empty() {
+                    bits.push(lbl.to_string());
+                }
+            } else {
+                bits.push(format!("{lbl} = {text}"));
+            }
+        }
         WireNode::Text {
             caption,
             value,
@@ -132,9 +168,24 @@ fn collect_wire_bits(node: &WireNode, bits: &mut Vec<String>) {
             };
             bits.push(format!("{lbl} = {selected}"));
         }
+        WireNode::Area { legend, children } => {
+            let mut area_bits = Vec::new();
+            for ch in children {
+                collect_wire_bits(ch, &mut area_bits);
+            }
+            if !legend.is_empty() {
+                let inner = if area_bits.is_empty() {
+                    "(empty)".to_string()
+                } else {
+                    area_bits.join("; ")
+                };
+                bits.push(format!("area {legend}: {inner}"));
+            } else {
+                bits.extend(area_bits);
+            }
+        }
         WireNode::Col { children }
         | WireNode::Row { children, .. }
-        | WireNode::Area { children, .. }
         | WireNode::Group { children, .. } => {
             for ch in children {
                 collect_wire_bits(ch, bits);

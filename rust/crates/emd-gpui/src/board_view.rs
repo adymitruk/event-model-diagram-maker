@@ -8600,6 +8600,9 @@ impl EmdBoardView {
                     Some(v) => Self::mcp_parse_props(v)?,
                     None => Vec::new(),
                 };
+                if kind == "scr" && !props.is_empty() {
+                    return Err("SCR cards store example data in their wireframe ('wire' or macro 'screenFields'), not in card 'props'.".to_string());
+                }
                 let collections = match p.and_then(|o| o.get("collections")) {
                     Some(v) => Self::mcp_parse_collections(v)?,
                     None => Vec::new(),
@@ -8630,6 +8633,7 @@ impl EmdBoardView {
                     "lane": lane.unwrap_or_default(),
                     "kind": kind,
                     "title": title,
+                    "appliedCursor": self.cursor,
                 }))
             }
             "edit_update_card" => {
@@ -8641,9 +8645,13 @@ impl EmdBoardView {
                     .filter(|s| !s.is_empty())
                     .ok_or("cardId is required")?
                     .to_string();
-                if self.state.card(&card_id).is_none() {
-                    return Err(format!("Card not found: {card_id}"));
-                }
+                let is_scr = {
+                    let card = self
+                        .state
+                        .card(&card_id)
+                        .ok_or_else(|| format!("Card not found: {card_id}"))?;
+                    card.kind == "scr"
+                };
                 let mut evs = Vec::new();
                 if let Some(o) = p {
                     if let Some(title) = o.get("title").and_then(|v| v.as_str()) {
@@ -8659,9 +8667,13 @@ impl EmdBoardView {
                         });
                     }
                     if let Some(props_val) = o.get("props") {
+                        let parsed = Self::mcp_parse_props(props_val)?;
+                        if is_scr && !parsed.is_empty() {
+                            return Err("SCR cards store example data in their wireframe ('wire' or macro 'screenFields'), not in card 'props'.".to_string());
+                        }
                         evs.push(BoardEvent::CardPropsSet {
                             card_id: card_id.clone(),
-                            props: Self::mcp_parse_props(props_val)?,
+                            props: parsed,
                         });
                     }
                     if let Some(cols_val) = o.get("collections") {
@@ -8771,7 +8783,58 @@ impl EmdBoardView {
                     }],
                     cx,
                 );
-                Ok(serde_json::json!({ "slc": slc, "text": text, "cursor": self.cursor }))
+                Ok(serde_json::json!({
+                    "slc": slc,
+                    "text": text,
+                    "cursor": self.cursor,
+                    "appliedCursor": self.cursor,
+                }))
+            }
+            "edit_add_gwt" => {
+                require_edit(self)?;
+                let slc = p
+                    .and_then(|o| o.get("slc"))
+                    .and_then(|v| v.as_u64())
+                    .ok_or("slc is required")? as usize;
+                if slc < 1 || slc > self.state.slices {
+                    return Err(format!("Invalid slc {slc}; valid range is 1..={}.", self.state.slices));
+                }
+                let is_emd = p.and_then(|o| o.get("isEmd")).and_then(|v| v.as_bool()).unwrap_or(false);
+                let rmo_id = p.and_then(|o| o.get("rmoId")).and_then(|v| v.as_str()).map(String::from);
+                let mut tmp_evs = Vec::new();
+                if let Some(cards_val) = p.and_then(|o| o.get("cards")).filter(|v| v.is_array()) {
+                    let wrapped = serde_json::json!({ "gwt": cards_val });
+                    Self::mcp_append_annotations(&mut tmp_evs, slc, rmo_id.as_deref(), wrapped.as_object())?;
+                } else {
+                    Self::mcp_append_annotations(&mut tmp_evs, slc, rmo_id.as_deref(), p)?;
+                }
+                let mut cards = Vec::new();
+                for ev in tmp_evs {
+                    if let BoardEvent::GwtTimelineAdded { cards: gc, .. } = ev {
+                        cards.extend(gc);
+                    }
+                }
+                if cards.is_empty() {
+                    return Err("Provide non-empty gwt ([{given, when, then}]) or cards ([{kind, title, props}]).".to_string());
+                }
+                let card_count = cards.len();
+                self.append_events(
+                    vec![BoardEvent::GwtTimelineAdded {
+                        slc: Some(slc),
+                        id: None,
+                        is_emd,
+                        rmo_id,
+                        cards,
+                    }],
+                    cx,
+                );
+                Ok(serde_json::json!({
+                    "slc": slc,
+                    "slcLabel": self.state.slice_label(slc),
+                    "cardCount": card_count,
+                    "cursor": self.cursor,
+                    "appliedCursor": self.cursor,
+                }))
             }
             "list_events" => {
                 let events = self.active_log().events();
@@ -9219,6 +9282,10 @@ impl EmdBoardView {
                     Some(v) => Self::mcp_parse_props(v)?,
                     None => Vec::new(),
                 };
+                let todo_props = match p.and_then(|o| o.get("todoProps")) {
+                    Some(v) => Self::mcp_parse_props(v)?,
+                    None => props.clone(),
+                };
                 let pro_props = match p.and_then(|o| o.get("proProps")) {
                     Some(v) => Self::mcp_parse_props(v)?,
                     None => Vec::new(),
@@ -9251,7 +9318,7 @@ impl EmdBoardView {
                         lane: Some(String::new()),
                         kind: Some("rmo".to_string()),
                         title: todo_title,
-                        props: props.clone(),
+                        props: todo_props,
                         collections,
                         wire: None,
                         emd_gwt_id: None,
