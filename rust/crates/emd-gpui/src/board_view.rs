@@ -32,6 +32,8 @@ use crate::theme::{
 };
 use crate::wireframe::render_wireframe_interactive;
 use emd_core::state::kebab;
+#[cfg(target_arch = "wasm32")]
+use emd_core::parse_history_json;
 use emd_core::{
     AnalysisReport, BitSet, BoardEvent, BoardState, Card, Collection, EventHistory, EventLog,
     GwtCard, Prop, PropGraph, RmoReplayIndex, UbaGapMode, WireNode, analyze_board, describe_event,
@@ -320,6 +322,8 @@ impl EmdBoardView {
                     .update(cx, |this, cx| {
                         this.poll_mcp_bridge(cx);
                         this.poll_ai_worker(cx);
+                        #[cfg(target_arch = "wasm32")]
+                        this.poll_web_commands(cx);
                     })
                     .is_ok();
                 if !keep_going {
@@ -328,6 +332,15 @@ impl EmdBoardView {
             }
         })
         .detach();
+
+        #[cfg(target_arch = "wasm32")]
+        crate::web_io::notify_board_state(
+            &state,
+            &analysis,
+            initial_editing,
+            cursor,
+            mcp_connected_last,
+        );
 
         Self {
             #[cfg(not(target_arch = "wasm32"))]
@@ -416,6 +429,85 @@ impl EmdBoardView {
         }
         self.last_layout_us = finish_timer_us(t0);
         self.clamp_scroll();
+        #[cfg(target_arch = "wasm32")]
+        self.notify_web_state();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn notify_web_state(&self) {
+        crate::web_io::notify_board_state(
+            &self.state,
+            &self.analysis,
+            self.editing,
+            self.cursor,
+            self.mcp_bridge.as_ref().is_some_and(|b| b.is_connected()),
+        );
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn apply_web_history(&mut self, history: EventHistory, cx: &mut Context<Self>) {
+        self.history = history;
+        self.cursor = self.active_log().len();
+        self.state = self.active_log().current_state().clone();
+        self.scroll_x = 0.0;
+        self.scroll_y = 0.0;
+        self.inline_edit = None;
+        self.card_editor = None;
+        self.connect_picker_card_id = None;
+        self.history_open = false;
+        self.history_list_open = false;
+        self.history_heads_open = false;
+        self.history_dragging = None;
+        self.settings_open = false;
+        self.help_open = false;
+        self.ast_open = false;
+        self.export_open = false;
+        self.analyzer_open = false;
+        self.module_help_open = None;
+        self.active_replay = None;
+        self.lock_target = None;
+        self.lock_instances.clear();
+        self.hover_target = None;
+        self.hover_gen = self.hover_gen.wrapping_add(1);
+        self.editing = (self.cursor == 0 || self.state.slices == 0) && self.modules.is_enabled("edit");
+        self.persist_web_history();
+        self.recompute_layout();
+        cx.notify();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn poll_web_commands(&mut self, cx: &mut Context<Self>) {
+        let cmds = crate::web_io::drain_commands();
+        if cmds.is_empty() {
+            return;
+        }
+        for cmd in cmds {
+            match cmd {
+                crate::web_io::WebCommand::LoadHistoryJson(json) => {
+                    match parse_history_json(&json) {
+                        Ok(hist) => self.apply_web_history(hist, cx),
+                        Err(e) => {
+                            self.export_toast = Some(format!("Invalid board JSON: {e}"));
+                            cx.notify();
+                        }
+                    }
+                }
+                crate::web_io::WebCommand::SetEditing(on) => {
+                    self.editing = on && self.modules.is_enabled("edit");
+                    if !self.editing {
+                        self.commit_inline_edit(cx);
+                        self.card_editor = None;
+                        self.connect_picker_card_id = None;
+                    } else {
+                        self.lock_target = None;
+                        self.clear_hover_state();
+                        self.active_replay = None;
+                    }
+                    self.notify_web_state();
+                    cx.notify();
+                }
+            }
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -454,6 +546,7 @@ impl EmdBoardView {
         {
             let _ = active_id;
             self.persist_web_history();
+            crate::web_io::notify_board_activity("edit");
         }
         self.cursor = self.active_log().len();
         self.state = self.active_log().current_state().clone();
@@ -2046,6 +2139,20 @@ impl EmdBoardView {
                     return;
                 }
                 self.export_file(ExportKind::EventsJson, cx);
+            }
+            SettingsAction::OpenWebSplash => {
+                self.settings_open = false;
+                self.maybe_collapse_header();
+                #[cfg(target_arch = "wasm32")]
+                crate::web_io::notify_open_splash();
+                cx.notify();
+            }
+            SettingsAction::ResetBlankBoard => {
+                self.settings_open = false;
+                self.maybe_collapse_header();
+                #[cfg(target_arch = "wasm32")]
+                self.apply_web_history(EventHistory::new(), cx);
+                cx.notify();
             }
         }
     }
@@ -5086,6 +5193,8 @@ impl EmdBoardView {
                             this.clear_hover_state();
                             this.active_replay = None;
                         }
+                        #[cfg(target_arch = "wasm32")]
+                        this.notify_web_state();
                         cx.notify();
                     }),
                 ),
@@ -5358,6 +5467,8 @@ impl EmdBoardView {
                                             this.clear_hover_state();
                                             this.active_replay = None;
                                         }
+                                        #[cfg(target_arch = "wasm32")]
+                                        this.notify_web_state();
                                         cx.notify();
                                     }),
                                 ),
@@ -6235,6 +6346,7 @@ impl EmdBoardView {
                     clipped_ends_cue: self.clipped_ends_cue,
                     hover_delay_ms: self.hover_delay_ms,
                     native_export_enabled,
+                    web_studio_enabled: cfg!(target_arch = "wasm32"),
                     edit_enabled: self.modules.is_enabled("edit"),
                     export_enabled: self.modules.is_enabled("export"),
                     viewport_h: self.viewport_h + self.header_offset_y(),
@@ -7522,6 +7634,8 @@ impl Render for EmdBoardView {
                     }
                     "e" if this.modules.is_enabled("edit") && !ev.keystroke.modifiers.control => {
                         this.editing = !this.editing;
+                        #[cfg(target_arch = "wasm32")]
+                        this.notify_web_state();
                         cx.notify();
                     }
                     _ => {}

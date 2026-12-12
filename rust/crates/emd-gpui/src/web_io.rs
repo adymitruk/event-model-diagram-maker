@@ -1,13 +1,88 @@
 #![cfg(target_arch = "wasm32")]
 
 use js_sys::{Array, Uint8Array};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    Blob, BlobPropertyBag, Headers, HtmlAnchorElement, Request, RequestInit, RequestMode,
-    Response, Url,
+    Blob, BlobPropertyBag, CustomEvent, CustomEventInit, Headers, HtmlAnchorElement, Request,
+    RequestInit, RequestMode, Response, Url,
 };
+
+#[derive(Debug, Clone)]
+pub enum WebCommand {
+    LoadHistoryJson(String),
+    SetEditing(bool),
+}
+
+thread_local! {
+    static PENDING_COMMANDS: RefCell<VecDeque<WebCommand>> = const { RefCell::new(VecDeque::new()) };
+}
+
+pub fn enqueue_command(cmd: WebCommand) {
+    PENDING_COMMANDS.with(|q| q.borrow_mut().push_back(cmd));
+}
+
+pub fn drain_commands() -> Vec<WebCommand> {
+    PENDING_COMMANDS.with(|q| q.borrow_mut().drain(..).collect())
+}
+
+pub fn dispatch_custom_event(name: &str, detail_json: Option<&str>) {
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let init = CustomEventInit::new();
+    if let Some(raw) = detail_json {
+        if let Ok(parsed) = js_sys::JSON::parse(raw) {
+            init.set_detail(&parsed);
+        } else {
+            init.set_detail(&JsValue::from_str(raw));
+        }
+    }
+    if let Ok(ev) = CustomEvent::new_with_event_init_dict(name, &init) {
+        let _ = win.dispatch_event(&ev);
+    }
+}
+
+pub fn notify_board_activity(source: &str) {
+    let payload = serde_json::json!({ "source": source }).to_string();
+    dispatch_custom_event("emd:board-activity", Some(&payload));
+}
+
+pub fn notify_open_splash() {
+    dispatch_custom_event("emd:open-splash", None);
+}
+
+pub fn notify_board_state(
+    state: &emd_core::BoardState,
+    analysis: &emd_core::AnalysisReport,
+    editing: bool,
+    cursor: usize,
+    mcp_connected: bool,
+) {
+    let coms = state.cards.iter().filter(|c| c.kind == "com").count();
+    let evts = state.cards.iter().filter(|c| c.kind == "evt").count();
+    let rmos = state.cards.iter().filter(|c| c.kind == "rmo").count();
+    let pros = state.cards.iter().filter(|c| c.kind == "pro").count();
+    let payload = serde_json::json!({
+        "title": state.title,
+        "slices": state.slices,
+        "wfls": state.wfls.len(),
+        "coms": coms,
+        "evts": evts,
+        "rmos": rmos,
+        "pros": pros,
+        "joins": state.joins.len(),
+        "issues": analysis.issues.len(),
+        "editing": editing,
+        "cursor": cursor,
+        "mcpConnected": mcp_connected,
+    })
+    .to_string();
+    dispatch_custom_event("emd:board-state", Some(&payload));
+}
 
 pub fn storage_get(key: &str) -> Option<String> {
     let win = web_sys::window()?;

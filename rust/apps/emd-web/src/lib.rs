@@ -49,4 +49,18 @@ mod web_mount {
 
         Ok(())
     }
+
+    /// Replace the active board's history stream live from JSON without reloading WASM.
+    #[wasm_bindgen]
+    pub fn load_board_json(events_json: &str) {
+        emd_gpui::web_io::enqueue_command(emd_gpui::web_io::WebCommand::LoadHistoryJson(
+            events_json.to_string(),
+        ));
+    }
+
+    /// Toggle Edit vs View mode live from the host HTML page (e.g. interactive tutorial).
+    #[wasm_bindgen]
+    pub fn set_editing_mode(editing: bool) {
+        emd_gpui::web_io::enqueue_command(emd_gpui::web_io::WebCommand::SetEditing(editing));
+    }
 }

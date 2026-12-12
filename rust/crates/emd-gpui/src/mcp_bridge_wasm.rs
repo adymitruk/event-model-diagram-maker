@@ -227,6 +227,7 @@ fn connect_ws(inner: Rc<RefCell<WasmBridgeInner>>) {
             st.connected = true;
             st.delay_ms = 1500;
             send_hello_locked(&st);
+            crate::web_io::notify_board_activity("mcp-connect");
         });
         ws.set_onopen(Some(onopen.as_ref().unchecked_ref()));
         onopen.forget();
@@ -261,6 +262,7 @@ fn connect_ws(inner: Rc<RefCell<WasmBridgeInner>>) {
                 params,
                 ws: Rc::clone(&ws_slot_msg),
             });
+            crate::web_io::notify_board_activity("mcp-rpc");
         });
         ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
         onmessage.forget();

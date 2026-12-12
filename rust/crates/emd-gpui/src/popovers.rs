@@ -972,6 +972,7 @@ pub struct SettingsViewData {
     pub clipped_ends_cue: bool,
     pub hover_delay_ms: u32,
     pub native_export_enabled: bool,
+    pub web_studio_enabled: bool,
     pub edit_enabled: bool,
     pub export_enabled: bool,
     pub viewport_h: f32,
@@ -1002,6 +1003,8 @@ pub enum SettingsAction {
     ExportMarkdown,
     ExportHtml,
     ExportEventsJson,
+    OpenWebSplash,
+    ResetBlankBoard,
 }
 
 pub fn render_settings_popover<V: Render + 'static>(
@@ -1175,6 +1178,8 @@ pub fn render_settings_popover<V: Render + 'static>(
     let exp_md = small_btn(("exp-md", 1), "EMD.md".into(), false, SettingsAction::ExportMarkdown, cx);
     let exp_html = small_btn(("exp-html", 2), ".emd.html".into(), false, SettingsAction::ExportHtml, cx);
     let exp_json = small_btn(("exp-json", 3), "events.json".into(), false, SettingsAction::ExportEventsJson, cx);
+    let btn_splash = small_btn(("web-splash", 1), "Examples & Tutorial".into(), false, SettingsAction::OpenWebSplash, cx);
+    let btn_blank = small_btn(("web-blank", 2), "Blank Board".into(), false, SettingsAction::ResetBlankBoard, cx);
 
     let name_lookup = |id: &str| -> String {
         data.modules
@@ -1499,6 +1504,19 @@ pub fn render_settings_popover<V: Render + 'static>(
                         .gap(px(4.0))
                         .child(div().text_size(px(11.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Export files"))
                         .child(div().flex().flex_row().flex_wrap().gap(px(4.0)).child(exp_md).child(exp_html).child(exp_json)),
+                )
+            })
+            .when(data.web_studio_enabled, |d| {
+                d.child(
+                    div()
+                        .border_t_1()
+                        .border_color(divider_color())
+                        .pt(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(div().text_size(px(11.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Workspace"))
+                        .child(div().flex().flex_row().flex_wrap().gap(px(4.0)).child(btn_splash).child(btn_blank)),
                 )
             }),
     )

@@ -9,22 +9,35 @@
     :root {
       color-scheme: light dark;
       --bg: #ffffff;
-      --fg: #1f2937;
+      --fg: #111827;
       --muted: #6b7280;
       --accent: #2563eb;
-      --panel: #f8fafc;
+      --accent-hover: #1d4ed8;
+      --accent-soft: rgba(37, 99, 235, 0.12);
+      --ok: #16a34a;
+      --ok-soft: rgba(22, 163, 74, 0.14);
+      --panel: #ffffff;
+      --panel-alt: #f8fafc;
       --border: #e5e7eb;
+      --shadow: 0 22px 54px rgba(15, 23, 42, 0.22);
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #0f172a;
         --fg: #f1f5f9;
         --muted: #94a3b8;
-        --accent: #60a5fa;
-        --panel: #1e293b;
+        --accent: #3b82f6;
+        --accent-hover: #60a5fa;
+        --accent-soft: rgba(59, 130, 246, 0.18);
+        --ok: #22c55e;
+        --ok-soft: rgba(34, 197, 94, 0.18);
+        --panel: #111827;
+        --panel-alt: #1e293b;
         --border: #334155;
+        --shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
       }
     }
+    * { box-sizing: border-box; }
     html, body {
       margin: 0;
       width: 100%;
@@ -34,6 +47,8 @@
       color: var(--fg);
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
+
+    /* Boot screen */
     #emd-boot {
       position: fixed;
       inset: 0;
@@ -60,19 +75,11 @@
       border-radius: 50%;
       animation: emd-spin 0.8s linear infinite;
     }
-    @keyframes emd-spin {
-      to { transform: rotate(360deg); }
-    }
-    #emd-boot-title {
-      font-size: 16px;
-      font-weight: 600;
-    }
-    #emd-boot-sub {
-      font-size: 13px;
-      color: var(--muted);
-      max-width: 460px;
-      line-height: 1.45;
-    }
+    @keyframes emd-spin { to { transform: rotate(360deg); } }
+    #emd-boot-title { font-size: 16px; font-weight: 600; }
+    #emd-boot-sub { font-size: 13px; color: var(--muted); max-width: 460px; line-height: 1.45; }
+
+    /* File drop overlay */
     #emd-drop-overlay {
       position: fixed;
       inset: 16px;
@@ -87,8 +94,301 @@
       z-index: 10000;
       pointer-events: none;
     }
-    #emd-drop-overlay.active {
+    #emd-drop-overlay.active { display: flex; }
+
+    /* Non-blocking floating splash */
+    #emd-splash {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 9000;
+      pointer-events: none;
+    }
+    #emd-splash.open { display: flex; }
+    .emd-splash-card {
+      pointer-events: auto;
+      width: min(560px, 100%);
+      background: color-mix(in srgb, var(--panel) 96%, transparent);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      padding: 20px 22px 16px;
       display: flex;
+      flex-direction: column;
+      gap: 14px;
+      animation: emd-pop 0.16s ease-out;
+    }
+    @keyframes emd-pop {
+      from { opacity: 0; transform: translateY(8px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .emd-splash-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .emd-splash-badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-bottom: 6px;
+    }
+    .emd-splash-title {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .emd-splash-desc {
+      margin: 5px 0 0;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+    .emd-icon-close {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 8px;
+      width: 28px;
+      height: 28px;
+      cursor: pointer;
+      font-size: 15px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+    .emd-icon-close:hover {
+      color: var(--fg);
+      background: var(--panel-alt);
+    }
+    .emd-splash-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 520px) {
+      .emd-splash-grid { grid-template-columns: 1fr; }
+    }
+    .emd-choice {
+      text-align: left;
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--fg);
+      border-radius: 10px;
+      padding: 11px 12px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: border-color 0.12s ease, transform 0.12s ease, background 0.12s ease;
+    }
+    .emd-choice:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+    .emd-choice.primary {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .emd-choice-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .emd-choice-tag {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--muted);
+      background: color-mix(in srgb, var(--panel) 80%, transparent);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 1px 7px;
+    }
+    .emd-choice.primary .emd-choice-tag {
+      color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+    .emd-choice-sub {
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--muted);
+    }
+    .emd-splash-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .emd-foot-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .emd-link-btn {
+      background: var(--panel-alt);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .emd-link-btn:hover { border-color: var(--accent); }
+    .emd-chk {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .emd-hint {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    /* Interactive 2-slice tutorial overlay (non-blocking spotlight + step card) */
+    #emd-tutorial {
+      position: fixed;
+      inset: 0;
+      z-index: 8800;
+      pointer-events: none;
+      display: none;
+    }
+    #emd-tutorial.open { display: block; }
+    #emd-tut-ring {
+      position: fixed;
+      pointer-events: none;
+      border: 2.5px solid var(--accent);
+      border-radius: 12px;
+      box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.24), 0 0 24px rgba(37, 99, 235, 0.35);
+      transition: left 0.22s ease, top 0.22s ease, width 0.22s ease, height 0.22s ease, opacity 0.18s ease;
+      animation: emd-pulse 1.9s ease-in-out infinite;
+    }
+    @keyframes emd-pulse {
+      0%, 100% { box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.22), 0 0 18px rgba(37, 99, 235, 0.28); }
+      50% { box-shadow: 0 0 0 7px rgba(37, 99, 235, 0.32), 0 0 28px rgba(37, 99, 235, 0.45); }
+    }
+    #emd-tut-tag {
+      position: absolute;
+      top: -26px;
+      left: 8px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+    }
+    #emd-tut-card {
+      position: fixed;
+      pointer-events: auto;
+      width: min(390px, calc(100vw - 24px));
+      background: color-mix(in srgb, var(--panel) 97%, transparent);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: left 0.22s ease, top 0.22s ease, right 0.22s ease, bottom 0.22s ease;
+    }
+    .emd-tut-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .emd-tut-step {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--accent);
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+    .emd-tut-status {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      color: var(--ok);
+      background: var(--ok-soft);
+      display: none;
+    }
+    .emd-tut-status.done { display: inline-block; }
+    .emd-tut-title {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 700;
+    }
+    .emd-tut-body {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+    .emd-tut-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+    .emd-tut-btns {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .emd-btn {
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--fg);
+      border-radius: 7px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .emd-btn:hover:not(:disabled) { border-color: var(--accent); }
+    .emd-btn:disabled { opacity: 0.45; cursor: default; }
+    .emd-btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .emd-btn.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .emd-btn.helper {
+      background: var(--accent-soft);
+      border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+      color: var(--accent);
     }
   </style>
 </head>
@@ -98,16 +398,137 @@
     <div id="emd-boot-title">Loading Event Modeling Studio…</div>
     <div id="emd-boot-sub">Initializing Rust + WebAssembly canvas (100% client-only).</div>
   </div>
-  <div id="emd-drop-overlay">Drop an EMD events JSON file to load it into this board</div>
+
+  <div id="emd-drop-overlay">Drop an EMD .events.json file to load it into this board</div>
+
+  <div id="emd-splash" role="dialog" aria-modal="false" aria-labelledby="emd-splash-title">
+    <div class="emd-splash-card">
+      <div class="emd-splash-head">
+        <div>
+          <span class="emd-splash-badge">100% Client-Only · Rust + WebAssembly</span>
+          <h1 class="emd-splash-title" id="emd-splash-title">Event Modeling Studio</h1>
+          <p class="emd-splash-desc">
+            You're looking at a blank Event Model canvas running locally in your browser — models persist in browser storage, and you can connect your own LLM key, local Ollama, or an MCP agent (Antigravity / Hermes).
+          </p>
+        </div>
+        <button type="button" class="emd-icon-close" id="emd-splash-close" title="Dismiss to blank canvas (Esc)">✕</button>
+      </div>
+
+      <div class="emd-splash-grid">
+        <button type="button" class="emd-choice primary" id="emd-pick-blank">
+          <div class="emd-choice-title">
+            <span>Blank Event Model</span>
+            <span class="emd-choice-tag">Default</span>
+          </div>
+          <div class="emd-choice-sub">Start modeling from scratch. Clicking anywhere outside this card also opens the blank canvas.</div>
+        </button>
+
+        <button type="button" class="emd-choice" id="emd-pick-todo">
+          <div class="emd-choice-title">
+            <span>Todo App</span>
+            <span class="emd-choice-tag">Small · 8 slices</span>
+          </div>
+          <div class="emd-choice-sub">Clean 4-workflow CRUD example (Add, Finish, Reopen, Delete) with full wireframes &amp; 0 analyzer issues.</div>
+        </button>
+
+        <button type="button" class="emd-choice" id="emd-pick-tutorial">
+          <div class="emd-choice-title">
+            <span>Interactive Tutorial</span>
+            <span class="emd-choice-tag">Guided · 2 slices</span>
+          </div>
+          <div class="emd-choice-sub">Walks you step-by-step through creating a Command slice, a Read Model slice, and wiring data flow.</div>
+        </button>
+
+        <button type="button" class="emd-choice" id="emd-pick-unconference">
+          <div class="emd-choice-title">
+            <span>Unconference Organizer</span>
+            <span class="emd-choice-tag">Full · 72 slices</span>
+          </div>
+          <div class="emd-choice-sub">Complete multi-user showcase with processors, 3NF payment flows, failure handling, and history playback.</div>
+        </button>
+      </div>
+
+      <div class="emd-splash-foot">
+        <div class="emd-foot-actions">
+          <input type="file" id="emd-import-input" accept=".json,application/json" hidden>
+          <button type="button" class="emd-link-btn" id="emd-import-btn">Import .events.json</button>
+          <label class="emd-chk">
+            <input type="checkbox" id="emd-hide-splash">
+            <span>Don't show on startup</span>
+          </label>
+        </div>
+        <span class="emd-hint">Click anywhere outside or connect MCP to start blank</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="emd-tutorial" aria-live="polite">
+    <div id="emd-tut-ring"><div id="emd-tut-tag">Look here</div></div>
+    <div id="emd-tut-card">
+      <div class="emd-tut-top">
+        <span class="emd-tut-step" id="emd-tut-step">Step 1 of 6</span>
+        <span class="emd-tut-status" id="emd-tut-status">✓ Step complete</span>
+        <button type="button" class="emd-icon-close" id="emd-tut-exit" title="Exit tutorial">✕</button>
+      </div>
+      <h2 class="emd-tut-title" id="emd-tut-title"></h2>
+      <p class="emd-tut-body" id="emd-tut-body"></p>
+      <div class="emd-tut-actions" id="emd-tut-actions">
+        <div class="emd-tut-btns">
+          <button type="button" class="emd-btn" id="emd-tut-back">Back</button>
+          <button type="button" class="emd-btn helper" id="emd-tut-apply"></button>
+        </div>
+        <button type="button" class="emd-btn primary" id="emd-tut-next">Next →</button>
+      </div>
+    </div>
+  </div>
 
   <script type="module">
-    import init, { mount_emd_editor } from "./pkg/emd_web.js";
+    import init, {
+      mount_emd_editor,
+      load_board_json,
+      set_editing_mode,
+    } from "./pkg/emd_web.js";
+
+    const HIDE_SPLASH_KEY = "emd:v2:hide_splash";
 
     const bootEl = document.getElementById("emd-boot");
     const bootTitle = document.getElementById("emd-boot-title");
     const bootSub = document.getElementById("emd-boot-sub");
     const bootSpinner = document.getElementById("emd-boot-spinner");
     const dropOverlay = document.getElementById("emd-drop-overlay");
+    const splashEl = document.getElementById("emd-splash");
+    const splashCard = splashEl.querySelector(".emd-splash-card");
+    const hideSplashChk = document.getElementById("emd-hide-splash");
+    const importInput = document.getElementById("emd-import-input");
+
+    const tutEl = document.getElementById("emd-tutorial");
+    const tutRing = document.getElementById("emd-tut-ring");
+    const tutTag = document.getElementById("emd-tut-tag");
+    const tutCard = document.getElementById("emd-tut-card");
+    const tutStepLbl = document.getElementById("emd-tut-step");
+    const tutStatus = document.getElementById("emd-tut-status");
+    const tutTitle = document.getElementById("emd-tut-title");
+    const tutBody = document.getElementById("emd-tut-body");
+    const tutBackBtn = document.getElementById("emd-tut-back");
+    const tutApplyBtn = document.getElementById("emd-tut-apply");
+    const tutNextBtn = document.getElementById("emd-tut-next");
+
+    let activeCfg = null;
+    let boardState = {
+      title: "",
+      slices: 0,
+      wfls: 0,
+      coms: 0,
+      evts: 0,
+      rmos: 0,
+      pros: 0,
+      joins: 0,
+      issues: 0,
+      editing: true,
+      cursor: 0,
+      mcpConnected: false,
+    };
+    let tutorialStep = -1;
 
     function sanitizeId(raw) {
       return String(raw || "")
@@ -144,22 +565,37 @@
           boardId = "mcp";
         }
       }
-      if (!boardId) {
-        boardId = "default";
-      }
+      if (!boardId) boardId = "default";
 
-      const storageKey = `emd:v2:board:${boardId}`;
+      const exampleRaw = (qp.get("example") || "").trim().toLowerCase();
+      const example = exampleRaw === "todo" || exampleRaw === "unconference" ? exampleRaw : "";
       const blank = qp.get("blank") === "1" || qp.get("blank") === "true";
       const reset = qp.get("reset") === "1" || qp.get("reset") === "true";
+      const tutorial = qp.get("tutorial") === "1" || qp.get("tutorial") === "true";
 
       return {
         boardId,
-        storageKey,
+        storageKey: `emd:v2:board:${boardId}`,
         mcpUrl: mcpUrl || null,
+        example,
         blank,
         reset,
+        tutorial,
         label: boardId === "default" ? "browser storage" : `board: ${boardId}`,
       };
+    }
+
+    function hasSavedEvents(raw) {
+      if (!raw || !raw.trim()) return false;
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.length > 0;
+        if (parsed && Array.isArray(parsed.events)) return parsed.events.length > 0;
+        if (parsed && Array.isArray(parsed.heads)) {
+          return parsed.heads.some((h) => Array.isArray(h.events) && h.events.length > 0);
+        }
+      } catch (_) {}
+      return false;
     }
 
     function hasWebGpuOrWebGl2() {
@@ -178,7 +614,420 @@
       bootSub.textContent = details;
     }
 
-    function wireDragAndDropImport(storageKey) {
+    async function fetchExampleJson(name) {
+      const resp = await fetch(`./examples/${name}.events.json`, { cache: "no-cache" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${name} example`);
+      return await resp.text();
+    }
+
+    function showSplash() {
+      if (tutorialStep >= 0) closeTutorial();
+      splashEl.classList.add("open");
+    }
+
+    function hideSplash() {
+      splashEl.classList.remove("open");
+    }
+
+    async function loadExampleLive(name) {
+      hideSplash();
+      closeTutorial();
+      try {
+        const text = await fetchExampleJson(name);
+        load_board_json(text);
+      } catch (err) {
+        alert(`Could not load example: ${err && err.message ? err.message : err}`);
+      }
+    }
+
+    function loadBlankLive(editing) {
+      hideSplash();
+      load_board_json("[]");
+      set_editing_mode(Boolean(editing));
+    }
+
+    // Progressive 2-slice tutorial event streams (verified against emd_core::analyze_board = 0 issues)
+    function tutorialEventsSlice1() {
+      return [
+        { type: "BoardTitleSet", title: "Tasks Demo (Tutorial)" },
+        { type: "UserAdded", name: "Alex", lane: "alex" },
+        { type: "ServiceAdded", name: "Tasks", lane: "tasks" },
+        { type: "WorkflowAdded", goal: "Manage Tasks" },
+        { type: "SliceAdded", wflIndex: 0, sliceType: "com", autoPlaceholder: false },
+        {
+          type: "CardAdded",
+          id: "scr-1",
+          slc: 1,
+          band: "uba",
+          lane: "alex",
+          kind: "scr",
+          title: "Task Board",
+          props: [],
+          wire: {
+            type: "area",
+            legend: "New Task",
+            children: [
+              {
+                type: "text",
+                caption: "Title",
+                value: "Ship v1",
+                dataProp: "title",
+                dataClass: "com-data",
+              },
+              {
+                type: "button",
+                text: "Add Task",
+                dataProp: "",
+                dataClass: "",
+              },
+            ],
+          },
+        },
+        {
+          type: "CardAdded",
+          id: "com-1",
+          slc: 1,
+          band: "mba",
+          lane: "",
+          kind: "com",
+          title: "Add Task",
+          props: [
+            { name: "taskId", value: "T-1" },
+            { name: "title", value: "Ship v1" },
+          ],
+        },
+        {
+          type: "CardAdded",
+          id: "evt-1",
+          slc: 1,
+          band: "lba",
+          lane: "tasks",
+          kind: "evt",
+          title: "Task Added",
+          props: [
+            { name: "taskId", value: "T-1" },
+            { name: "title", value: "Ship v1" },
+          ],
+        },
+      ];
+    }
+
+    function tutorialEventsSlice2(withJoin) {
+      const evs = tutorialEventsSlice1().concat([
+        { type: "SliceAdded", wflIndex: 0, sliceType: "rmo", autoPlaceholder: false },
+        {
+          type: "CardAdded",
+          id: "rmo-2",
+          slc: 2,
+          band: "mba",
+          lane: "",
+          kind: "rmo",
+          title: "Task List",
+          props: [
+            { name: "taskId", value: "T-1" },
+            { name: "title", value: "Ship v1" },
+          ],
+        },
+        {
+          type: "CardAdded",
+          id: "scr-2",
+          slc: 2,
+          band: "uba",
+          lane: "alex",
+          kind: "scr",
+          title: "Task Board",
+          props: [],
+          wire: {
+            type: "area",
+            legend: "Tasks",
+            children: [
+              {
+                type: "label",
+                caption: "Latest",
+                text: "Ship v1",
+                dataProp: "title",
+                dataClass: "rmo-data",
+              },
+            ],
+          },
+        },
+      ]);
+      if (withJoin) {
+        evs.push({ type: "JoinAdded", fromId: "evt-1", toId: "rmo-2" });
+      }
+      return evs;
+    }
+
+    const TUTORIAL_STEPS = [
+      {
+        tag: "Edit toolbar & bands",
+        title: "Welcome to the 2-Slice Tutorial",
+        body: "Event Models read left to right across horizontal bands: User Screens (top), Commands in blue / Read Models in green (middle), and Events in orange (bottom). Edit mode gives you the + WFL / + COM / + RMO toolbar at bottom-right.",
+        spotlight: (w, h) => ({
+          left: Math.max(16, w - 470),
+          top: Math.max(16, h - 62),
+          width: Math.min(458, w - 32),
+          height: 50,
+        }),
+        cardPos: "top-right",
+        checkDone: () => true,
+        helperLabel: "",
+        helperRun: null,
+      },
+      {
+        tag: "Add Workflow + Command Slice",
+        title: "Step 1 of 2 Slices: State Change (COM → EVT)",
+        body: "Click '+ Add Workflow (WFL)' (or '+ WFL' at top-left) to create your first Workflow and Command slice. In Event Modeling, adding a blue Command automatically creates its matching orange Event right below it.",
+        spotlight: (w) => ({
+          left: 112,
+          top: 48,
+          width: Math.min(410, Math.max(240, w - 140)),
+          height: 118,
+        }),
+        cardPos: "bottom-left",
+        checkDone: (s) => s.wfls >= 1 && s.coms >= 1 && s.evts >= 1,
+        helperLabel: "Build Slice 1.1 for me",
+        helperRun: () => {
+          load_board_json(JSON.stringify(tutorialEventsSlice1()));
+        },
+      },
+      {
+        tag: "Click + RMO to add State View",
+        title: "Step 2 of 2 Slices: State View (RMO)",
+        body: "Now add a green Read Model slice on the right using '+ RMO' in the bottom-right Edit bar. Read Models project past Events into the exact view shown on a User Screen.",
+        spotlight: (w, h) => ({
+          left: Math.max(16, w - 405),
+          top: Math.max(16, h - 60),
+          width: 96,
+          height: 48,
+        }),
+        cardPos: "top-right",
+        checkDone: (s) => s.rmos >= 1,
+        helperLabel: "Build Slice 1.2 for me",
+        helperRun: () => {
+          load_board_json(JSON.stringify(tutorialEventsSlice2(false)));
+        },
+      },
+      {
+        tag: "Wire EVT → RMO connector",
+        title: "Connect Data Flow (EVT → RMO)",
+        body: "Hover the green Read Model in Slice 1.2 (or click its connector dot while Editing) and link 'EVT Task Added' → 'RMO Task List'. Notice arrows strictly flow left → right from orange Events into green Read Models.",
+        spotlight: (w, h) => ({
+          left: 110,
+          top: Math.max(80, Math.round(h * 0.28)),
+          width: Math.min(540, Math.max(260, w - 220)),
+          height: Math.min(340, Math.max(200, Math.round(h * 0.45))),
+        }),
+        cardPos: "bottom-right",
+        checkDone: (s) => s.joins >= 1,
+        helperLabel: "Connect EVT → RMO for me",
+        helperRun: () => {
+          load_board_json(JSON.stringify(tutorialEventsSlice2(true)));
+          set_editing_mode(true);
+        },
+      },
+      {
+        tag: "Burger menu · Analyzer ✓ · AI Chat",
+        title: "Inspect, Scrub & Verify Completeness",
+        body: "Switch out of Edit mode so you can hover any card or value to trace lineage across connectors, scrub history at bottom-left, or open the top-right '✓' Analyzer to verify 0 unsourced fields.",
+        spotlight: (w) => ({
+          left: 8,
+          top: 4,
+          width: Math.max(220, w - 16),
+          height: 44,
+        }),
+        cardPos: "bottom-center",
+        checkDone: (s) => !s.editing && s.slices >= 2,
+        helperLabel: "Switch to View Mode",
+        helperRun: () => {
+          set_editing_mode(false);
+        },
+      },
+      {
+        tag: "Your 2-Slice Event Model is ready!",
+        title: "You Built a Working Event Model",
+        body: "You created a Workflow with a Command slice (Screen → COM → EVT), a Read Model slice (RMO → Screen), and wired the EVT → RMO data flow with ✓ 0 analyzer issues. Where next?",
+        spotlight: (w, h) => ({
+          left: 120,
+          top: 60,
+          width: Math.min(560, Math.max(280, w - 240)),
+          height: Math.min(460, Math.max(220, h - 180)),
+        }),
+        cardPos: "bottom-right",
+        checkDone: () => true,
+        helperLabel: "Open Todo Example",
+        helperRun: () => loadExampleLive("todo"),
+      },
+    ];
+
+    function positionTutorialUi() {
+      if (tutorialStep < 0 || tutorialStep >= TUTORIAL_STEPS.length) return;
+      const step = TUTORIAL_STEPS[tutorialStep];
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const rect = step.spotlight(w, h);
+      tutRing.style.left = `${Math.round(rect.left)}px`;
+      tutRing.style.top = `${Math.round(rect.top)}px`;
+      tutRing.style.width = `${Math.round(rect.width)}px`;
+      tutRing.style.height = `${Math.round(rect.height)}px`;
+      tutTag.textContent = step.tag;
+
+      tutCard.style.left = "auto";
+      tutCard.style.right = "auto";
+      tutCard.style.top = "auto";
+      tutCard.style.bottom = "auto";
+      if (step.cardPos === "top-right") {
+        tutCard.style.right = "16px";
+        tutCard.style.top = "56px";
+      } else if (step.cardPos === "bottom-left") {
+        tutCard.style.left = "16px";
+        tutCard.style.bottom = "64px";
+      } else if (step.cardPos === "bottom-center") {
+        tutCard.style.left = `${Math.max(12, Math.round((w - Math.min(390, w - 24)) / 2))}px`;
+        tutCard.style.top = "68px";
+      } else {
+        tutCard.style.right = "16px";
+        tutCard.style.bottom = "64px";
+      }
+    }
+
+    function renderTutorialStep() {
+      if (tutorialStep < 0 || tutorialStep >= TUTORIAL_STEPS.length) {
+        tutEl.classList.remove("open");
+        return;
+      }
+      tutEl.classList.add("open");
+      const step = TUTORIAL_STEPS[tutorialStep];
+      tutStepLbl.textContent = `Step ${tutorialStep + 1} of ${TUTORIAL_STEPS.length}`;
+      tutTitle.textContent = step.title;
+      tutBody.textContent = step.body;
+
+      const done = step.checkDone(boardState);
+      tutStatus.classList.toggle("done", tutorialStep > 0 && tutorialStep < 5 && done);
+
+      tutBackBtn.disabled = tutorialStep === 0;
+      if (step.helperLabel) {
+        tutApplyBtn.style.display = "";
+        tutApplyBtn.textContent = step.helperLabel;
+      } else {
+        tutApplyBtn.style.display = "none";
+      }
+      tutNextBtn.textContent =
+        tutorialStep === TUTORIAL_STEPS.length - 1 ? "Keep Editing This Model" : "Next →";
+
+      positionTutorialUi();
+    }
+
+    function startTutorial() {
+      hideSplash();
+      load_board_json("[]");
+      set_editing_mode(true);
+      tutorialStep = 0;
+      renderTutorialStep();
+    }
+
+    function closeTutorial() {
+      tutorialStep = -1;
+      tutEl.classList.remove("open");
+    }
+
+    function wireInteractions(cfg) {
+      try {
+        hideSplashChk.checked = localStorage.getItem(HIDE_SPLASH_KEY) === "1";
+      } catch (_) {}
+
+      hideSplashChk.addEventListener("change", () => {
+        try {
+          if (hideSplashChk.checked) localStorage.setItem(HIDE_SPLASH_KEY, "1");
+          else localStorage.removeItem(HIDE_SPLASH_KEY);
+        } catch (_) {}
+      });
+
+      document.getElementById("emd-splash-close").addEventListener("click", () => hideSplash());
+      document.getElementById("emd-pick-blank").addEventListener("click", () => loadBlankLive(true));
+      document.getElementById("emd-pick-todo").addEventListener("click", () => loadExampleLive("todo"));
+      document.getElementById("emd-pick-tutorial").addEventListener("click", () => startTutorial());
+      document.getElementById("emd-pick-unconference").addEventListener("click", () => loadExampleLive("unconference"));
+
+      document.getElementById("emd-import-btn").addEventListener("click", () => {
+        importInput.value = "";
+        importInput.click();
+      });
+      importInput.addEventListener("change", async () => {
+        const file = importInput.files && importInput.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          JSON.parse(text);
+          hideSplash();
+          closeTutorial();
+          load_board_json(text);
+        } catch (err) {
+          alert(`Could not import JSON: ${err && err.message ? err.message : err}`);
+        }
+      });
+
+      // Non-blocking dismiss: clicking outside the card dismisses splash without eating the canvas click.
+      window.addEventListener(
+        "pointerdown",
+        (ev) => {
+          if (!splashEl.classList.contains("open")) return;
+          if (splashCard && splashCard.contains(ev.target)) return;
+          hideSplash();
+        },
+        true
+      );
+      window.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          if (splashEl.classList.contains("open")) hideSplash();
+          else if (tutorialStep >= 0) closeTutorial();
+        }
+      });
+
+      // Tutorial controls
+      document.getElementById("emd-tut-exit").addEventListener("click", () => closeTutorial());
+      tutBackBtn.addEventListener("click", () => {
+        if (tutorialStep > 0) {
+          tutorialStep -= 1;
+          renderTutorialStep();
+        }
+      });
+      tutNextBtn.addEventListener("click", () => {
+        if (tutorialStep + 1 < TUTORIAL_STEPS.length) {
+          tutorialStep += 1;
+          if (tutorialStep === 4) set_editing_mode(false);
+          renderTutorialStep();
+        } else {
+          set_editing_mode(true);
+          closeTutorial();
+        }
+      });
+      tutApplyBtn.addEventListener("click", () => {
+        const step = TUTORIAL_STEPS[tutorialStep];
+        if (step && step.helperRun) step.helperRun();
+      });
+
+      // Live WASM events -> JS UI sync
+      window.addEventListener("emd:board-activity", () => {
+        hideSplash();
+      });
+      window.addEventListener("emd:open-splash", () => {
+        showSplash();
+      });
+      window.addEventListener("emd:board-state", (ev) => {
+        if (ev && ev.detail && typeof ev.detail === "object") {
+          boardState = ev.detail;
+          if (ev.detail.mcpConnected || ev.detail.cursor > 0 || ev.detail.slices > 0) {
+            // Keep splash hidden when user/MCP actively loads or builds something
+          }
+          if (tutorialStep >= 0) renderTutorialStep();
+        }
+      });
+      window.addEventListener("resize", () => {
+        if (tutorialStep >= 0) positionTutorialUi();
+      });
+
+      // Drag and drop .events.json
       let depth = 0;
       window.addEventListener("dragenter", (ev) => {
         if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes("Files")) return;
@@ -203,13 +1052,17 @@
         try {
           const text = await file.text();
           const parsed = JSON.parse(text);
-          const valid = Array.isArray(parsed) || (parsed && typeof parsed === "object" && (Array.isArray(parsed.events) || Array.isArray(parsed.heads)));
+          const valid =
+            Array.isArray(parsed) ||
+            (parsed && typeof parsed === "object" && (Array.isArray(parsed.events) || Array.isArray(parsed.heads)));
           if (!valid) {
             alert("Unsupported JSON file. Drop an exported .events.json file.");
             return;
           }
-          localStorage.setItem(storageKey, text);
-          window.location.reload();
+          localStorage.setItem(cfg.storageKey, text);
+          hideSplash();
+          closeTutorial();
+          load_board_json(text);
         } catch (err) {
           alert(`Could not import file: ${err && err.message ? err.message : err}`);
         }
@@ -220,26 +1073,32 @@
       if (cfg.reset) {
         try { localStorage.removeItem(cfg.storageKey); } catch (_) {}
       }
-      try {
-        const saved = localStorage.getItem(cfg.storageKey);
-        if (saved && saved.trim()) {
-          return saved;
+      if (cfg.example) {
+        try {
+          return { json: await fetchExampleJson(cfg.example), hasData: true };
+        } catch (err) {
+          console.warn("Example load failed, falling back to blank:", err);
         }
-      } catch (_) {}
-
-      if (cfg.blank || cfg.mcpUrl) {
-        return "[]";
       }
-
-      try {
-        const resp = await fetch("./starter.events.json", { cache: "no-cache" });
-        if (resp.ok) {
-          const text = await resp.text();
-          if (text && text.trim()) return text;
-        }
-      } catch (_) {}
-
-      return "[]";
+      if (cfg.tutorial) {
+        return { json: "[]", hasData: false };
+      }
+      if (!cfg.blank && !cfg.mcpUrl) {
+        try {
+          const saved = localStorage.getItem(cfg.storageKey);
+          if (hasSavedEvents(saved)) {
+            return { json: saved, hasData: true };
+          }
+        } catch (_) {}
+      } else if (cfg.mcpUrl) {
+        try {
+          const saved = localStorage.getItem(cfg.storageKey);
+          if (hasSavedEvents(saved)) {
+            return { json: saved, hasData: true };
+          }
+        } catch (_) {}
+      }
+      return { json: "[]", hasData: false };
     }
 
     async function boot() {
@@ -251,19 +1110,27 @@
         return;
       }
 
-      const cfg = resolveLaunchConfig();
-      wireDragAndDropImport(cfg.storageKey);
+      activeCfg = resolveLaunchConfig();
+      wireInteractions(activeCfg);
 
       try {
-        const [, initialJson] = await Promise.all([
-          init(),
-          loadInitialEvents(cfg),
-        ]);
-        mount_emd_editor(initialJson, cfg.label, cfg.storageKey, cfg.mcpUrl);
+        const [, initial] = await Promise.all([init(), loadInitialEvents(activeCfg)]);
+        mount_emd_editor(initial.json, activeCfg.label, activeCfg.storageKey, activeCfg.mcpUrl);
+
         requestAnimationFrame(() => {
           bootEl.classList.add("hidden");
           setTimeout(() => bootEl.remove(), 260);
         });
+
+        let hidePref = false;
+        try { hidePref = localStorage.getItem(HIDE_SPLASH_KEY) === "1"; } catch (_) {}
+
+        if (activeCfg.tutorial) {
+          tutorialStep = 0;
+          renderTutorialStep();
+        } else if (!initial.hasData && !activeCfg.blank && !activeCfg.example && !activeCfg.mcpUrl && !hidePref) {
+          showSplash();
+        }
       } catch (err) {
         console.error("Failed to boot Event Modeling Studio:", err);
         showBootError(
