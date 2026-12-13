@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Event Modeling Studio — eventmodeling.ai</title>
-  <meta name="description" content="Client-only Event Modeling diagram editor, analyzer, history scrubber, and AI/MCP studio powered by Rust + WebAssembly.">
+  <title>Event Modeling Workbench — eventmodeling.ai</title>
+  <meta name="description" content="Client-only Event Modeling diagram workbench, analyzer, history scrubber, and AI/MCP editor powered by Rust + WebAssembly.">
   <style>
     :root {
       color-scheme: light dark;
@@ -395,7 +395,7 @@
 <body>
   <div id="emd-boot" role="status" aria-live="polite">
     <div class="emd-spinner" id="emd-boot-spinner"></div>
-    <div id="emd-boot-title">Loading Event Modeling Studio…</div>
+    <div id="emd-boot-title">Loading Event Modeling Workbench…</div>
     <div id="emd-boot-sub">Initializing Rust + WebAssembly canvas (100% client-only).</div>
   </div>
 
@@ -406,7 +406,7 @@
       <div class="emd-splash-head">
         <div>
           <span class="emd-splash-badge">100% Client-Only · Rust + WebAssembly</span>
-          <h1 class="emd-splash-title" id="emd-splash-title">Event Modeling Studio</h1>
+          <h1 class="emd-splash-title" id="emd-splash-title">Event Modeling Workbench</h1>
           <p class="emd-splash-desc">
             You're looking at a blank Event Model canvas running locally in your browser — models persist in browser storage, and you can connect your own LLM key, local Ollama, or an MCP agent (Antigravity / Hermes).
           </p>
@@ -490,6 +490,7 @@
       mount_emd_editor,
       load_board_json,
       set_editing_mode,
+      set_ai_chat_open,
     } from "./pkg/emd_web.js";
 
     const HIDE_SPLASH_KEY = "emd:v2:hide_splash";
@@ -576,6 +577,8 @@
       const reset = qp.get("reset") === "1" || qp.get("reset") === "true";
       const tutorial = qp.get("tutorial") === "1" || qp.get("tutorial") === "true";
       const emdOnly = qp.get("view") === "1" || qp.get("emd-only") === "1";
+      const edit = qp.get("edit") === "1" || qp.get("edit") === "true";
+      const openAi = qp.get("ai") === "1" || qp.get("ai") === "true";
 
       return {
         boardId,
@@ -586,6 +589,8 @@
         reset,
         tutorial,
         emdOnly,
+        edit,
+        openAi,
         label: boardId === "default" ? "browser storage" : `board: ${boardId}`,
       };
     }
@@ -596,8 +601,12 @@
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed.length > 0;
         if (parsed && Array.isArray(parsed.events)) return parsed.events.length > 0;
-        if (parsed && Array.isArray(parsed.heads)) {
-          return parsed.heads.some((h) => Array.isArray(h.events) && h.events.length > 0);
+        const heads = parsed && parsed.history && parsed.history.heads ? parsed.history.heads : parsed && parsed.heads;
+        if (Array.isArray(heads)) {
+          return heads.some((h) => Array.isArray(h && h.events) && h.events.length > 0);
+        }
+        if (heads && typeof heads === "object") {
+          return Object.values(heads).some((h) => Array.isArray(h && h.events) && h.events.length > 0);
         }
       } catch (_) {}
       return false;
@@ -1132,7 +1141,7 @@
       if (!hasWebGpuOrWebGl2()) {
         showBootError(
           "WebGPU or WebGL2 is required",
-          "This Rust + WASM Event Modeling Studio renders via WebGPU/WebGL2. Please enable hardware acceleration or open the site in a modern Chrome, Firefox, Edge, or Safari browser."
+          "This Rust + WASM Event Modeling Workbench renders via WebGPU/WebGL2. Please enable hardware acceleration or open the site in a modern Chrome, Firefox, Edge, or Safari browser."
         );
         return;
       }
@@ -1150,6 +1159,11 @@
           activeCfg.emdOnly
         );
 
+        if (!activeCfg.emdOnly) {
+          if (activeCfg.edit) set_editing_mode(true);
+          if (activeCfg.openAi) set_ai_chat_open(true);
+        }
+
         requestAnimationFrame(() => {
           bootEl.classList.add("hidden");
           setTimeout(() => bootEl.remove(), 260);
@@ -1165,9 +1179,9 @@
           showSplash();
         }
       } catch (err) {
-        console.error("Failed to boot Event Modeling Studio:", err);
+        console.error("Failed to boot Event Modeling Workbench:", err);
         showBootError(
-          "Failed to start Event Modeling Studio",
+          "Failed to start Event Modeling Workbench",
           String(err && err.message ? err.message : err)
         );
       }

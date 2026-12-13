@@ -41,7 +41,7 @@ if command -v wasm-opt >/dev/null 2>&1; then
   mv "$PKG_DIR/emd_web_bg.wasm.opt" "$PKG_DIR/emd_web_bg.wasm"
 fi
 
-echo "==> Copying Studio and EMD-only viewer assets..."
+echo "==> Copying Workbench and EMD-only viewer assets..."
 cp "$SCRIPT_DIR/index.html" "$DIST_DIR/index.html"
 cp "$ROOT_DIR/diagram/compile.js" "$PKG_DIR/compile.js"
 cp "$SCRIPT_DIR/emd-loader.js" "$PKG_DIR/emd-loader.js"

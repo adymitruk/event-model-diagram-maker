@@ -15,6 +15,7 @@ use web_sys::{
 pub enum WebCommand {
     LoadHistoryJson(String),
     SetEditing(bool),
+    SetAiChatOpen(bool),
 }
 
 thread_local! {
@@ -53,6 +54,16 @@ pub fn notify_board_activity(source: &str) {
 
 pub fn notify_open_splash() {
     dispatch_custom_event("emd:open-splash", None);
+}
+
+pub fn notify_open_workbench(action: &str, title: &str, history_json: &str) {
+    let payload = serde_json::json!({
+        "action": action,
+        "title": title,
+        "historyJson": history_json,
+    })
+    .to_string();
+    dispatch_custom_event("emd:open-workbench", Some(&payload));
 }
 
 pub fn notify_board_state(

@@ -140,3 +140,30 @@ test("fetches and compiles ?url= pointing to a CORS-enabled EMD.md server", asyn
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("roundtrips nested Rust v2 history envelope via #events-gz=", async () => {
+  const v2History = {
+    version: 2,
+    history: {
+      head_id: "main",
+      heads: [
+        {
+          id: "main",
+          name: "main",
+          fork_step: 0,
+          events: [{ type: "BoardTitleSet", title: "Nested V2 Board" }],
+        },
+      ],
+    },
+  };
+  const gzHash = await loader.encodeEventsGzHash(JSON.stringify(v2History));
+  const decoded = await loader.decodePayloadFromLocation({
+    href: `https://eventmodeling.ai/${gzHash}`,
+    search: "?board=workbench-test&edit=1",
+    hash: gzHash,
+  });
+  assert.equal(decoded.format, "events");
+  assert.equal(decoded.title, "Nested V2 Board");
+  assert.equal(decoded.label, "Nested V2 Board");
+  assert.deepEqual(JSON.parse(decoded.json), v2History);
+});

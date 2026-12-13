@@ -127,13 +127,28 @@
     if (typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.title === "string") {
       return parsed.title.trim();
     }
+    const resolveHeadsEvents = (headsObj, headId) => {
+      if (Array.isArray(headsObj)) {
+        const active = headId ? headsObj.find((h) => h && h.id === headId) : null;
+        const head = active || headsObj[0];
+        return head && Array.isArray(head.events) ? head.events : [];
+      }
+      if (headsObj && typeof headsObj === "object") {
+        const key = headId && headsObj[headId] ? headId : Object.keys(headsObj)[0];
+        const head = key ? headsObj[key] : null;
+        return head && Array.isArray(head.events) ? head.events : [];
+      }
+      return [];
+    };
     const events = Array.isArray(parsed)
       ? parsed
       : Array.isArray(parsed.events)
         ? parsed.events
-        : Array.isArray(parsed.heads) && parsed.heads[0] && Array.isArray(parsed.heads[0].events)
-          ? parsed.heads[0].events
-          : [];
+        : parsed.history && typeof parsed.history === "object" && parsed.history.heads
+          ? resolveHeadsEvents(parsed.history.heads, parsed.history.head_id || parsed.history.activeHead)
+          : parsed.heads
+            ? resolveHeadsEvents(parsed.heads, parsed.activeHead || parsed.head_id)
+            : [];
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i];
       if (ev && ev.type === "BoardTitleSet" && typeof ev.title === "string") {
@@ -144,10 +159,18 @@
   }
 
   function isValidBoardJson(parsed) {
-    return Boolean(
-      Array.isArray(parsed) ||
-        (parsed && typeof parsed === "object" && (Array.isArray(parsed.events) || Array.isArray(parsed.heads)))
-    );
+    if (Array.isArray(parsed)) return true;
+    if (!parsed || typeof parsed !== "object") return false;
+    if (Array.isArray(parsed.events)) return true;
+    if (Array.isArray(parsed.heads) || (parsed.heads && typeof parsed.heads === "object")) return true;
+    if (
+      parsed.history &&
+      typeof parsed.history === "object" &&
+      (Array.isArray(parsed.history.heads) || (parsed.history.heads && typeof parsed.history.heads === "object"))
+    ) {
+      return true;
+    }
+    return false;
   }
 
   function parseEmdInput(rawText, compileApi) {

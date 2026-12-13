@@ -215,6 +215,31 @@
       font-weight: 600;
       cursor: pointer;
       white-space: nowrap;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #emd-workbench-modal {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(15, 23, 42, 0.35);
+      backdrop-filter: blur(4px);
+      z-index: 9200;
+    }
+    #emd-workbench-modal.open { display: flex; }
+    .emd-workbench-card {
+      width: min(470px, 100%);
+    }
+    .emd-workbench-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      padding-top: 4px;
     }
     .emd-btn:hover { border-color: var(--accent); color: var(--accent); }
     .emd-btn.primary {
@@ -329,8 +354,27 @@
         <span>Drag &amp; drop an <code>.emd.md</code> file anywhere at any time</span>
         <div class="emd-links">
           <a href="./agent.md">Agent URL Guide</a>
-          <a href="../">Open Full Studio</a>
+          <a href="../">Open in Workbench</a>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="emd-workbench-modal" aria-modal="true" role="dialog" aria-labelledby="emd-workbench-title">
+    <div class="emd-loader-card emd-workbench-card">
+      <div class="emd-loader-head">
+        <div>
+          <span class="emd-badge" id="emd-workbench-badge">Read-only Viewer → Workbench</span>
+          <h2 class="emd-title" id="emd-workbench-title">Open in Event Modeling Workbench</h2>
+          <p class="emd-desc" id="emd-workbench-desc">
+            This viewer is read-only. Clicking below opens an editable copy of this Event Model in a new browser window inside the Event Modeling Workbench, so you can edit, run AI Chat, or connect MCP without losing your place here.
+          </p>
+        </div>
+        <button type="button" id="emd-workbench-close" class="emd-close" title="Dismiss" aria-label="Dismiss">&times;</button>
+      </div>
+      <div class="emd-workbench-actions">
+        <button type="button" id="emd-workbench-cancel-btn" class="emd-btn">Stay in Viewer</button>
+        <a id="emd-workbench-open-btn" class="emd-btn primary" target="_blank" rel="noopener" href="../">Open in Workbench ↗</a>
       </div>
     </div>
   </div>
@@ -355,6 +399,10 @@
     const shareStatus = document.getElementById("emd-share-status");
     const errBanner = document.getElementById("emd-error-banner");
     const errMsgEl = document.getElementById("emd-err-msg");
+    const wbModal = document.getElementById("emd-workbench-modal");
+    const wbTitle = document.getElementById("emd-workbench-title");
+    const wbDesc = document.getElementById("emd-workbench-desc");
+    const wbOpenBtn = document.getElementById("emd-workbench-open-btn");
 
     function hasWebGpuOrWebGl2() {
       if (navigator.gpu) return true;
@@ -387,6 +435,14 @@
 
     function hideLoader() {
       loaderEl.classList.remove("open");
+    }
+
+    function showWorkbenchModal() {
+      wbModal.classList.add("open");
+    }
+
+    function hideWorkbenchModal() {
+      wbModal.classList.remove("open");
     }
 
     function applyParsedBoard(parsed, opts) {
@@ -422,6 +478,36 @@
 
     function wireInteractions() {
       document.getElementById("emd-loader-close").addEventListener("click", () => hideLoader());
+      document.getElementById("emd-workbench-close").addEventListener("click", () => hideWorkbenchModal());
+      document.getElementById("emd-workbench-cancel-btn").addEventListener("click", () => hideWorkbenchModal());
+      wbOpenBtn.addEventListener("click", () => setTimeout(() => hideWorkbenchModal(), 50));
+      wbModal.addEventListener("click", (ev) => {
+        if (ev.target === wbModal) hideWorkbenchModal();
+      });
+      window.addEventListener("emd:open-workbench", async (ev) => {
+        const detail = (ev && ev.detail) || {};
+        const action = detail.action === "ai" ? "ai" : "edit";
+        const boardLabel = String(detail.title || "").trim();
+        const historyJson = String(detail.historyJson || "").trim();
+        let hash = window.location.hash || "";
+        if (historyJson && window.emdLoader && typeof window.emdLoader.encodeEventsGzHash === "function") {
+          try {
+            hash = await window.emdLoader.encodeEventsGzHash(historyJson);
+          } catch (_) {}
+        }
+        const boardId = `workbench-${Date.now().toString(36)}`;
+        const modeParam = action === "ai" ? "ai=1" : "edit=1";
+        wbOpenBtn.href = `../?board=${encodeURIComponent(boardId)}&${modeParam}${hash}`;
+        const namePart = boardLabel ? `“${boardLabel}”` : "this Event Model";
+        if (action === "ai") {
+          wbTitle.textContent = "Open AI Chat in Workbench";
+          wbDesc.textContent = `This viewer is read-only. Opening a copy of ${namePart} in a new browser window inside the Event Modeling Workbench lets you run AI Chat, edit slices, or connect MCP without changing this viewer.`;
+        } else {
+          wbTitle.textContent = "Edit Copy in Event Modeling Workbench";
+          wbDesc.textContent = `This viewer is read-only. Clicking below opens an editable copy of ${namePart} in a new browser window inside the Event Modeling Workbench, so you can play with and modify the EMD safely.`;
+        }
+        showWorkbenchModal();
+      });
       document.getElementById("emd-err-dismiss").addEventListener("click", () => hideErrorBanner());
       document.getElementById("emd-err-open-loader").addEventListener("click", () => {
         hideErrorBanner();
@@ -499,7 +585,8 @@
 
       window.addEventListener("keydown", (ev) => {
         if (ev.key === "Escape") {
-          if (errBanner.classList.contains("open")) hideErrorBanner();
+          if (wbModal.classList.contains("open")) hideWorkbenchModal();
+          else if (errBanner.classList.contains("open")) hideErrorBanner();
           else if (loaderEl.classList.contains("open")) hideLoader();
         }
       });

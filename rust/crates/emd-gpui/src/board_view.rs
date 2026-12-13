@@ -500,6 +500,13 @@ impl EmdBoardView {
                     }
                 }
                 crate::web_io::WebCommand::SetEditing(on) => {
+                    if on
+                        && !self.emd_only
+                        && !self.modules.is_enabled("edit")
+                        && let Some(idx) = self.modules.modules.iter().position(|m| m.id == "edit")
+                    {
+                        self.modules.toggle(idx);
+                    }
                     self.editing = !self.emd_only && on && self.modules.is_enabled("edit");
                     if !self.editing {
                         self.commit_inline_edit(cx);
@@ -512,6 +519,23 @@ impl EmdBoardView {
                     self.notify_web_state();
                     cx.notify();
                 }
+                crate::web_io::WebCommand::SetAiChatOpen(open) => {
+                    if open
+                        && !self.emd_only
+                        && !self.modules.is_enabled("ai")
+                        && let Some(idx) = self.modules.modules.iter().position(|m| m.id == "ai")
+                    {
+                        self.modules.toggle(idx);
+                    }
+                    self.ai_chat.open = !self.emd_only && open && self.modules.is_enabled("ai");
+                    if self.ai_chat.open {
+                        self.ai_chat.focus_field = Some(AiFocusField::Composer);
+                        self.clear_hover_state();
+                    } else {
+                        self.ai_chat.focus_field = None;
+                    }
+                    cx.notify();
+                }
             }
         }
     }
@@ -522,6 +546,40 @@ impl EmdBoardView {
             let json = history_to_v2_json(&self.history);
             crate::web_io::storage_set(key, &json);
         }
+    }
+
+    fn request_open_workbench(&mut self, action: &str, cx: &mut Context<Self>) {
+        self.clear_hover_state();
+        self.hud_tooltip = None;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let json = history_to_v2_json(&self.history);
+            crate::web_io::notify_open_workbench(action, &self.state.title, &json);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = action;
+        cx.notify();
+    }
+
+    fn handle_toolbar_edit_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+        if self.emd_only {
+            self.request_open_workbench("edit", cx);
+            return;
+        }
+        self.editing = !self.editing;
+        self.hud_tooltip = None;
+        if !self.editing {
+            self.commit_inline_edit(cx);
+            self.connect_picker_card_id = None;
+        } else {
+            self.lock_target = None;
+            self.clear_hover_state();
+            self.active_replay = None;
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.notify_web_state();
+        cx.notify();
     }
 
     fn clamp_scroll(&mut self) {
@@ -5556,7 +5614,7 @@ impl EmdBoardView {
             text_primary()
         };
 
-        if self.history_open && edit_enabled {
+        if self.history_open && (edit_enabled || self.emd_only) {
             let full_desc = if self.cursor == 0 {
                 "Initial empty board".to_string()
             } else {
@@ -5599,23 +5657,12 @@ impl EmdBoardView {
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.focus_handle.focus(window, cx);
-                        this.editing = !this.editing;
-                        this.hud_tooltip = None;
-                        if !this.editing {
-                            this.commit_inline_edit(cx);
-                            this.connect_picker_card_id = None;
-                        } else {
-                            this.lock_target = None;
-                            this.clear_hover_state();
-                            this.active_replay = None;
-                        }
-                        #[cfg(target_arch = "wasm32")]
-                        this.notify_web_state();
-                        cx.notify();
+                        this.handle_toolbar_edit_click(window, cx);
                     }),
                 ),
-                if self.editing {
+                if self.emd_only {
+                    "Edit in Workbench (new window)"
+                } else if self.editing {
                     "Exit edit mode"
                 } else {
                     "Edit board"
@@ -5855,8 +5902,8 @@ impl EmdBoardView {
                         .gap(px(5.0))
                         .child(burger_btn)
                         .child(settings_btn)
-                        .when(edit_enabled, |d| d.child(history_btn))
-                        .when(edit_enabled, |d| {
+                        .when(edit_enabled || self.emd_only, |d| d.child(history_btn))
+                        .when(edit_enabled || self.emd_only, |d| {
                             d.child(Self::with_hud_tooltip(
                                 Self::toolbar_btn(
                                     ("hud-edit", 3),
@@ -5872,23 +5919,12 @@ impl EmdBoardView {
                                     MouseButton::Left,
                                     cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.focus_handle.focus(window, cx);
-                                        this.editing = !this.editing;
-                                        this.hud_tooltip = None;
-                                        if !this.editing {
-                                            this.commit_inline_edit(cx);
-                                            this.connect_picker_card_id = None;
-                                        } else {
-                                            this.lock_target = None;
-                                            this.clear_hover_state();
-                                            this.active_replay = None;
-                                        }
-                                        #[cfg(target_arch = "wasm32")]
-                                        this.notify_web_state();
-                                        cx.notify();
+                                        this.handle_toolbar_edit_click(window, cx);
                                     }),
                                 ),
-                                if self.editing {
+                                if self.emd_only {
+                                    "Edit in Workbench (new window)"
+                                } else if self.editing {
                                     "Exit edit mode"
                                 } else {
                                     "Edit board"
@@ -6102,7 +6138,7 @@ impl EmdBoardView {
                                 cx,
                             ))
                         })
-                        .when(ai_enabled, |d| {
+                        .when(ai_enabled || self.emd_only, |d| {
                             d.child(Self::with_hud_tooltip(
                                 div()
                                     .id("hud-ai")
@@ -6130,6 +6166,10 @@ impl EmdBoardView {
                                         cx.listener(|this, _, window, cx| {
                                             cx.stop_propagation();
                                             this.focus_handle.focus(window, cx);
+                                            if this.emd_only {
+                                                this.request_open_workbench("ai", cx);
+                                                return;
+                                            }
                                             this.ai_chat.open = !this.ai_chat.open;
                                             if this.ai_chat.open {
                                                 this.ai_chat.focus_field =
@@ -6143,7 +6183,11 @@ impl EmdBoardView {
                                         }),
                                     )
                                     .child(paint_chat_icon(ai_icon_col)),
-                                "AI Chat",
+                                if self.emd_only {
+                                    "AI Chat in Workbench (new window)"
+                                } else {
+                                    "AI Chat"
+                                },
                                 cx,
                             ))
                         })

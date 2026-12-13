@@ -74,4 +74,10 @@ mod web_mount {
     pub fn set_editing_mode(editing: bool) {
         emd_gpui::web_io::enqueue_command(emd_gpui::web_io::WebCommand::SetEditing(editing));
     }
+
+    /// Open or close the AI Chat drawer live from the host HTML page.
+    #[wasm_bindgen]
+    pub fn set_ai_chat_open(open: bool) {
+        emd_gpui::web_io::enqueue_command(emd_gpui::web_io::WebCommand::SetAiChatOpen(open));
+    }
 }
