@@ -624,6 +624,45 @@ pub fn paint_export_icon(color: Hsla) -> AnyElement {
     .into_any_element()
 }
 
+/// Paints a 16×16 magnifying glass search icon.
+pub fn paint_search_icon(color: Hsla) -> AnyElement {
+    canvas(
+        |_bounds, _window, _cx| {},
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let lc = cx - 1.5;
+            let rc = cy - 1.5;
+            let r = 4.6_f32;
+
+            let mut ring = PathBuilder::stroke(px(1.65));
+            let steps = 16;
+            for i in 0..=steps {
+                let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+                let pt = Point::new(px(lc + r * a.cos()), px(rc + r * a.sin()));
+                if i == 0 {
+                    ring.move_to(pt);
+                } else {
+                    ring.line_to(pt);
+                }
+            }
+            if let Ok(path) = ring.build() {
+                window.paint_path(path, color);
+            }
+
+            let mut handle = PathBuilder::stroke(px(1.85));
+            handle.move_to(Point::new(px(lc + 3.2), px(rc + 3.2)));
+            handle.line_to(Point::new(px(cx + 5.8), px(cy + 5.8)));
+            if let Ok(path) = handle.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(16.0))
+    .h(px(16.0))
+    .into_any_element()
+}
+
 fn build_gear_half_polygon(seam_x: f32, cy: f32, gear_size: f32, is_left: bool) -> Vec<Point<Pixels>> {
     let sc = gear_size / 48.0;
     let ro = 21.0 * sc;

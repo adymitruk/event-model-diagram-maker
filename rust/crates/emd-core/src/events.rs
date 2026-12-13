@@ -310,6 +310,28 @@ pub enum BoardEvent {
         title: String,
     },
     #[serde(rename_all = "camelCase")]
+    EventRenamed {
+        #[serde(default)]
+        card_id: Option<String>,
+        #[serde(default)]
+        old_title: String,
+        #[serde(default)]
+        new_title: String,
+        #[serde(default = "default_true")]
+        propagate: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    PropertyRenamed {
+        #[serde(default)]
+        card_id: String,
+        #[serde(default)]
+        old_name: String,
+        #[serde(default)]
+        new_name: String,
+        #[serde(default)]
+        propagated: bool,
+    },
+    #[serde(rename_all = "camelCase")]
     CardMovedLane {
         card_id: String,
         #[serde(default)]
@@ -383,6 +405,8 @@ impl BoardEvent {
             BoardEvent::CardAdded { .. } => "CardAdded",
             BoardEvent::CardRemoved { .. } => "CardRemoved",
             BoardEvent::CardRenamed { .. } => "CardRenamed",
+            BoardEvent::EventRenamed { .. } => "EventRenamed",
+            BoardEvent::PropertyRenamed { .. } => "PropertyRenamed",
             BoardEvent::CardMovedLane { .. } => "CardMovedLane",
             BoardEvent::CardPropsSet { .. } => "CardPropsSet",
             BoardEvent::CardCollectionsSet { .. } => "CardCollectionsSet",
@@ -425,6 +449,19 @@ pub fn describe_event(ev: &BoardEvent) -> String {
         }
         BoardEvent::CardRemoved { card_id } => format!("Remove card {card_id}"),
         BoardEvent::CardRenamed { title, .. } => format!("Rename card: {title}"),
+        BoardEvent::EventRenamed { new_title, .. } => format!("Rename event: {new_title}"),
+        BoardEvent::PropertyRenamed {
+            old_name,
+            new_name,
+            propagated,
+            ..
+        } => {
+            if *propagated {
+                format!("Rename property everywhere: {old_name} → {new_name}")
+            } else {
+                format!("Rename property: {old_name} → {new_name}")
+            }
+        }
         BoardEvent::CardMovedLane { lane, .. } => format!("Move card to {lane}"),
         BoardEvent::CardPropsSet { card_id, .. } => format!("Set properties on {card_id}"),
         BoardEvent::CardCollectionsSet { card_id, .. } => {
@@ -440,4 +477,8 @@ pub fn describe_event(ev: &BoardEvent) -> String {
         }
         BoardEvent::BoardSnapshotRecorded { .. } => "Edit board".to_string(),
     }
+}
+
+fn default_true() -> bool {
+    true
 }

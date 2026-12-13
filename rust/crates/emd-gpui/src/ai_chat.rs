@@ -826,8 +826,49 @@ pub fn build_tool_definitions(can_edit: bool, can_analyze: bool) -> Vec<serde_js
                     "required": ["slc", "text"]
                 }
             }),
+            serde_json::json!({
+                "name": "edit_rename_event",
+                "description": "Rename an EVT card (and propagate across matching EVT instances & GWTs by default).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "cardId": { "type": "string" },
+                        "oldTitle": { "type": "string" },
+                        "newTitle": { "type": "string" },
+                        "propagate": { "type": "boolean" }
+                    },
+                    "required": ["newTitle"]
+                }
+            }),
+            serde_json::json!({
+                "name": "edit_rename_property",
+                "description": "Rename a property on a card/event. Automatically propagates across all SCR wireframes, COMs, EVTs, RMOs, collections, MAPs, and GWTs if both oldName and newName are unique in the Event Model.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "cardId": { "type": "string" },
+                        "eventTitle": { "type": "string" },
+                        "oldName": { "type": "string" },
+                        "newName": { "type": "string" }
+                    },
+                    "required": ["oldName", "newName"]
+                }
+            }),
         ]);
     }
+
+    tools.push(serde_json::json!({
+        "name": "search_board",
+        "description": "Search card titles, properties, wireframes, workflows, lanes, MAP notes, and GWTs across the Event Model.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": { "type": "string" },
+                "lockFirst": { "type": "boolean" }
+            },
+            "required": ["query"]
+        }
+    }));
 
     tools
 }

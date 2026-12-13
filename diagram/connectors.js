@@ -3520,7 +3520,7 @@
         if (!emd._focusLock) return;
         if (
           e.target.closest(
-            '.emd-unlock-focus, .emd-corner-tools, .emd-popover, .emd-rmo-replay, .emd-rmo-replay-btn'
+            '.emd-unlock-focus, .emd-corner-tools, .emd-popover, .emd-search-bar, .emd-rmo-replay, .emd-rmo-replay-btn'
           )
         ) {
           return;
@@ -4216,6 +4216,50 @@
         }
         return { scrolled: false };
       },
+
+      focusSearchMatch(match) {
+        if (!match) {
+          unlockFocus();
+          return null;
+        }
+        if (match.matchKind === 'prop' && match.cardId) {
+          this.setHoverLock({ cardId: match.cardId, prop: match.prop || undefined });
+          const card = findCardById(match.cardId);
+          if (card) scrollCardIntoEffectiveView(card);
+          return this.getHoverLock();
+        }
+        if (match.matchKind === 'card' && match.cardId) {
+          this.setHoverLock({ cardId: match.cardId });
+          const card = findCardById(match.cardId);
+          if (card) scrollCardIntoEffectiveView(card);
+          return this.getHoverLock();
+        }
+        if (match.matchKind === 'map' && match.slc) {
+          const mapEl = emd.querySelector(`.cell.mba[data-slc="${match.slc}"] .map`);
+          if (mapEl) {
+            lockFocus(() => highlightMap(mapEl), mapLockLabel(mapEl), {
+              kind: 'map',
+              mapEl,
+              startEl: mapEl,
+              instances: mapTraceInstances(mapEl),
+            });
+            scrollCardIntoEffectiveView(mapEl);
+            return this.getHoverLock();
+          }
+        }
+        unlockFocus();
+        if (match.slc) {
+          const sel =
+            match.matchKind === 'workflow'
+              ? `.cell.wfl[data-slc="${match.slc}"]`
+              : match.matchKind === 'gwt'
+              ? `.cell.gwt[data-slc="${match.slc}"]`
+              : `.cell[data-slc="${match.slc}"]`;
+          const el = emd.querySelector(sel);
+          if (el) scrollCardIntoEffectiveView(el);
+        }
+        return this.getHoverLock();
+      },
     };
   }
 
@@ -4337,6 +4381,10 @@
     scrollConnectorEnd: (opts) => {
       const c = activeCtrl();
       return c ? c.scrollConnectorEnd(opts) : { scrolled: false };
+    },
+    focusSearchMatch: (match) => {
+      const c = activeCtrl();
+      return c ? c.focusSearchMatch(match) : null;
     },
   });
 

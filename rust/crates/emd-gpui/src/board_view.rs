@@ -8,7 +8,8 @@ use crate::ai_chat::{
 use crate::connectors_view::{
     HighlightFilter, PortShaft, paint_band_canvas, paint_burger_icon, paint_export_icon,
     paint_flex_scrub_canvas, paint_pin_icon, paint_ports_gap_fixed, paint_ports_gap_flex,
-    paint_pro_gear_full, paint_pro_gear_half_dock, paint_vertical_riser, paint_wfl_arrow,
+    paint_pro_gear_full, paint_pro_gear_half_dock, paint_search_icon, paint_vertical_riser,
+    paint_wfl_arrow,
 };
 use crate::inline_edit::{
     EditTarget, InlineCardAction, InlineEdit, append_wire_node, apply_wire_slot_edit,
@@ -39,12 +40,13 @@ use emd_core::state::kebab;
 #[cfg(target_arch = "wasm32")]
 use emd_core::parse_history_json;
 use emd_core::{
-    AnalysisReport, BitSet, BoardEvent, BoardState, Card, Collection, EventHistory, EventLog,
-    GwtCard, Prop, PropGraph, RmoReplayIndex, UbaGapMode, WireNode, analyze_board, describe_event,
-    events_to_json, export_drawio_xml, export_excalidraw_clipboard_json,
-    export_lucid_clipboard_html, export_lucid_zip, export_mermaid, export_miro_csv,
-    export_miro_tsv, export_svg, history_to_v2_json, render_standalone_html,
-    render_state_to_board_html, same_title_instances, state_to_emd_markdown,
+    AnalysisReport, BitSet, BoardEvent, BoardSearchMatch, BoardState, Card, Collection,
+    EventHistory, EventLog, GwtCard, Prop, PropGraph, RmoReplayIndex, SearchMatchKind, UbaGapMode,
+    WireNode, analyze_board, analyze_property_rename, describe_event, events_to_json,
+    export_drawio_xml, export_excalidraw_clipboard_json, export_lucid_clipboard_html,
+    export_lucid_zip, export_mermaid, export_miro_csv, export_miro_tsv, export_svg,
+    history_to_v2_json, render_standalone_html, render_state_to_board_html, same_title_instances,
+    search_board_state, state_to_emd_markdown,
 };
 use emd_layout::{BoardLayout, ConnectorBand, LayoutConfig, Rect};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -198,6 +200,15 @@ pub struct EmdBoardView {
     ai_rx: Option<std::sync::mpsc::Receiver<AiWorkerResult>>,
     ai_local_rx: Option<std::sync::mpsc::Receiver<AiLocalWorkerMsg>>,
     ast_state: AstViewerState,
+    search_open: bool,
+    search_focused: bool,
+    search_buf: TextEditBuffer,
+    search_matches: Vec<BoardSearchMatch>,
+    search_idx: usize,
+    search_owns_lock: bool,
+    search_rename_open: bool,
+    search_rename_focused: bool,
+    search_rename_buf: TextEditBuffer,
     header_open: bool,
     header_pinned: bool,
     header_opened_by_hover: bool,
@@ -400,6 +411,15 @@ impl EmdBoardView {
             ai_rx: None,
             ai_local_rx: None,
             ast_state: AstViewerState::default(),
+            search_open: false,
+            search_focused: false,
+            search_buf: TextEditBuffer::new(String::new()),
+            search_matches: Vec::new(),
+            search_idx: 0,
+            search_owns_lock: false,
+            search_rename_open: false,
+            search_rename_focused: false,
+            search_rename_buf: TextEditBuffer::new(String::new()),
             header_open: false,
             header_pinned: false,
             header_opened_by_hover: false,
@@ -436,6 +456,14 @@ impl EmdBoardView {
             b.update_title(self.state.title.clone());
         }
         self.last_layout_us = finish_timer_us(t0);
+        if self.search_open && !self.search_buf.text.trim().is_empty() {
+            self.search_matches = search_board_state(&self.state, &self.search_buf.text);
+            if self.search_matches.is_empty() {
+                self.search_idx = 0;
+            } else {
+                self.search_idx = self.search_idx.min(self.search_matches.len() - 1);
+            }
+        }
         self.clamp_scroll();
         #[cfg(target_arch = "wasm32")]
         self.notify_web_state();
@@ -1051,6 +1079,10 @@ impl EmdBoardView {
     fn active_ime_buf(&self) -> Option<&TextEditBuffer> {
         if let Some(edit) = &self.inline_edit {
             Some(&edit.buf)
+        } else if self.search_open && self.search_rename_focused {
+            Some(&self.search_rename_buf)
+        } else if self.search_open && self.search_focused {
+            Some(&self.search_buf)
         } else if self.ai_chat.is_text_focused() {
             Some(&self.ai_chat.edit_buf)
         } else {
@@ -1064,6 +1096,7 @@ impl EmdBoardView {
         };
         let val = edit.buf.text.trim().to_string();
         let mut evs: Vec<BoardEvent> = Vec::new();
+        let mut post_toast: Option<String> = None;
         match edit.target {
             EditTarget::BoardTitle => {
                 if !val.is_empty() && self.state.title != val {
@@ -1108,7 +1141,18 @@ impl EmdBoardView {
             }
             EditTarget::CardTitle(card_id) => {
                 if !val.is_empty() && !self.state.card(&card_id).is_some_and(|c| c.title == val) {
-                    if let Some(pair) = self.state.pro_pair_for_pro_card(&card_id) {
+                    if let Some(card) = self.state.card(&card_id)
+                        && card.kind == "evt"
+                    {
+                        let old_title = card.title.clone();
+                        evs.push(BoardEvent::EventRenamed {
+                            card_id: Some(card_id),
+                            old_title,
+                            new_title: val.clone(),
+                            propagate: true,
+                        });
+                        post_toast = Some(format!("Renamed event → {val}"));
+                    } else if let Some(pair) = self.state.pro_pair_for_pro_card(&card_id) {
                         evs.push(BoardEvent::CardRenamed {
                             card_id: pair.left_pro_id.clone(),
                             title: val.clone(),
@@ -1143,25 +1187,18 @@ impl EmdBoardView {
             EditTarget::CardPropName { card_id, prop_idx } => {
                 if !val.is_empty()
                     && let Some(card) = self.state.card(&card_id)
+                    && let Some(old_prop) = card.props.get(prop_idx)
+                    && old_prop.name != val
                 {
-                    let mut props = card.props.clone();
-                    if let Some(p) = props.get_mut(prop_idx)
-                        && p.name != val
-                    {
-                        p.name = val;
-                        if let Some(pair) = self.state.pro_pair_for_pro_card(&card_id) {
-                            evs.push(BoardEvent::CardPropsSet {
-                                card_id: pair.left_pro_id.clone(),
-                                props: props.clone(),
-                            });
-                            evs.push(BoardEvent::CardPropsSet {
-                                card_id: pair.right_pro_id.clone(),
-                                props,
-                            });
-                        } else {
-                            evs.push(BoardEvent::CardPropsSet { card_id, props });
-                        }
-                    }
+                    let old_name = old_prop.name.clone();
+                    let plan = analyze_property_rename(&self.state, &card_id, &old_name, &val);
+                    post_toast = Some(plan.reason.clone());
+                    evs.push(BoardEvent::PropertyRenamed {
+                        card_id,
+                        old_name,
+                        new_name: val,
+                        propagated: plan.propagated,
+                    });
                 }
             }
             EditTarget::CardPropVal { card_id, prop_idx } => {
@@ -1209,18 +1246,21 @@ impl EmdBoardView {
             } => {
                 if !val.is_empty()
                     && let Some(card) = self.state.card(&card_id)
+                    && let Some(old_name) = card
+                        .collections
+                        .get(col_idx)
+                        .and_then(|c| c.headers.get(col_pos))
+                        .cloned()
+                    && old_name != val
                 {
-                    let mut cols = card.collections.clone();
-                    if let Some(c) = cols.get_mut(col_idx)
-                        && let Some(h) = c.headers.get_mut(col_pos)
-                        && h != &val
-                    {
-                        *h = val;
-                        evs.push(BoardEvent::CardCollectionsSet {
-                            card_id,
-                            collections: cols,
-                        });
-                    }
+                    let plan = analyze_property_rename(&self.state, &card_id, &old_name, &val);
+                    post_toast = Some(plan.reason.clone());
+                    evs.push(BoardEvent::PropertyRenamed {
+                        card_id,
+                        old_name,
+                        new_name: val,
+                        propagated: plan.propagated,
+                    });
                 }
             }
             EditTarget::CardColCell {
@@ -1266,6 +1306,10 @@ impl EmdBoardView {
         }
         if !evs.is_empty() {
             self.append_events(evs, cx);
+            if let Some(msg) = post_toast {
+                self.export_toast = Some(msg);
+                cx.notify();
+            }
         } else {
             cx.notify();
         }
@@ -1780,9 +1824,15 @@ impl EmdBoardView {
 
     fn toggle_lock(&mut self, target: FocusTarget, cx: &mut Context<Self>) {
         if self.lock_target.as_ref() == Some(&target) {
+            self.search_owns_lock = false;
             self.clear_lock(cx);
             return;
         }
+        self.search_owns_lock = false;
+        self.apply_lock_target(target, cx);
+    }
+
+    fn apply_lock_target(&mut self, target: FocusTarget, cx: &mut Context<Self>) {
         let (instances, seed_idx) = match &target {
             FocusTarget::Card { card_idx } => {
                 let list = same_title_instances(&self.state, *card_idx);
@@ -1814,6 +1864,206 @@ impl EmdBoardView {
         self.hover_target = None;
         self.hover_gen = self.hover_gen.wrapping_add(1);
         cx.notify();
+    }
+
+    fn open_search_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = true;
+        self.search_focused = true;
+        self.search_rename_focused = false;
+        self.header_open = true;
+        self.header_opened_by_hover = false;
+        self.settings_open = false;
+        self.history_open = false;
+        self.history_list_open = false;
+        self.history_heads_open = false;
+        self.help_open = false;
+        self.ast_open = false;
+        self.export_open = false;
+        self.analyzer_open = false;
+        self.module_help_open = None;
+        self.hud_tooltip = None;
+        self.clear_hover_state();
+        self.focus_handle.focus(window, cx);
+        window.request_virtual_keyboard();
+        if !self.search_buf.text.trim().is_empty() {
+            self.update_search_query(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn close_search_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        self.search_focused = false;
+        self.search_rename_open = false;
+        self.search_rename_focused = false;
+        if self.search_owns_lock {
+            self.search_owns_lock = false;
+            self.lock_target = None;
+            self.lock_instances.clear();
+            self.lock_instance_idx = 0;
+        }
+        window.dismiss_virtual_keyboard();
+        self.maybe_collapse_header();
+        cx.notify();
+    }
+
+    fn apply_search_match(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(m) = self.search_matches.get(idx).cloned() else {
+            return;
+        };
+        self.search_idx = idx;
+        self.search_rename_open = false;
+        self.search_rename_focused = false;
+        let lock_target = match m.match_kind {
+            SearchMatchKind::Prop => m.card_idx.and_then(|ci| {
+                Some(FocusTarget::Prop {
+                    card_idx: ci,
+                    prop: m.prop.clone()?,
+                    value: m.value.clone().unwrap_or_default(),
+                })
+            }),
+            SearchMatchKind::Card => m.card_idx.map(|ci| FocusTarget::Card { card_idx: ci }),
+            SearchMatchKind::Map if m.slc > 0 => Some(FocusTarget::Map { slc: m.slc }),
+            _ => None,
+        };
+        if let Some(target) = lock_target {
+            self.search_owns_lock = true;
+            self.apply_lock_target(target, cx);
+        } else if self.search_owns_lock {
+            self.search_owns_lock = false;
+            self.lock_target = None;
+            self.lock_instances.clear();
+            self.lock_instance_idx = 0;
+        }
+        if let Some(ci) = m.card_idx {
+            self.center_on_card(ci);
+        } else if m.slc > 0 && m.slc <= self.layout.col_x.len() {
+            let x0 = self.layout.col_x[m.slc - 1];
+            let x1 = self.layout.col_x[m.slc];
+            let (y, h) = match m.match_kind {
+                SearchMatchKind::Workflow => (0.0, self.layout.config.wfl_h),
+                SearchMatchKind::Gwt => (self.layout.gwt_y, self.layout.gwt_h.max(120.0)),
+                _ => (self.layout.mba_y, self.layout.mba_h.max(120.0)),
+            };
+            self.center_on_rect(Rect {
+                x: x0,
+                y,
+                w: (x1 - x0).max(80.0),
+                h,
+            });
+        } else if let (Some(band), Some(lane)) = (m.band.as_deref(), m.lane.as_deref()) {
+            let y = if band == "usr" {
+                self.state
+                    .usrs
+                    .iter()
+                    .position(|u| u.lane == lane)
+                    .and_then(|i| self.layout.uba_y.get(i).copied())
+            } else {
+                self.state
+                    .svcs
+                    .iter()
+                    .position(|s| s.lane == lane)
+                    .and_then(|i| self.layout.lba_y.get(i).copied())
+            };
+            if let Some(y) = y {
+                self.scroll_y = (y - self.layout.config.wfl_h - 40.0).max(0.0);
+                self.clamp_scroll();
+            }
+        }
+        cx.notify();
+    }
+
+    fn update_search_query(&mut self, cx: &mut Context<Self>) {
+        self.search_matches = search_board_state(&self.state, &self.search_buf.text);
+        self.search_idx = 0;
+        self.search_rename_open = false;
+        self.search_rename_focused = false;
+        if self.search_matches.is_empty() {
+            if self.search_owns_lock {
+                self.search_owns_lock = false;
+                self.lock_target = None;
+                self.lock_instances.clear();
+                self.lock_instance_idx = 0;
+            }
+            cx.notify();
+        } else {
+            self.apply_search_match(0, cx);
+        }
+    }
+
+    fn step_search_match(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.search_matches.len();
+        if n == 0 {
+            return;
+        }
+        let next = ((self.search_idx as isize + delta).rem_euclid(n as isize)) as usize;
+        self.apply_search_match(next, cx);
+    }
+
+    fn apply_search_rename(&mut self, cx: &mut Context<Self>) {
+        if !self.modules.is_enabled("edit") {
+            return;
+        }
+        let new_val = self.search_rename_buf.text.trim().to_string();
+        if new_val.is_empty() {
+            return;
+        }
+        let Some(m) = self.search_matches.get(self.search_idx).cloned() else {
+            return;
+        };
+        let mut toast = None;
+        if m.match_kind == SearchMatchKind::Prop
+            && let (Some(cid), Some(old_name)) = (m.card_id.clone(), m.prop.clone())
+            && old_name != new_val
+        {
+            let plan = analyze_property_rename(&self.state, &cid, &old_name, &new_val);
+            toast = Some(plan.reason.clone());
+            self.append_events(
+                vec![BoardEvent::PropertyRenamed {
+                    card_id: cid,
+                    old_name,
+                    new_name: new_val.clone(),
+                    propagated: plan.propagated,
+                }],
+                cx,
+            );
+            self.search_buf.set_text(new_val);
+        } else if m.match_kind == SearchMatchKind::Card
+            && let (Some(cid), Some(kind), Some(old_title)) = (m.card_id, m.card_kind, m.card_title)
+            && old_title != new_val
+        {
+            if kind == "evt" {
+                toast = Some(format!("Renamed event → {new_val}"));
+                self.append_events(
+                    vec![BoardEvent::EventRenamed {
+                        card_id: Some(cid),
+                        old_title,
+                        new_title: new_val.clone(),
+                        propagate: true,
+                    }],
+                    cx,
+                );
+            } else {
+                toast = Some(format!("Renamed card → {new_val}"));
+                self.append_events(
+                    vec![BoardEvent::CardRenamed {
+                        card_id: cid,
+                        title: new_val.clone(),
+                    }],
+                    cx,
+                );
+            }
+            self.search_buf.set_text(new_val);
+        }
+        self.search_rename_open = false;
+        self.search_rename_focused = false;
+        self.search_focused = true;
+        self.update_search_query(cx);
+        if let Some(msg) = toast {
+            self.export_toast = Some(msg);
+            cx.notify();
+        }
     }
 
     fn lock_label(&self) -> String {
@@ -5494,6 +5744,7 @@ impl EmdBoardView {
             || self.ast_open
             || self.export_open
             || self.analyzer_open
+            || self.search_open
             || self.module_help_open.is_some()
             || self.history_dragging.is_some()
             || matches!(
@@ -6235,6 +6486,47 @@ impl EmdBoardView {
                         .flex_row()
                         .items_center()
                         .gap(px(bar_gap))
+                        .child(Self::with_hud_tooltip(
+                            div()
+                                .id("hud-search")
+                                .w(px(30.0))
+                                .h(px(28.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(if self.search_open {
+                                    wfl_blue()
+                                } else {
+                                    border_subtle()
+                                })
+                                .bg(if self.search_open {
+                                    accent_bg()
+                                } else {
+                                    surface_bg()
+                                })
+                                .shadow_sm()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if this.search_open {
+                                            this.close_search_bar(window, cx);
+                                        } else {
+                                            this.open_search_bar(window, cx);
+                                        }
+                                    }),
+                                )
+                                .child(paint_search_icon(if self.search_open {
+                                    wfl_blue()
+                                } else {
+                                    text_primary()
+                                })),
+                            "Search cards, events & properties (Ctrl+F)",
+                            cx,
+                        ))
                         .when(analyzer_enabled, |d| {
                             let issue_count = self.analysis.issues.len();
                             let has_err = issue_count > 0;
@@ -7142,6 +7434,272 @@ impl EmdBoardView {
             ));
         }
 
+        if self.search_open {
+            let narrow = self.viewport_w < 540.0;
+            let sw = (self.viewport_w - 16.0).clamp(240.0, 390.0);
+            let total = self.search_matches.len();
+            let count_lbl = if self.search_buf.text.trim().is_empty() {
+                "Type…".to_string()
+            } else if total == 0 {
+                "0 / 0".to_string()
+            } else {
+                format!("{} / {}", self.search_idx + 1, total)
+            };
+            let active_match = self.search_matches.get(self.search_idx).cloned();
+            let can_rename = self.modules.is_enabled("edit")
+                && active_match.as_ref().is_some_and(|m| {
+                    m.match_kind == SearchMatchKind::Prop
+                        || (m.match_kind == SearchMatchKind::Card
+                            && m.card_kind.as_deref() == Some("evt"))
+                });
+            let search_text_el = if self.search_focused {
+                self.search_buf
+                    .render_inline(12.0, text_primary(), wfl_blue(), accent_bg_soft())
+            } else if self.search_buf.text.is_empty() {
+                div()
+                    .text_size(px(12.0))
+                    .text_color(text_muted())
+                    .child("Search card, event, property…")
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(px(12.0))
+                    .text_color(text_primary())
+                    .child(self.search_buf.text.clone())
+                    .into_any_element()
+            };
+            let rename_text_el = if self.search_rename_focused {
+                self.search_rename_buf
+                    .render_inline(11.5, text_primary(), wfl_blue(), accent_bg_soft())
+            } else if self.search_rename_buf.text.is_empty() {
+                div()
+                    .text_size(px(11.5))
+                    .text_color(text_muted())
+                    .child("New name…")
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(px(11.5))
+                    .text_color(text_primary())
+                    .child(self.search_rename_buf.text.clone())
+                    .into_any_element()
+            };
+
+            let pop = deferred(
+                div()
+                    .id("search-bar-pop")
+                    .absolute()
+                    .top(px(42.0))
+                    .when(narrow, |d| d.left(px(8.0)))
+                    .when(!narrow, |d| d.right(px(14.0)))
+                    .w(px(sw))
+                    .p(px(8.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(popover_border())
+                    .bg(surface_bg())
+                    .text_color(text_primary())
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .id("search-input-box")
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .px(px(8.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(if self.search_focused {
+                                        wfl_blue()
+                                    } else {
+                                        border_subtle()
+                                    })
+                                    .bg(surface_elevated())
+                                    .overflow_hidden()
+                                    .cursor_text()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            this.search_focused = true;
+                                            this.search_rename_focused = false;
+                                            window.request_virtual_keyboard();
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(search_text_el),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(surface_muted())
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(text_muted())
+                                    .child(count_lbl),
+                            )
+                            .child(
+                                btn(("search-prev", 1), "◀".into(), false)
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            this.step_search_match(-1, cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                btn(("search-next", 2), "▶".into(), false)
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.focus_handle.focus(window, cx);
+                                            this.step_search_match(1, cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                btn(("search-close", 3), "✕".into(), false)
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.close_search_bar(window, cx);
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .when_some(active_match, |d, m| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.0))
+                                        .text_color(text_muted())
+                                        .overflow_hidden()
+                                        .child(m.label.clone()),
+                                )
+                                .when(can_rename, |row| {
+                                    let seed = if m.match_kind == SearchMatchKind::Prop {
+                                        m.prop.clone().unwrap_or_default()
+                                    } else {
+                                        m.card_title.clone().unwrap_or_default()
+                                    };
+                                    row.child(
+                                        btn(
+                                            ("search-rename-toggle", 4),
+                                            "Rename".into(),
+                                            self.search_rename_open,
+                                        )
+                                        .px(px(7.0))
+                                        .py(px(2.5))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_handle.focus(window, cx);
+                                                this.search_rename_open = !this.search_rename_open;
+                                                if this.search_rename_open {
+                                                    this.search_rename_buf.set_text(seed.clone());
+                                                    this.search_rename_focused = true;
+                                                    this.search_focused = false;
+                                                    window.request_virtual_keyboard();
+                                                } else {
+                                                    this.search_rename_focused = false;
+                                                    this.search_focused = true;
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        )
+                    })
+                    .when(self.search_rename_open && can_rename, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .id("search-rename-box")
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .px(px(8.0))
+                                        .py(px(4.5))
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(if self.search_rename_focused {
+                                            wfl_blue()
+                                        } else {
+                                            border_subtle()
+                                        })
+                                        .bg(surface_elevated())
+                                        .overflow_hidden()
+                                        .cursor_text()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_handle.focus(window, cx);
+                                                this.search_rename_focused = true;
+                                                this.search_focused = false;
+                                                window.request_virtual_keyboard();
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(rename_text_el),
+                                )
+                                .child(
+                                    btn(("search-rename-apply", 5), "Apply".into(), true)
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.focus_handle.focus(window, cx);
+                                                this.apply_search_rename(cx);
+                                            }),
+                                        ),
+                                ),
+                        )
+                    }),
+            )
+            .with_priority(20);
+            header_popovers.push(pop.into_any_element());
+        }
+
         if let Some(msg) = &self.export_toast {
             out.push(
                 deferred(
@@ -7427,6 +7985,20 @@ impl EntityInputHandler for EmdBoardView {
             }
             edit.buf.replace_utf16_range(range, &clean);
             cx.notify();
+        } else if self.search_open && self.search_rename_focused {
+            let clean = text.replace(['\r', '\n'], "");
+            if clean.is_empty() && range.as_ref().is_none_or(|r| r.is_empty()) {
+                return;
+            }
+            self.search_rename_buf.replace_utf16_range(range, &clean);
+            cx.notify();
+        } else if self.search_open && self.search_focused {
+            let clean = text.replace(['\r', '\n'], "");
+            if clean.is_empty() && range.as_ref().is_none_or(|r| r.is_empty()) {
+                return;
+            }
+            self.search_buf.replace_utf16_range(range, &clean);
+            self.update_search_query(cx);
         } else if self.ai_chat.is_text_focused() {
             let allow_nl = self.ai_chat.focus_field == Some(AiFocusField::Composer);
             let clean = if allow_nl {
@@ -7458,6 +8030,26 @@ impl EntityInputHandler for EmdBoardView {
                 edit.buf.cursor = e;
             }
             cx.notify();
+        } else if self.search_open && self.search_rename_focused {
+            let clean = new_text.replace(['\r', '\n'], "");
+            self.search_rename_buf.replace_utf16_range(range, &clean);
+            if let Some(sel) = new_selected_range {
+                let s = self.search_rename_buf.utf16_to_byte(sel.start);
+                let e = self.search_rename_buf.utf16_to_byte(sel.end);
+                self.search_rename_buf.anchor = (s != e).then_some(s);
+                self.search_rename_buf.cursor = e;
+            }
+            cx.notify();
+        } else if self.search_open && self.search_focused {
+            let clean = new_text.replace(['\r', '\n'], "");
+            self.search_buf.replace_utf16_range(range, &clean);
+            if let Some(sel) = new_selected_range {
+                let s = self.search_buf.utf16_to_byte(sel.start);
+                let e = self.search_buf.utf16_to_byte(sel.end);
+                self.search_buf.anchor = (s != e).then_some(s);
+                self.search_buf.cursor = e;
+            }
+            self.update_search_query(cx);
         } else if self.ai_chat.is_text_focused() {
             let allow_nl = self.ai_chat.focus_field == Some(AiFocusField::Composer);
             let clean = if allow_nl {
@@ -7508,6 +8100,18 @@ impl EntityInputHandler for EmdBoardView {
             edit.buf.anchor = (s != e).then_some(s);
             edit.buf.cursor = e;
             cx.notify();
+        } else if self.search_open && self.search_rename_focused {
+            let s = self.search_rename_buf.utf16_to_byte(range_utf16.start);
+            let e = self.search_rename_buf.utf16_to_byte(range_utf16.end);
+            self.search_rename_buf.anchor = (s != e).then_some(s);
+            self.search_rename_buf.cursor = e;
+            cx.notify();
+        } else if self.search_open && self.search_focused {
+            let s = self.search_buf.utf16_to_byte(range_utf16.start);
+            let e = self.search_buf.utf16_to_byte(range_utf16.end);
+            self.search_buf.anchor = (s != e).then_some(s);
+            self.search_buf.cursor = e;
+            cx.notify();
         } else if self.ai_chat.is_text_focused() {
             let s = self.ai_chat.edit_buf.utf16_to_byte(range_utf16.start);
             let e = self.ai_chat.edit_buf.utf16_to_byte(range_utf16.end);
@@ -7526,7 +8130,9 @@ impl EntityInputHandler for EmdBoardView {
     }
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.inline_edit.is_some() || self.ai_chat.is_text_focused()
+        self.inline_edit.is_some()
+            || (self.search_open && (self.search_focused || self.search_rename_focused))
+            || self.ai_chat.is_text_focused()
     }
 }
 
@@ -7548,7 +8154,9 @@ impl Render for EmdBoardView {
         self.viewport_h = (f32::from(vp.height) - self.header_offset_y()).max(200.0);
         self.clamp_scroll();
 
-        let wants_ime = self.inline_edit.is_some() || self.ai_chat.is_text_focused();
+        let wants_ime = self.inline_edit.is_some()
+            || (self.search_open && (self.search_focused || self.search_rename_focused))
+            || self.ai_chat.is_text_focused();
         if wants_ime && !self.virtual_keyboard_active {
             window.request_virtual_keyboard();
         } else if !wants_ime && self.virtual_keyboard_active {
@@ -8268,6 +8876,8 @@ impl Render for EmdBoardView {
                     this.export_open = false;
                     this.analyzer_open = false;
                     this.module_help_open = None;
+                    this.search_focused = false;
+                    this.search_rename_focused = false;
                     this.ast_state.selecting = false;
                     if !this.header_pinned && win_y > HEADER_BAR_H {
                         this.header_open = false;
@@ -8350,6 +8960,60 @@ impl Render for EmdBoardView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.search_open && this.search_rename_focused {
+                    match key {
+                        "enter" => {
+                            this.apply_search_rename(cx);
+                        }
+                        "escape" => {
+                            this.search_rename_open = false;
+                            this.search_rename_focused = false;
+                            this.search_focused = true;
+                            cx.notify();
+                        }
+                        _ => {
+                            if this.search_rename_buf.handle_key_event(
+                                ev,
+                                || cx.read_from_clipboard().and_then(|c| c.text()),
+                                |s| cx.write_to_clipboard(ClipboardItem::new_string(s)),
+                                false,
+                            ) {
+                                cx.notify();
+                            }
+                        }
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.search_open && this.search_focused {
+                    let cmd = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+                    match key {
+                        "escape" => {
+                            this.close_search_bar(window, cx);
+                        }
+                        "enter" => {
+                            let delta = if ev.keystroke.modifiers.shift { -1 } else { 1 };
+                            this.step_search_match(delta, cx);
+                        }
+                        "f" if cmd => {
+                            this.search_buf.cursor = this.search_buf.text.len();
+                            this.search_buf.anchor = Some(0);
+                            cx.notify();
+                        }
+                        _ => {
+                            if this.search_buf.handle_key_event(
+                                ev,
+                                || cx.read_from_clipboard().and_then(|c| c.text()),
+                                |s| cx.write_to_clipboard(ClipboardItem::new_string(s)),
+                                false,
+                            ) {
+                                this.update_search_query(cx);
+                            }
+                        }
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.ai_chat.is_text_focused() {
                     let focused = this.ai_chat.focus_field;
                     match key {
@@ -8425,7 +9089,21 @@ impl Render for EmdBoardView {
                     }
                 }
                 match key {
+                    "f" if ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform => {
+                        this.open_search_bar(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "/" if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform => {
+                        this.open_search_bar(window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     "escape" => {
+                        if this.search_open {
+                            this.close_search_bar(window, cx);
+                            return;
+                        }
                         this.connect_picker_card_id = None;
                         this.history_dragging = None;
                         this.active_replay = None;
@@ -9799,6 +10477,181 @@ impl EmdBoardView {
                     "appliedCursor": self.cursor,
                 }))
             }
+            "search_board" => {
+                let query = p
+                    .and_then(|o| o.get("query"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let lock_first = p
+                    .and_then(|o| o.get("lockFirst"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let matches = search_board_state(&self.state, query);
+                if lock_first && !matches.is_empty() {
+                    self.search_open = true;
+                    self.search_buf.set_text(query.to_string());
+                    self.search_matches = matches.clone();
+                    self.apply_search_match(0, cx);
+                }
+                Ok(serde_json::json!({
+                    "query": query,
+                    "matchCount": matches.len(),
+                    "matches": matches,
+                }))
+            }
+            "edit_rename_event" => {
+                require_edit(self)?;
+                let new_title = p
+                    .and_then(|o| o.get("newTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("newTitle is required")?
+                    .to_string();
+                let card_id_opt = p
+                    .and_then(|o| o.get("cardId"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let old_title_opt = p
+                    .and_then(|o| o.get("oldTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let propagate = p
+                    .and_then(|o| o.get("propagate"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let mut resolved_id = card_id_opt;
+                let mut resolved_old = old_title_opt.unwrap_or_default();
+                if let Some(cid) = resolved_id.as_deref() {
+                    let c = self
+                        .state
+                        .card(cid)
+                        .ok_or_else(|| format!("Card not found: {cid}"))?;
+                    if resolved_old.is_empty() {
+                        resolved_old = c.title.clone();
+                    }
+                } else {
+                    if resolved_old.is_empty() {
+                        return Err("Either cardId or oldTitle is required".to_string());
+                    }
+                    resolved_id = self
+                        .state
+                        .cards
+                        .iter()
+                        .find(|c| c.kind == "evt" && c.title.trim() == resolved_old)
+                        .map(|c| c.id.clone());
+                    if resolved_id.is_none() {
+                        return Err(format!("No EVT card found with title '{resolved_old}'"));
+                    }
+                }
+                let updated_cards = self
+                    .state
+                    .cards
+                    .iter()
+                    .filter(|c| {
+                        resolved_id.as_deref() == Some(c.id.as_str())
+                            || (propagate && c.kind == "evt" && c.title.trim() == resolved_old)
+                    })
+                    .count();
+                self.append_events(
+                    vec![BoardEvent::EventRenamed {
+                        card_id: resolved_id.clone(),
+                        old_title: resolved_old.clone(),
+                        new_title: new_title.clone(),
+                        propagate,
+                    }],
+                    cx,
+                );
+                Ok(serde_json::json!({
+                    "cardId": resolved_id,
+                    "oldTitle": resolved_old,
+                    "newTitle": new_title,
+                    "propagate": propagate,
+                    "updatedCards": updated_cards,
+                    "appliedCursor": self.cursor,
+                }))
+            }
+            "edit_rename_property" => {
+                require_edit(self)?;
+                let old_name = p
+                    .and_then(|o| o.get("oldName"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("oldName is required")?
+                    .to_string();
+                let new_name = p
+                    .and_then(|o| o.get("newName"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or("newName is required")?
+                    .to_string();
+                let card_id = if let Some(cid) = p
+                    .and_then(|o| o.get("cardId"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if self.state.card(cid).is_none() {
+                        return Err(format!("Card not found: {cid}"));
+                    }
+                    cid.to_string()
+                } else if let Some(ev_title) = p
+                    .and_then(|o| o.get("eventTitle"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.state
+                        .cards
+                        .iter()
+                        .find(|c| {
+                            c.kind == "evt"
+                                && c.title.trim() == ev_title
+                                && c.props.iter().any(|pr| pr.name.trim() == old_name)
+                        })
+                        .map(|c| c.id.clone())
+                        .ok_or_else(|| format!("No EVT '{ev_title}' carries property '{old_name}'"))?
+                } else {
+                    self.state
+                        .cards
+                        .iter()
+                        .find(|c| c.props.iter().any(|pr| pr.name.trim() == old_name))
+                        .map(|c| c.id.clone())
+                        .ok_or_else(|| format!("No card carries property '{old_name}'"))?
+                };
+                let plan = analyze_property_rename(&self.state, &card_id, &old_name, &new_name);
+                if old_name != new_name {
+                    self.append_events(
+                        vec![BoardEvent::PropertyRenamed {
+                            card_id: card_id.clone(),
+                            old_name: plan.old_name.clone(),
+                            new_name: plan.new_name.clone(),
+                            propagated: plan.propagated,
+                        }],
+                        cx,
+                    );
+                }
+                Ok(serde_json::json!({
+                    "cardId": card_id,
+                    "oldName": plan.old_name,
+                    "newName": plan.new_name,
+                    "oldNameUnique": plan.old_name_unique,
+                    "newNameUnique": plan.new_name_unique,
+                    "propagated": plan.propagated,
+                    "reason": plan.reason,
+                    "updatedCards": plan.affected_cards,
+                    "updatedWireframes": plan.affected_wireframes,
+                    "updatedMaps": plan.affected_maps,
+                    "updatedGwts": plan.affected_gwts,
+                    "appliedCursor": self.cursor,
+                }))
+            }
             "edit_add_gwt" => {
                 require_edit(self)?;
                 let slc = p
@@ -11008,7 +11861,28 @@ pub(crate) fn event_focus_rect(
         | BoardEvent::CardMovedLane { card_id, .. }
         | BoardEvent::CardPropsSet { card_id, .. }
         | BoardEvent::CardCollectionsSet { card_id, .. }
-        | BoardEvent::ScreenWireSet { card_id, .. } => card_rect_by_id(card_id, state, layout),
+        | BoardEvent::ScreenWireSet { card_id, .. }
+        | BoardEvent::PropertyRenamed { card_id, .. } => card_rect_by_id(card_id, state, layout),
+        BoardEvent::EventRenamed {
+            card_id,
+            new_title,
+            old_title,
+            ..
+        } => card_id
+            .as_deref()
+            .and_then(|cid| card_rect_by_id(cid, state, layout))
+            .or_else(|| {
+                state
+                    .cards
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| {
+                        c.kind == "evt"
+                            && (c.title.trim() == new_title.trim()
+                                || c.title.trim() == old_title.trim())
+                    })
+                    .and_then(|(idx, _)| layout.card_rects.get(idx).copied())
+            }),
         BoardEvent::JoinAdded { from_id, to_id } => {
             card_rect_by_id(to_id, state, layout).or_else(|| card_rect_by_id(from_id, state, layout))
         }

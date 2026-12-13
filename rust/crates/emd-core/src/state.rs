@@ -1028,6 +1028,133 @@ impl BoardState {
                     c.title = title.clone();
                 }
             }
+            BoardEvent::EventRenamed {
+                card_id,
+                old_title,
+                new_title,
+                propagate,
+            } => {
+                let new_t = new_title.trim().to_string();
+                if new_t.is_empty() {
+                    return;
+                }
+                let mut old_t = old_title.trim().to_string();
+                if old_t.is_empty()
+                    && let Some(cid) = card_id
+                    && let Some(c) = self.card(cid)
+                {
+                    old_t = c.title.trim().to_string();
+                }
+                if let Some(cid) = card_id {
+                    self.auto_paired_evts.remove(cid);
+                    if let Some(c) = self.card_mut(cid) {
+                        c.title = new_t.clone();
+                    }
+                }
+                if *propagate && !old_t.is_empty() {
+                    for c in &mut self.cards {
+                        if c.kind == "evt" && c.title.trim() == old_t {
+                            c.title = new_t.clone();
+                        }
+                    }
+                    for gwt in &mut self.gwts {
+                        for gc in &mut gwt.cards {
+                            if gc.kind == "evt" && gc.title.trim() == old_t {
+                                gc.title = new_t.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            BoardEvent::PropertyRenamed {
+                card_id,
+                old_name,
+                new_name,
+                propagated,
+            } => {
+                let old_t = old_name.trim().to_string();
+                let new_t = new_name.trim().to_string();
+                if old_t.is_empty() || new_t.is_empty() || old_t == new_t {
+                    return;
+                }
+                if *propagated {
+                    for c in &mut self.cards {
+                        for p in &mut c.props {
+                            if p.name.trim() == old_t {
+                                p.name = new_t.clone();
+                            }
+                        }
+                        crate::refactor::rename_prop_in_collections(
+                            &mut c.collections,
+                            &old_t,
+                            &new_t,
+                        );
+                        if let Some(w) = &mut c.wire {
+                            crate::refactor::rename_prop_in_wire(w, &old_t, &new_t);
+                        }
+                    }
+                    for m in &mut self.maps {
+                        if let Some(rewritten) =
+                            crate::refactor::rename_prop_in_map_text(&m.text, &old_t, &new_t)
+                        {
+                            m.text = rewritten;
+                        }
+                    }
+                    for gwt in &mut self.gwts {
+                        for gc in &mut gwt.cards {
+                            for p in &mut gc.props {
+                                if p.name.trim() == old_t {
+                                    p.name = new_t.clone();
+                                }
+                            }
+                            crate::refactor::rename_prop_in_collections(
+                                &mut gc.collections,
+                                &old_t,
+                                &new_t,
+                            );
+                        }
+                    }
+                } else {
+                    self.auto_paired_evts.remove(card_id);
+                    let partner_id = self
+                        .card(card_id)
+                        .filter(|c| c.kind == "pro")
+                        .and_then(|_| self.pro_pair_for_pro_card(card_id))
+                        .map(|p| {
+                            if p.left_pro_id == *card_id {
+                                p.right_pro_id
+                            } else {
+                                p.left_pro_id
+                            }
+                        });
+                    if let Some(c) = self.card_mut(card_id) {
+                        for p in &mut c.props {
+                            if p.name.trim() == old_t {
+                                p.name = new_t.clone();
+                            }
+                        }
+                        crate::refactor::rename_prop_in_collections(
+                            &mut c.collections,
+                            &old_t,
+                            &new_t,
+                        );
+                    }
+                    if let Some(pid) = partner_id
+                        && let Some(c) = self.card_mut(&pid)
+                    {
+                        for p in &mut c.props {
+                            if p.name.trim() == old_t {
+                                p.name = new_t.clone();
+                            }
+                        }
+                        crate::refactor::rename_prop_in_collections(
+                            &mut c.collections,
+                            &old_t,
+                            &new_t,
+                        );
+                    }
+                }
+            }
             BoardEvent::CardMovedLane { card_id, lane } => {
                 self.auto_paired_evts.remove(card_id);
                 let partner_id = self.pro_pair_for_pro_card(card_id).map(|p| {

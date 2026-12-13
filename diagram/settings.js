@@ -167,13 +167,23 @@
     '<path fill="currentColor" d="M12.5 2.5l5 5-1.4 1.4-1.3-.3-2.6 2.6.5 2.5-1.3 1.3-3-3-3.9 3.9-1-1 3.9-3.9-3-3 1.3-1.3 2.5.5 2.6-2.6-.3-1.3 1.4-1.4z"/>' +
     '</svg>';
 
+  const SEARCH_SVG =
+    '<svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">' +
+    '<circle cx="8.5" cy="8.5" r="5.25" fill="none" stroke="currentColor" stroke-width="1.8"/>' +
+    '<path d="M12.5 12.5L16.5 16.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
+    '</svg>';
+
   let headerOpen = false;
   let headerPinned = false;
   let headerDismissedTop = false;
   let historyBarActive = false;
 
   function hasAnyPopoverOpen() {
-    return !!document.querySelector('.emd-popover.is-open') || historyBarActive;
+    return (
+      !!document.querySelector('.emd-popover.is-open') ||
+      !!document.querySelector('.emd-search-bar.is-open') ||
+      historyBarActive
+    );
   }
 
   function applyHeaderClasses() {
@@ -248,6 +258,12 @@
   function togglePanel(root, btn, panel) {
     const open = panel.classList.contains('is-open');
     closePanels(document);
+    const searchEl = document.getElementById('emd-search-bar');
+    if (searchEl && searchEl.classList.contains('is-open')) {
+      searchEl.classList.remove('is-open');
+      const sBtn = document.getElementById('emd-search-btn');
+      if (sBtn) sBtn.setAttribute('aria-expanded', 'false');
+    }
     if (!open) {
       headerOpen = true;
       panel.classList.add('is-open');
@@ -533,6 +549,10 @@
             '<span class="visually-hidden">Settings</span>' +
             '</button>' +
             '<button type="button" class="emd-corner-btn emd-tool-pill" id="emd-header-ast-btn" aria-expanded="false" aria-controls="emd-ast-pop" data-tooltip="View EMD Markdown (AST)" title="View EMD Markdown (AST)">AST</button>' +
+            '<button type="button" class="emd-corner-btn" id="emd-search-btn" aria-expanded="false" aria-controls="emd-search-bar" data-tooltip="Find & rename (Ctrl+F)" title="Find & rename (Ctrl+F)">' +
+            SEARCH_SVG +
+            '<span class="visually-hidden">Find and rename</span>' +
+            '</button>' +
             '<button type="button" class="emd-corner-btn" id="emd-help-btn" aria-expanded="false" aria-controls="emd-help-pop" data-tooltip="About this board" title="About this board">?</button>' +
           '</div>' +
           '<span class="emd-header-sep" aria-hidden="true"></span>' +
@@ -654,15 +674,454 @@
       document.body.appendChild(settingsPopEl);
       document.body.appendChild(helpPopEl);
 
+      const searchBarEl = document.createElement('div');
+      searchBarEl.className = 'emd-search-bar';
+      searchBarEl.id = 'emd-search-bar';
+      searchBarEl.setAttribute('role', 'search');
+      searchBarEl.setAttribute('aria-label', 'Find and rename in diagram');
+      searchBarEl.innerHTML =
+        '<div class="emd-search-row">' +
+          '<span class="emd-search-icon" aria-hidden="true">' + SEARCH_SVG + '</span>' +
+          '<input id="emd-search-input" type="search" placeholder="Find cards, properties, values…" autocomplete="off" spellcheck="false">' +
+          '<span id="emd-search-count" class="emd-search-count">0 / 0</span>' +
+          '<button type="button" class="emd-search-nav" id="emd-search-prev" title="Previous match (Shift+Enter)" aria-label="Previous match">◀</button>' +
+          '<button type="button" class="emd-search-nav" id="emd-search-next" title="Next match (Enter)" aria-label="Next match">▶</button>' +
+          '<button type="button" class="emd-search-rename-btn" id="emd-search-rename-btn" hidden>Rename</button>' +
+          '<button type="button" class="emd-search-close" id="emd-search-close" title="Close (Escape)" aria-label="Close search">×</button>' +
+        '</div>' +
+        '<div class="emd-search-match-meta" id="emd-search-meta" hidden></div>' +
+        '<div class="emd-search-rename-row" id="emd-search-rename-row" hidden>' +
+          '<input id="emd-search-rename-input" type="text" placeholder="New name…" autocomplete="off" spellcheck="false">' +
+          '<button type="button" class="emd-search-apply" id="emd-search-rename-apply">Apply</button>' +
+          '<button type="button" class="emd-search-cancel" id="emd-search-rename-cancel">Cancel</button>' +
+          '<div class="emd-search-rename-hint" id="emd-search-rename-hint"></div>' +
+        '</div>';
+      document.body.appendChild(searchBarEl);
+
       headerBar.addEventListener('click', (e) => e.stopPropagation());
       settingsPopEl.addEventListener('click', (e) => e.stopPropagation());
       helpPopEl.addEventListener('click', (e) => e.stopPropagation());
+      searchBarEl.addEventListener('click', (e) => e.stopPropagation());
 
       const hdrBurger = headerBar.querySelector('#emd-header-burger');
       const settingsBtn = headerBar.querySelector('#emd-settings-btn');
       const helpBtn = headerBar.querySelector('#emd-help-btn');
       const astBtn = headerBar.querySelector('#emd-header-ast-btn');
+      const searchBtn = headerBar.querySelector('#emd-search-btn');
       const pinBtn = headerBar.querySelector('#emd-header-pin');
+
+      const searchInput = searchBarEl.querySelector('#emd-search-input');
+      const searchCountEl = searchBarEl.querySelector('#emd-search-count');
+      const searchPrevBtn = searchBarEl.querySelector('#emd-search-prev');
+      const searchNextBtn = searchBarEl.querySelector('#emd-search-next');
+      const searchCloseBtn = searchBarEl.querySelector('#emd-search-close');
+      const searchMetaEl = searchBarEl.querySelector('#emd-search-meta');
+      const searchRenameBtn = searchBarEl.querySelector('#emd-search-rename-btn');
+      const searchRenameRow = searchBarEl.querySelector('#emd-search-rename-row');
+      const searchRenameInput = searchBarEl.querySelector('#emd-search-rename-input');
+      const searchRenameApply = searchBarEl.querySelector('#emd-search-rename-apply');
+      const searchRenameCancel = searchBarEl.querySelector('#emd-search-rename-cancel');
+      const searchRenameHint = searchBarEl.querySelector('#emd-search-rename-hint');
+
+      let searchMatches = [];
+      let searchIdx = 0;
+      let cachedEventsRaw = '';
+      let cachedEventsState = null;
+
+      function getSearchState() {
+        if (!window.emdBuilder) return null;
+        if (
+          window.emdEdit &&
+          typeof window.emdEdit.canUsePureEvents === 'function' &&
+          window.emdEdit.canUsePureEvents() &&
+          typeof window.emdEdit.currentHead === 'function'
+        ) {
+          const head = window.emdEdit.currentHead();
+          if (head && Array.isArray(head.events)) {
+            const cur = window.emdEdit.session ? window.emdEdit.session.cursor : head.events.length;
+            const evs = head.events.slice(0, cur);
+            if (evs.length > 0 && !evs.some((ev) => ev.type === 'BoardSnapshotRecorded')) {
+              return window.emdBuilder.projectEvents(evs);
+            }
+          }
+        }
+        const evEl = document.getElementById('emd-events');
+        if (evEl && evEl.textContent) {
+          const raw = evEl.textContent;
+          if (raw !== cachedEventsRaw) {
+            cachedEventsRaw = raw;
+            try {
+              const parsed = JSON.parse(raw);
+              cachedEventsState = Array.isArray(parsed) && parsed.length ? window.emdBuilder.projectEvents(parsed) : null;
+            } catch {
+              cachedEventsState = null;
+            }
+          }
+          if (cachedEventsState) return cachedEventsState;
+        }
+        return null;
+      }
+
+      function searchDomFallback(query) {
+        const needle = String(query || '').trim().toLowerCase();
+        if (!needle) return [];
+        const board = document.querySelector('.emd .board, .board');
+        if (!board) return [];
+        const out = [];
+        const slcNumFor = (el) => {
+          const cell = el.closest('[data-slc]');
+          return cell ? (parseInt(cell.dataset.slc, 10) || 1) : 1;
+        };
+
+        board.querySelectorAll('.cell.wfl').forEach((wEl) => {
+          const txt = (wEl.textContent || '').trim();
+          if (txt && txt.toLowerCase().includes(needle)) {
+            const slc = slcNumFor(wEl);
+            out.push({
+              matchKind: 'workflow',
+              slc,
+              cardId: null,
+              cardTitle: txt,
+              label: 'WFL (SLC' + slc + '): ' + txt,
+              matchText: txt,
+            });
+          }
+        });
+        board.querySelectorAll('.cell:not(.gwt) article[id]').forEach((card) => {
+          const cardId = card.id;
+          const slc = slcNumFor(card);
+          const cardKind = card.classList.contains('evt')
+            ? 'evt'
+            : card.classList.contains('com')
+              ? 'com'
+              : card.classList.contains('rmo')
+                ? 'rmo'
+                : card.classList.contains('pro')
+                  ? 'pro'
+                  : 'scr';
+          const kindU = cardKind.toUpperCase();
+          const title = (card.querySelector(':scope > h2, :scope > h3, :scope > h4')?.textContent || cardId).trim();
+          if (title.toLowerCase().includes(needle)) {
+            out.push({
+              matchKind: 'card',
+              slc,
+              cardId,
+              cardKind,
+              cardTitle: title,
+              label: kindU + ' ' + title + ' (SLC' + slc + ')',
+              matchText: title,
+            });
+          }
+          card.querySelectorAll('dl.props dt').forEach((dt) => {
+            const pName = (dt.textContent || '').trim();
+            const dd = dt.nextElementSibling && dt.nextElementSibling.tagName === 'DD' ? dt.nextElementSibling : null;
+            const pVal = dd ? (dd.textContent || '').trim() : '';
+            if (pName.toLowerCase().includes(needle) || pVal.toLowerCase().includes(needle)) {
+              out.push({
+                matchKind: 'prop',
+                slc,
+                cardId,
+                cardKind,
+                cardTitle: title,
+                prop: pName,
+                value: pVal,
+                label: pVal ? title + ': ' + pName + ' = ' + pVal + ' · ' + kindU : title + ': ' + pName + ' · ' + kindU,
+                matchText: pVal ? pName + ' ' + pVal : pName,
+              });
+            }
+          });
+          card.querySelectorAll('[data-prop]').forEach((el) => {
+            const pName = (el.getAttribute('data-prop') || '').trim();
+            const pVal = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? el.value : el.textContent || '').trim();
+            if (pName && (pName.toLowerCase().includes(needle) || pVal.toLowerCase().includes(needle))) {
+              out.push({
+                matchKind: 'prop',
+                slc,
+                cardId,
+                cardKind,
+                cardTitle: title,
+                prop: pName,
+                value: pVal,
+                label: pVal ? title + ': ' + pName + ' = ' + pVal + ' · ' + kindU : title + ': ' + pName + ' · ' + kindU,
+                matchText: pVal ? pName + ' ' + pVal : pName,
+              });
+            }
+          });
+          card.querySelectorAll('.wire .heading, .wire legend, .wire button').forEach((el) => {
+            const txt = (el.textContent || '').trim();
+            if (txt && txt.toLowerCase().includes(needle)) {
+              out.push({
+                matchKind: 'card',
+                slc,
+                cardId,
+                cardKind,
+                cardTitle: title,
+                label: kindU + ' ' + title + ' (' + txt + ')',
+                matchText: txt,
+              });
+            }
+          });
+        });
+        board.querySelectorAll('.cell.mba .map').forEach((mEl) => {
+          const txt = (mEl.textContent || '').trim();
+          if (txt && txt.toLowerCase().includes(needle)) {
+            const slc = slcNumFor(mEl);
+            out.push({
+              matchKind: 'map',
+              slc,
+              cardId: null,
+              label: 'MAP (SLC' + slc + '): ' + txt,
+              matchText: txt,
+            });
+          }
+        });
+        board.querySelectorAll('.cell.gwt').forEach((gEl) => {
+          const txt = (gEl.textContent || '').trim();
+          if (txt && txt.toLowerCase().includes(needle)) {
+            const slc = slcNumFor(gEl);
+            out.push({
+              matchKind: 'gwt',
+              slc,
+              cardId: null,
+              label: 'GWT (SLC' + slc + '): ' + txt.slice(0, 80),
+              matchText: txt,
+            });
+          }
+        });
+        return out.slice(0, 200);
+      }
+
+      function canRenameMatch(match) {
+        if (!match) return false;
+        const isEvtCard = match.matchKind === 'card' && String(match.cardKind || '').toLowerCase() === 'evt';
+        const isProp = match.matchKind === 'prop' && !!match.prop && !!match.cardId;
+        if (!isEvtCard && !isProp) return false;
+        return !!(
+          window.emdEdit &&
+          typeof window.emdEdit.canUsePureEvents === 'function' &&
+          window.emdEdit.canUsePureEvents()
+        );
+      }
+
+      function updateRenameHint() {
+        const match = searchMatches[searchIdx];
+        if (!match || searchRenameRow.hidden) return;
+        const next = (searchRenameInput.value || '').trim();
+        if (match.matchKind === 'card' && match.cardKind === 'evt') {
+          searchRenameHint.textContent = next && next !== match.cardTitle
+            ? 'Renames event "' + match.cardTitle + '" → "' + next + '"'
+            : 'Rename event title';
+          return;
+        }
+        const st = getSearchState();
+        if (!st || !window.emdBuilder || typeof window.emdBuilder.analyzePropertyRename !== 'function') {
+          searchRenameHint.textContent = '';
+          return;
+        }
+        if (!next || next === match.prop) {
+          searchRenameHint.textContent = 'Enter a new property name';
+          return;
+        }
+        const plan = window.emdBuilder.analyzePropertyRename(st, match.cardId, match.prop, next);
+        searchRenameHint.textContent = plan.propagated
+          ? 'Propagates across EMD (' + plan.affectedCards + ' cards, ' + plan.affectedWireframes + ' screens)'
+          : plan.reason || 'Local rename only';
+      }
+
+      function syncSearchUi() {
+        const total = searchMatches.length;
+        searchCountEl.textContent = total ? (searchIdx + 1) + ' / ' + total : '0 / 0';
+        searchPrevBtn.disabled = total === 0;
+        searchNextBtn.disabled = total === 0;
+        const match = total ? searchMatches[searchIdx] : null;
+        if (match) {
+          searchMetaEl.textContent = match.label || match.matchText || match.cardTitle || '';
+          searchMetaEl.hidden = false;
+        } else {
+          searchMetaEl.textContent = '';
+          searchMetaEl.hidden = true;
+        }
+        const editable = canRenameMatch(match);
+        searchRenameBtn.hidden = !editable;
+        if (!editable) {
+          searchRenameRow.hidden = true;
+        } else if (!searchRenameRow.hidden) {
+          updateRenameHint();
+        }
+      }
+
+      function focusActiveMatch() {
+        syncSearchUi();
+        const match = searchMatches[searchIdx];
+        if (match && window.emd && typeof window.emd.focusSearchMatch === 'function') {
+          window.emd.focusSearchMatch(match);
+        } else if (!match && window.emd && typeof window.emd.unlockFocus === 'function') {
+          window.emd.unlockFocus();
+        }
+      }
+
+      function runSearch(keepIdx) {
+        const q = searchInput.value || '';
+        const trimmed = q.trim();
+        if (!trimmed) {
+          searchMatches = [];
+          searchIdx = 0;
+          syncSearchUi();
+          if (window.emd && typeof window.emd.unlockFocus === 'function') {
+            window.emd.unlockFocus();
+          }
+          return;
+        }
+        const st = getSearchState();
+        searchMatches =
+          st && window.emdBuilder && typeof window.emdBuilder.searchBoardState === 'function'
+            ? window.emdBuilder.searchBoardState(st, trimmed, 200)
+            : searchDomFallback(trimmed);
+        if (!keepIdx || searchIdx >= searchMatches.length) {
+          searchIdx = 0;
+        }
+        focusActiveMatch();
+      }
+
+      function openSearchBar() {
+        closePanels(document);
+        headerOpen = true;
+        searchBarEl.classList.add('is-open');
+        searchBtn.setAttribute('aria-expanded', 'true');
+        applyHeaderClasses();
+        searchInput.focus();
+        searchInput.select();
+        if (searchInput.value.trim()) {
+          runSearch(true);
+        }
+      }
+
+      function closeSearchBar(clearLock) {
+        if (!searchBarEl.classList.contains('is-open')) return;
+        searchBarEl.classList.remove('is-open');
+        searchRenameRow.hidden = true;
+        searchBtn.setAttribute('aria-expanded', 'false');
+        if (clearLock && window.emd && typeof window.emd.unlockFocus === 'function') {
+          window.emd.unlockFocus();
+        }
+        applyHeaderClasses();
+      }
+
+      function applySearchRename() {
+        const match = searchMatches[searchIdx];
+        if (!canRenameMatch(match)) return;
+        const next = (searchRenameInput.value || '').trim();
+        if (!next) return;
+        if (match.matchKind === 'card' && match.cardKind === 'evt') {
+          if (next === match.cardTitle) {
+            searchRenameRow.hidden = true;
+            return;
+          }
+          window.emdEdit.appendEvents([
+            {
+              type: 'EventRenamed',
+              cardId: match.cardId,
+              oldTitle: match.cardTitle,
+              newTitle: next,
+              propagate: true,
+            },
+          ]);
+          showToast('Renamed event "' + match.cardTitle + '" → "' + next + '"');
+        } else if (match.matchKind === 'prop') {
+          if (next === match.prop) {
+            searchRenameRow.hidden = true;
+            return;
+          }
+          const st = getSearchState();
+          const plan =
+            st && window.emdBuilder && typeof window.emdBuilder.analyzePropertyRename === 'function'
+              ? window.emdBuilder.analyzePropertyRename(st, match.cardId, match.prop, next)
+              : { propagated: false, reason: 'No projected state' };
+          window.emdEdit.appendEvents([
+            {
+              type: 'PropertyRenamed',
+              cardId: match.cardId,
+              oldName: match.prop,
+              newName: next,
+              propagated: !!plan.propagated,
+            },
+          ]);
+          showToast(
+            plan.propagated
+              ? 'Renamed "' + match.prop + '" → "' + next + '" across EMD'
+              : 'Renamed "' + match.prop + '" → "' + next + '" locally (' + (plan.reason || 'not unique') + ')'
+          );
+        }
+        searchRenameRow.hidden = true;
+        searchInput.value = next;
+        runSearch(false);
+        searchInput.focus();
+      }
+
+      searchBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (searchBarEl.classList.contains('is-open')) {
+          closeSearchBar(false);
+        } else {
+          openSearchBar();
+        }
+      });
+      searchCloseBtn.addEventListener('click', () => closeSearchBar(false));
+      searchInput.addEventListener('input', () => runSearch(false));
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (!searchMatches.length) return;
+          searchIdx = e.shiftKey
+            ? (searchIdx + searchMatches.length - 1) % searchMatches.length
+            : (searchIdx + 1) % searchMatches.length;
+          focusActiveMatch();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSearchBar(true);
+        }
+      });
+      searchPrevBtn.addEventListener('click', () => {
+        if (!searchMatches.length) return;
+        searchIdx = (searchIdx + searchMatches.length - 1) % searchMatches.length;
+        focusActiveMatch();
+      });
+      searchNextBtn.addEventListener('click', () => {
+        if (!searchMatches.length) return;
+        searchIdx = (searchIdx + 1) % searchMatches.length;
+        focusActiveMatch();
+      });
+      searchRenameBtn.addEventListener('click', () => {
+        const match = searchMatches[searchIdx];
+        if (!canRenameMatch(match)) return;
+        searchRenameRow.hidden = !searchRenameRow.hidden;
+        if (!searchRenameRow.hidden) {
+          searchRenameInput.value = match.matchKind === 'card' ? match.cardTitle : match.prop;
+          updateRenameHint();
+          searchRenameInput.focus();
+          searchRenameInput.select();
+        }
+      });
+      searchRenameInput.addEventListener('input', updateRenameHint);
+      searchRenameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          applySearchRename();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          searchRenameRow.hidden = true;
+          searchInput.focus();
+        }
+      });
+      searchRenameApply.addEventListener('click', applySearchRename);
+      searchRenameCancel.addEventListener('click', () => {
+        searchRenameRow.hidden = true;
+        searchInput.focus();
+      });
+      window.emdSearch = {
+        open: openSearchBar,
+        close: () => closeSearchBar(false),
+      };
 
       hdrBurger.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -828,7 +1287,7 @@
       document.addEventListener('click', (e) => {
         const bar = document.getElementById('emd-header-bar');
         if (bar && bar.contains(e.target)) return;
-        if (e.target && e.target.closest && e.target.closest('.emd-popover')) return;
+        if (e.target && e.target.closest && e.target.closest('.emd-popover, .emd-search-bar')) return;
         closePanels(document);
         if (!headerPinned && !historyBarActive) {
           headerOpen = false;
@@ -836,8 +1295,32 @@
         applyHeaderClasses();
       });
       document.addEventListener('keydown', (e) => {
+        const key = (e.key || '').toLowerCase();
+        if ((e.ctrlKey || e.metaKey) && key === 'f') {
+          if (window.emdSearch && typeof window.emdSearch.open === 'function') {
+            e.preventDefault();
+            window.emdSearch.open();
+          }
+          return;
+        }
+        if (
+          e.key === '/' &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !(e.target && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(e.target.tagName)))
+        ) {
+          if (window.emdSearch && typeof window.emdSearch.open === 'function') {
+            e.preventDefault();
+            window.emdSearch.open();
+          }
+          return;
+        }
         if (e.key === 'Escape') {
           closePanels(document);
+          if (window.emdSearch && typeof window.emdSearch.close === 'function') {
+            window.emdSearch.close();
+          }
           if (!headerPinned && !historyBarActive) {
             headerOpen = false;
           }

@@ -582,6 +582,85 @@
         }
         break;
       }
+      case "EventRenamed": {
+        const newT = String(ev.newTitle || "").trim();
+        if (!newT) break;
+        let oldT = String(ev.oldTitle || "").trim();
+        if (!oldT && ev.cardId && state.cardsById[ev.cardId]) {
+          oldT = String(state.cardsById[ev.cardId].title || "").trim();
+        }
+        if (ev.cardId) {
+          if (state.autoPairedEvts) delete state.autoPairedEvts[ev.cardId];
+          if (state.cardsById[ev.cardId]) state.cardsById[ev.cardId].title = newT;
+        }
+        const propagate = ev.propagate !== false;
+        if (propagate && oldT) {
+          Object.values(state.cardsById || {}).forEach((c) => {
+            if (c && c.kind === "evt" && String(c.title || "").trim() === oldT) {
+              c.title = newT;
+            }
+          });
+          (state.gwts || []).forEach((g) => {
+            (g.cards || []).forEach((gc) => {
+              if (gc && gc.kind === "evt" && String(gc.title || "").trim() === oldT) {
+                gc.title = newT;
+              }
+            });
+          });
+        }
+        break;
+      }
+      case "PropertyRenamed": {
+        const oldT = String(ev.oldName || "").trim();
+        const newT = String(ev.newName || "").trim();
+        if (!oldT || !newT || oldT === newT) break;
+        if (ev.propagated) {
+          Object.values(state.cardsById || {}).forEach((c) => {
+            if (!c) return;
+            (c.props || []).forEach((p) => {
+              if (p && String(p.name || "").trim() === oldT) p.name = newT;
+            });
+            renamePropInCollections(c.collections, oldT, newT);
+            if (c.wire) renamePropInWire(c.wire, oldT, newT);
+          });
+          (state.maps || []).forEach((m) => {
+            const rewritten = renamePropInMapText(m && m.text, oldT, newT);
+            if (rewritten != null) m.text = rewritten;
+          });
+          (state.gwts || []).forEach((g) => {
+            (g.cards || []).forEach((gc) => {
+              if (!gc) return;
+              (gc.props || []).forEach((p) => {
+                if (p && String(p.name || "").trim() === oldT) p.name = newT;
+              });
+              renamePropInCollections(gc.collections, oldT, newT);
+            });
+          });
+        } else if (ev.cardId && state.cardsById[ev.cardId]) {
+          if (state.autoPairedEvts) delete state.autoPairedEvts[ev.cardId];
+          const c = state.cardsById[ev.cardId];
+          (c.props || []).forEach((p) => {
+            if (p && String(p.name || "").trim() === oldT) p.name = newT;
+          });
+          renamePropInCollections(c.collections, oldT, newT);
+          if (c.kind === "pro") {
+            const pair = findProPairs(state).find(
+              (p) => p.leftProId === c.id || p.rightProId === c.id
+            );
+            if (pair) {
+              const partnerId = pair.leftProId === c.id ? pair.rightProId : pair.leftProId;
+              const partner = state.cardsById[partnerId];
+              if (partner) {
+                (partner.props || []).forEach((p) => {
+                  if (p && String(p.name || "").trim() === oldT) p.name = newT;
+                });
+                renamePropInCollections(partner.collections, oldT, newT);
+              }
+            }
+          }
+        }
+        break;
+      }
       case "CardMovedLane": {
         if (state.autoPairedEvts) delete state.autoPairedEvts[ev.cardId];
         const c = state.cardsById[ev.cardId];
@@ -1297,6 +1376,10 @@
         return "Remove card " + ev.cardId;
       case "CardRenamed":
         return "Rename card: " + ev.title;
+      case "EventRenamed":
+        return "Rename event: " + ev.newTitle;
+      case "PropertyRenamed":
+        return (ev.propagated ? "Rename property everywhere: " : "Rename property: ") + ev.oldName + " → " + ev.newName;
       case "CardMovedLane":
         return "Move card to " + ev.lane;
       case "CardPropsSet":
@@ -1530,6 +1613,535 @@
     return true;
   }
 
+  function collectWireProps(node, out) {
+    if (!node || typeof node !== "object") return;
+    if (node.dataProp && String(node.dataProp).trim()) {
+      out.add(String(node.dataProp).trim());
+    }
+    if (Array.isArray(node.children)) node.children.forEach((c) => collectWireProps(c, out));
+    if (node.type === "table") {
+      (node.headers || []).forEach((h) => collectTableCellProps(h, out));
+      (node.rows || []).forEach((row) => (row || []).forEach((c) => collectTableCellProps(c, out)));
+    }
+  }
+
+  function collectTableCellProps(cell, out) {
+    if (!cell || typeof cell !== "object") return;
+    if (cell.dataProp && String(cell.dataProp).trim()) out.add(String(cell.dataProp).trim());
+    if (cell.content) collectTableCellProps(cell.content, out);
+    if (cell.type) collectWireProps(cell, out);
+  }
+
+  function collectCollectionsProps(cols, out) {
+    (cols || []).forEach((col) => {
+      (col && col.headers ? col.headers : []).forEach((h) => {
+        if (String(h || "").trim()) out.add(String(h).trim());
+      });
+      (col && col.rows ? col.rows : []).forEach((row) => {
+        (row || []).forEach((cell) => {
+          if (cell && typeof cell === "object" && cell.name && String(cell.name).trim()) {
+            out.add(String(cell.name).trim());
+          }
+        });
+      });
+    });
+  }
+
+  function cardPropNames(card) {
+    const out = new Set();
+    if (!card) return out;
+    (card.props || []).forEach((p) => {
+      if (p && String(p.name || "").trim()) out.add(String(p.name).trim());
+    });
+    collectCollectionsProps(card.collections, out);
+    if (card.wire) collectWireProps(card.wire, out);
+    return out;
+  }
+
+  function parseMapRulesText(text) {
+    const out = [];
+    String(text || "")
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .forEach((chunk) => {
+        const arrow = chunk.includes("→") ? "→" : chunk.includes("->") ? "->" : "";
+        if (!arrow) return;
+        const idx = chunk.indexOf(arrow);
+        let left = chunk.slice(0, idx).trim();
+        const right = chunk.slice(idx + arrow.length).trim();
+        const colon = left.indexOf(":");
+        if (colon >= 0) left = left.slice(colon + 1).trim();
+        const splitList = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
+        const ins = splitList(left);
+        const outs = splitList(right);
+        if (ins.length && outs.length) out.push([ins, outs]);
+      });
+    return out;
+  }
+
+  function renamePropInTableCell(cell, oldT, newT) {
+    if (!cell || typeof cell !== "object") return 0;
+    let count = 0;
+    if (cell.dataProp && String(cell.dataProp).trim() === oldT) {
+      cell.dataProp = newT;
+      count += 1;
+    }
+    if (cell.content) count += renamePropInTableCell(cell.content, oldT, newT);
+    if (cell.type) count += renamePropInWire(cell, oldT, newT);
+    return count;
+  }
+
+  function renamePropInWire(node, oldName, newName) {
+    const oldT = String(oldName || "").trim();
+    const newT = String(newName || "").trim();
+    if (!node || typeof node !== "object" || !oldT || !newT) return 0;
+    let count = 0;
+    if (node.dataProp && String(node.dataProp).trim() === oldT) {
+      node.dataProp = newT;
+      count += 1;
+    }
+    if (Array.isArray(node.children)) {
+      node.children.forEach((c) => { count += renamePropInWire(c, oldT, newT); });
+    }
+    if (node.type === "table") {
+      (node.headers || []).forEach((h) => { count += renamePropInTableCell(h, oldT, newT); });
+      (node.rows || []).forEach((row) => {
+        (row || []).forEach((cell) => { count += renamePropInTableCell(cell, oldT, newT); });
+      });
+    }
+    return count;
+  }
+
+  function renamePropInCollections(cols, oldName, newName) {
+    const oldT = String(oldName || "").trim();
+    const newT = String(newName || "").trim();
+    if (!Array.isArray(cols) || !oldT || !newT) return 0;
+    let count = 0;
+    cols.forEach((col) => {
+      if (col && Array.isArray(col.headers)) {
+        col.headers = col.headers.map((h) => {
+          if (String(h || "").trim() === oldT) {
+            count += 1;
+            return newT;
+          }
+          return h;
+        });
+      }
+      if (col && Array.isArray(col.rows)) {
+        col.rows.forEach((row) => {
+          (row || []).forEach((cell) => {
+            if (cell && typeof cell === "object" && String(cell.name || "").trim() === oldT) {
+              cell.name = newT;
+              count += 1;
+            }
+          });
+        });
+      }
+    });
+    return count;
+  }
+
+  function renamePropInMapText(text, oldName, newName) {
+    const oldT = String(oldName || "").trim();
+    const newT = String(newName || "").trim();
+    if (!oldT || !newT) return null;
+    let changed = false;
+    const out = [];
+    String(text || "")
+      .split(";")
+      .forEach((raw) => {
+        const t = raw.trim();
+        if (!t) return;
+        const arrow = t.includes("→") ? "→" : t.includes("->") ? "->" : "";
+        if (!arrow) {
+          out.push(t);
+          return;
+        }
+        const idx = t.indexOf(arrow);
+        const lhsFull = t.slice(0, idx);
+        const rhsRaw = t.slice(idx + arrow.length);
+        const colon = lhsFull.indexOf(":");
+        const prefix = colon >= 0 ? lhsFull.slice(0, colon).trim() : null;
+        const lhsProps = colon >= 0 ? lhsFull.slice(colon + 1) : lhsFull;
+        const rw = (s) =>
+          s
+            .split(",")
+            .map((tok) => {
+              const x = tok.trim();
+              if (x === oldT) {
+                changed = true;
+                return newT;
+              }
+              return x;
+            })
+            .filter(Boolean)
+            .join(", ");
+        const lNew = rw(lhsProps);
+        const rNew = rw(rhsRaw);
+        out.push(prefix ? `${prefix}: ${lNew} ${arrow} ${rNew}` : `${lNew} ${arrow} ${rNew}`);
+      });
+    return changed ? out.join("; ") : null;
+  }
+
+  function stateHasPropAnywhere(state, propName) {
+    const target = String(propName || "").trim();
+    if (!target || !state) return false;
+    const cards = Object.values(state.cardsById || {});
+    for (const c of cards) {
+      if (cardPropNames(c).has(target)) return true;
+    }
+    for (const m of state.maps || []) {
+      for (const [ins, outs] of parseMapRulesText(m && m.text)) {
+        if (ins.includes(target) || outs.includes(target)) return true;
+      }
+    }
+    for (const g of state.gwts || []) {
+      for (const gc of (g && g.cards) || []) {
+        if ((gc.props || []).some((p) => p && String(p.name || "").trim() === target)) return true;
+        const cp = new Set();
+        collectCollectionsProps(gc.collections, cp);
+        if (cp.has(target)) return true;
+      }
+    }
+    return false;
+  }
+
+  function analyzePropertyRename(state, cardId, oldName, newName) {
+    const oldT = String(oldName || "").trim();
+    const newT = String(newName || "").trim();
+    if (!oldT || !newT || oldT === newT) {
+      return {
+        oldName: oldT,
+        newName: newT,
+        oldNameUnique: false,
+        newNameUnique: false,
+        propagated: false,
+        reason: "Old and new property names must be non-empty and different.",
+        affectedCards: 0,
+        affectedWireframes: 0,
+        affectedMaps: 0,
+        affectedGwts: 0,
+      };
+    }
+
+    const allCards = Object.values((state && state.cardsById) || {});
+    const carriers = allCards.filter((c) => c && cardPropNames(c).has(oldT));
+    let oldNameUnique = true;
+    if (carriers.length > 1) {
+      const posById = new Map(carriers.map((c, idx) => [c.id, idx]));
+      const parent = carriers.map((_, i) => i);
+      const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+      const union = (a, b) => {
+        const ra = find(a);
+        const rb = find(b);
+        if (ra !== rb) parent[rb] = ra;
+      };
+      const bySlc = new Map();
+      const byTitle = new Map();
+      carriers.forEach((c, idx) => {
+        if (bySlc.has(c.slc)) union(idx, bySlc.get(c.slc));
+        else bySlc.set(c.slc, idx);
+        const t = String(c.title || "").trim();
+        if (t) {
+          const tk = `${c.kind}::${t}`;
+          if (byTitle.has(tk)) union(idx, byTitle.get(tk));
+          else byTitle.set(tk, idx);
+        }
+      });
+      (state.joins || []).forEach((pair) => {
+        const [f, t] = String(pair || "").split(":");
+        if (posById.has(f) && posById.has(t)) union(posById.get(f), posById.get(t));
+      });
+      findProPairs(state).forEach((pair) => {
+        if (posById.has(pair.leftProId) && posById.has(pair.rightProId)) {
+          union(posById.get(pair.leftProId), posById.get(pair.rightProId));
+        }
+      });
+      const evtRoots = new Set();
+      const allRoots = new Set();
+      carriers.forEach((c, idx) => {
+        const r = find(idx);
+        allRoots.add(r);
+        if (c.kind === "evt") evtRoots.add(r);
+      });
+      oldNameUnique = (evtRoots.size ? evtRoots.size : allRoots.size) <= 1;
+    }
+
+    const newNameUnique = !stateHasPropAnywhere(state, newT);
+    const propagated = oldNameUnique && newNameUnique;
+    let reason = "";
+    if (propagated) {
+      reason = `'${oldT}' and '${newT}' are both unique in the Event Model — propagating everywhere.`;
+    } else if (!oldNameUnique && !newNameUnique) {
+      reason = `Renamed on ${cardId} only: '${oldT}' appears in multiple disconnected lineages and '${newT}' already exists in the EMD.`;
+    } else if (!oldNameUnique) {
+      reason = `Renamed on ${cardId} only: '${oldT}' is not unique across the Event Model (used in multiple disconnected EVT lineages).`;
+    } else {
+      reason = `Renamed on ${cardId} only: '${newT}' already exists elsewhere in the Event Model.`;
+    }
+
+    let affectedCards = 0;
+    let affectedWireframes = 0;
+    let affectedMaps = 0;
+    let affectedGwts = 0;
+    if (propagated) {
+      allCards.forEach((c) => {
+        const cp = new Set();
+        collectCollectionsProps(c.collections, cp);
+        if ((c.props || []).some((p) => p && String(p.name || "").trim() === oldT) || cp.has(oldT)) {
+          affectedCards += 1;
+        }
+        const wp = new Set();
+        if (c.wire) collectWireProps(c.wire, wp);
+        if (wp.has(oldT)) affectedWireframes += 1;
+      });
+      (state.maps || []).forEach((m) => {
+        if (renamePropInMapText(m && m.text, oldT, newT) != null) affectedMaps += 1;
+      });
+      (state.gwts || []).forEach((g) => {
+        const has = ((g && g.cards) || []).some((gc) => {
+          if ((gc.props || []).some((p) => p && String(p.name || "").trim() === oldT)) return true;
+          const cp = new Set();
+          collectCollectionsProps(gc.collections, cp);
+          return cp.has(oldT);
+        });
+        if (has) affectedGwts += 1;
+      });
+    } else if (cardId && state && state.cardsById && state.cardsById[cardId]) {
+      affectedCards = 1;
+    }
+
+    return {
+      oldName: oldT,
+      newName: newT,
+      oldNameUnique,
+      newNameUnique,
+      propagated,
+      reason,
+      affectedCards,
+      affectedWireframes,
+      affectedMaps,
+      affectedGwts,
+    };
+  }
+
+  function wireSearchEntries(node, out) {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "table") {
+      (node.headers || []).forEach((h) => tableCellSearchEntries(h, out));
+      (node.rows || []).forEach((r) => (r || []).forEach((c) => tableCellSearchEntries(c, out)));
+      return;
+    }
+    const dprop = String(node.dataProp || "").trim();
+    const textParts = [node.caption, node.legend, node.text, node.value, node.selected]
+      .concat(Array.isArray(node.options) ? node.options : [])
+      .filter(Boolean)
+      .map((s) => String(s).trim());
+    const blob = textParts.join(" ");
+    const val = String(node.value || node.text || node.selected || "").trim();
+    if (dprop || blob) out.push([dprop, val, blob]);
+    if (Array.isArray(node.children)) node.children.forEach((c) => wireSearchEntries(c, out));
+  }
+
+  function tableCellSearchEntries(cell, out) {
+    if (!cell || typeof cell !== "object") {
+      if (typeof cell === "string" && cell.trim()) out.push(["", cell.trim(), cell.trim()]);
+      return;
+    }
+    if (cell.type) {
+      wireSearchEntries(cell, out);
+      return;
+    }
+    const dprop = String(cell.dataProp || "").trim();
+    const val = String(cell.text || cell.value || "").trim();
+    if (cell.content) {
+      const inner = [];
+      tableCellSearchEntries(cell.content, inner);
+      if (inner.length) {
+        inner.forEach(([p, v, d]) => out.push([p || dprop, v, d]));
+        return;
+      }
+    }
+    if (dprop || val) out.push([dprop, val, val || dprop]);
+  }
+
+  function searchBoardState(state, query) {
+    const q = String(query || "").trim().toLowerCase();
+    if (!q || !state) return [];
+    const matches = [];
+    const seen = new Set();
+    const add = (m) => {
+      const k = `${m.matchKind}|${m.cardId || ""}|${m.prop || ""}|${m.value || ""}|${m.slc}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      matches.push(m);
+    };
+
+    (state.wfls || []).forEach((w, wIdx) => {
+      if (String(w.goal || "").toLowerCase().includes(q)) {
+        const slc = Math.max(1, Number(w.start) || 1);
+        add({
+          matchKind: "workflow",
+          slc,
+          wflIndex: wIdx,
+          label: `WFL${w.n}: ${w.goal}`,
+          matchText: w.goal,
+        });
+      }
+    });
+    (state.usrs || []).forEach((u) => {
+      if (String(u.name || "").toLowerCase().includes(q)) {
+        add({ matchKind: "lane", slc: 0, band: "usr", lane: u.lane, label: `USR: ${u.name}`, matchText: u.name });
+      }
+    });
+    (state.svcs || []).forEach((s) => {
+      if (String(s.name || "").toLowerCase().includes(q)) {
+        add({ matchKind: "lane", slc: 0, band: "svc", lane: s.lane, label: `SVC: ${s.name}`, matchText: s.name });
+      }
+    });
+
+    Object.values(state.cardsById || {}).forEach((card) => {
+      if (!card) return;
+      const kindU = String(card.kind || "").toUpperCase();
+      if (String(card.title || "").toLowerCase().includes(q)) {
+        add({
+          matchKind: "card",
+          slc: card.slc,
+          cardId: card.id,
+          cardKind: card.kind,
+          cardTitle: card.title,
+          band: card.band,
+          lane: card.lane,
+          label: `${kindU} ${card.title} (SLC${sliceLabel(card.slc, state.wfls || [])})`,
+          matchText: card.title,
+        });
+      }
+      (card.props || []).forEach((p) => {
+        const pn = String((p && p.name) || "");
+        const pv = String((p && p.value) || "");
+        if (pn.toLowerCase().includes(q) || pv.toLowerCase().includes(q)) {
+          add({
+            matchKind: "prop",
+            slc: card.slc,
+            cardId: card.id,
+            cardKind: card.kind,
+            cardTitle: card.title,
+            prop: pn,
+            value: pv,
+            band: card.band,
+            lane: card.lane,
+            label: pv.trim() ? `${card.title}: ${pn} = ${pv} · ${kindU}` : `${card.title}: ${pn} · ${kindU}`,
+            matchText: `${pn} ${pv}`,
+          });
+        }
+      });
+      (card.collections || []).forEach((col) => {
+        if (String((col && col.caption) || "").toLowerCase().includes(q)) {
+          add({
+            matchKind: "card",
+            slc: card.slc,
+            cardId: card.id,
+            cardKind: card.kind,
+            cardTitle: card.title,
+            label: `${kindU} ${card.title}: ${col.caption}`,
+            matchText: col.caption,
+          });
+        }
+        ((col && col.rows) || []).forEach((row) => {
+          (row || []).forEach((cell, ci) => {
+            const pname = String(
+              (cell && typeof cell === "object" && cell.name) || (col.headers && col.headers[ci]) || ""
+            ).trim();
+            const val = String(cell && typeof cell === "object" ? cell.value || "" : cell || "").trim();
+            if (pname.toLowerCase().includes(q) || val.toLowerCase().includes(q)) {
+              if (pname) {
+                add({
+                  matchKind: "prop",
+                  slc: card.slc,
+                  cardId: card.id,
+                  cardKind: card.kind,
+                  cardTitle: card.title,
+                  prop: pname,
+                  value: val,
+                  label: `${card.title}: ${pname} = ${val} · ${kindU}`,
+                  matchText: `${pname} ${val}`,
+                });
+              }
+            }
+          });
+        });
+      });
+      if (card.wire) {
+        const entries = [];
+        wireSearchEntries(card.wire, entries);
+        entries.forEach(([dprop, dval, blob]) => {
+          if (dprop.toLowerCase().includes(q) || dval.toLowerCase().includes(q) || blob.toLowerCase().includes(q)) {
+            if (dprop) {
+              add({
+                matchKind: "prop",
+                slc: card.slc,
+                cardId: card.id,
+                cardKind: card.kind,
+                cardTitle: card.title,
+                prop: dprop,
+                value: dval,
+                label: dval ? `${card.title}: ${dprop} = ${dval} · SCR` : `${card.title}: ${dprop} · SCR`,
+                matchText: blob,
+              });
+            } else {
+              add({
+                matchKind: "card",
+                slc: card.slc,
+                cardId: card.id,
+                cardKind: card.kind,
+                cardTitle: card.title,
+                label: `SCR ${card.title} (${blob})`,
+                matchText: blob,
+              });
+            }
+          }
+        });
+      }
+    });
+
+    (state.maps || []).forEach((m) => {
+      if (String((m && m.text) || "").toLowerCase().includes(q)) {
+        add({
+          matchKind: "map",
+          slc: m.slc,
+          label: `MAP (SLC${sliceLabel(m.slc, state.wfls || [])}): ${m.text}`,
+          matchText: m.text,
+        });
+      }
+    });
+
+    (state.gwts || []).forEach((g) => {
+      ((g && g.cards) || []).forEach((gc) => {
+        const hit =
+          String((gc && gc.title) || "").toLowerCase().includes(q) ||
+          ((gc && gc.props) || []).some(
+            (p) =>
+              String((p && p.name) || "").toLowerCase().includes(q) ||
+              String((p && p.value) || "").toLowerCase().includes(q)
+          );
+        if (hit) {
+          add({
+            matchKind: "gwt",
+            slc: g.slc,
+            cardKind: gc.kind,
+            cardTitle: gc.title,
+            label: `GWT (SLC${sliceLabel(g.slc, state.wfls || [])}) ${gc.title}`,
+            matchText: gc.title,
+          });
+        }
+      });
+    });
+
+    matches.sort((a, b) => (Number(a.slc) || 0) - (Number(b.slc) || 0));
+    return matches;
+  }
+
   const api = {
     createEmptyState,
     applyEvent,
@@ -1543,6 +2155,11 @@
     sliceLabel,
     ensureDefaultProLane,
     rmoSvcViolations,
+    analyzePropertyRename,
+    renamePropInWire,
+    renamePropInCollections,
+    renamePropInMapText,
+    searchBoardState,
     PRO_HALF_LEFT_SVG,
     PRO_HALF_RIGHT_SVG,
     describeEvent,

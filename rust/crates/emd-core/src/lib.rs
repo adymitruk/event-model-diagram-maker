@@ -4,6 +4,7 @@ pub mod events;
 pub mod export;
 pub mod history;
 pub mod html;
+pub mod refactor;
 pub mod replay;
 pub mod state;
 pub mod store;
@@ -21,6 +22,11 @@ pub use export::{
 };
 pub use history::{EventHistory, HistoryHead};
 pub use html::{render_standalone_html, render_state_to_board_html};
+pub use refactor::{
+    BoardSearchMatch, PropertyRenamePlan, SearchMatchKind, analyze_property_rename,
+    rename_prop_in_collections, rename_prop_in_map_text, rename_prop_in_wire,
+    search_board_state,
+};
 pub use replay::{ReplayStep, RmoFamilyReplay, RmoReplayIndex};
 pub use state::{
     BitSet, BoardState, Card, CorridorPlan, EventLog, Interner, JoinPair, ProPair, Sym, UbaGapMode,
