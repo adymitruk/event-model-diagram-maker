@@ -552,7 +552,7 @@ impl AiChatState {
         }
     }
 
-    fn commit_edit_buf_to_field(&mut self) {
+    pub fn commit_edit_buf_to_field(&mut self) {
         let Some(field) = self.focus_field else {
             return;
         };
@@ -2111,6 +2111,7 @@ fn render_local_models_section<V: Render + 'static>(
 pub fn render_ai_drawer<V: Render + 'static>(
     state: &AiChatState,
     caps: AiCapabilities,
+    viewport_w: f32,
     cx: &mut Context<V>,
     on_action: impl Fn(&mut V, AiDrawerAction, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
@@ -2248,9 +2249,10 @@ pub fn render_ai_drawer<V: Render + 'static>(
         div().child(state.draft.clone()).into_any_element()
     };
 
+    let drawer_w = (viewport_w - 12.0).clamp(260.0, 380.0);
     let mut root = div()
         .id("ai-chat-drawer")
-        .w(px(380.0))
+        .w(px(drawer_w))
         .h_full()
         .flex_shrink_0()
         .border_l_1()
@@ -2663,8 +2665,10 @@ pub fn render_ai_drawer<V: Render + 'static>(
                     div()
                         .id("ai-composer-box")
                         .flex_1()
+                        .min_w(px(0.0))
                         .min_h(px(44.0))
                         .max_h(px(110.0))
+                        .overflow_hidden()
                         .overflow_y_scroll()
                         .p(px(6.0))
                         .rounded(px(6.0))
@@ -2701,6 +2705,7 @@ pub fn render_ai_drawer<V: Render + 'static>(
                 .child(
                     div()
                         .id("ai-send-btn")
+                        .flex_shrink_0()
                         .px(px(10.0))
                         .py(px(8.0))
                         .rounded(px(6.0))

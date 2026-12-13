@@ -340,6 +340,73 @@
     return null;
   }
 
+  function installTouchPinchZoom(onPinchZoom, shouldIgnoreTouch) {
+    if (typeof window === "undefined" || typeof onPinchZoom !== "function") {
+      return () => {};
+    }
+    let activePinch = null;
+    const measure = (touches) => {
+      const a = touches[0];
+      const b = touches[1];
+      const dx = b.clientX - a.clientX;
+      const dy = b.clientY - a.clientY;
+      return {
+        dist: Math.hypot(dx, dy),
+        midX: (a.clientX + b.clientX) * 0.5,
+        midY: (a.clientY + b.clientY) * 0.5,
+      };
+    };
+    const onStart = (ev) => {
+      if (typeof shouldIgnoreTouch === "function" && shouldIgnoreTouch(ev.target, ev)) {
+        activePinch = null;
+        return;
+      }
+      if (ev.touches && ev.touches.length === 2) {
+        activePinch = measure(ev.touches);
+        if (ev.cancelable) ev.preventDefault();
+      } else {
+        activePinch = null;
+      }
+    };
+    const onMove = (ev) => {
+      if (!ev.touches || ev.touches.length !== 2) {
+        activePinch = null;
+        return;
+      }
+      if (typeof shouldIgnoreTouch === "function" && shouldIgnoreTouch(ev.target, ev)) {
+        return;
+      }
+      if (ev.cancelable) ev.preventDefault();
+      const cur = measure(ev.touches);
+      if (!activePinch || activePinch.dist < 8 || cur.dist < 8) {
+        activePinch = cur;
+        return;
+      }
+      const factor = cur.dist / activePinch.dist;
+      const panDx = activePinch.midX - cur.midX;
+      const panDy = activePinch.midY - cur.midY;
+      activePinch = cur;
+      if (Number.isFinite(factor) && factor > 0.2 && factor < 5.0) {
+        onPinchZoom(factor, cur.midX, cur.midY, panDx, panDy);
+      }
+    };
+    const onEnd = (ev) => {
+      if (!ev.touches || ev.touches.length < 2) {
+        activePinch = null;
+      }
+    };
+    window.addEventListener("touchstart", onStart, { capture: true, passive: false });
+    window.addEventListener("touchmove", onMove, { capture: true, passive: false });
+    window.addEventListener("touchend", onEnd, { capture: true, passive: true });
+    window.addEventListener("touchcancel", onEnd, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("touchstart", onStart, { capture: true });
+      window.removeEventListener("touchmove", onMove, { capture: true });
+      window.removeEventListener("touchend", onEnd, { capture: true });
+      window.removeEventListener("touchcancel", onEnd, { capture: true });
+    };
+  }
+
   const api = {
     bytesToBase64Url,
     base64UrlToBytes,
@@ -349,6 +416,7 @@
     encodeEmdGzHash,
     encodeEventsGzHash,
     decodePayloadFromLocation,
+    installTouchPinchZoom,
   };
 
   if (typeof window !== "undefined") {

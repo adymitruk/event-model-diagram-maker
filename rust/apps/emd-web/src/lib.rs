@@ -80,4 +80,16 @@ mod web_mount {
     pub fn set_ai_chat_open(open: bool) {
         emd_gpui::web_io::enqueue_command(emd_gpui::web_io::WebCommand::SetAiChatOpen(open));
     }
+
+    /// Apply a two-finger pinch-to-zoom gesture anchored at `(center_x, center_y)`.
+    #[wasm_bindgen]
+    pub fn pinch_zoom(factor: f32, center_x: f32, center_y: f32, pan_dx: f32, pan_dy: f32) {
+        emd_gpui::web_io::enqueue_command(emd_gpui::web_io::WebCommand::PinchZoom {
+            factor,
+            center_x,
+            center_y,
+            pan_dx,
+            pan_dy,
+        });
+    }
 }

@@ -254,6 +254,7 @@ pub fn render_unlock_bar<V: Render + 'static>(
 pub fn render_help_popover<V: Render + 'static>(
     state: &BoardState,
     event_count: usize,
+    viewport_w: f32,
     cx: &mut Context<V>,
     on_close: impl Fn(&mut V, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
@@ -282,13 +283,14 @@ pub fn render_help_popover<V: Render + 'static>(
             .child(div().text_size(px(11.0)).text_color(text_primary()).child(desc))
     };
 
+    let pop_w = (viewport_w - 16.0).clamp(240.0, 360.0);
     deferred(
         div()
             .id("help-popover")
             .absolute()
-            .left(px(10.0))
+            .left(px(if viewport_w < 520.0 { 8.0 } else { 10.0 }))
             .top(px(42.0))
-            .w(px(360.0))
+            .w(px(pop_w))
             .p(px(12.0))
             .rounded(px(8.0))
             .border_1()
@@ -579,6 +581,7 @@ pub enum AstAction {
 pub fn render_ast_popover<V: Render + 'static>(
     markdown: String,
     ast: &AstViewerState,
+    viewport_w: f32,
     viewport_h: f32,
     native_export_enabled: bool,
     cx: &mut Context<V>,
@@ -772,13 +775,14 @@ pub fn render_ast_popover<V: Render + 'static>(
     )
     .size_full();
 
+    let ast_pop_w = (viewport_w - 16.0).clamp(260.0, 620.0);
     deferred(
         div()
             .id("ast-popover")
             .absolute()
-            .left(px(10.0))
+            .left(px(if viewport_w < 520.0 { 8.0 } else { 10.0 }))
             .top(px(42.0))
-            .w(px(620.0))
+            .w(px(ast_pop_w))
             .p(px(12.0))
             .rounded(px(8.0))
             .border_1()
@@ -975,6 +979,7 @@ pub struct SettingsViewData {
     pub web_studio_enabled: bool,
     pub edit_enabled: bool,
     pub export_enabled: bool,
+    pub viewport_w: f32,
     pub viewport_h: f32,
     pub mcp_connected: bool,
     pub modules: Vec<ModuleMeta>,
@@ -1352,14 +1357,15 @@ pub fn render_settings_popover<V: Render + 'static>(
         .collect();
 
     let max_pop_h = (data.viewport_h - 60.0).max(260.0);
+    let pop_w = (data.viewport_w - 16.0).clamp(240.0, 320.0);
 
     deferred(
         div()
             .id("settings-popover")
             .absolute()
-            .left(px(10.0))
+            .left(px(if data.viewport_w < 520.0 { 8.0 } else { 10.0 }))
             .top(px(42.0))
-            .w(px(320.0))
+            .w(px(pop_w))
             .max_h(px(max_pop_h))
             .overflow_y_scroll()
             .p(px(10.0))
@@ -1542,6 +1548,7 @@ pub enum ExportAction {
 
 pub fn render_export_popover<V: Render + 'static>(
     native_export_enabled: bool,
+    viewport_w: f32,
     cx: &mut Context<V>,
     on_action: impl Fn(&mut V, ExportAction, &mut gpui_kit::Window, &mut Context<V>) + Clone + 'static,
 ) -> AnyElement {
@@ -1642,13 +1649,14 @@ pub fn render_export_popover<V: Render + 'static>(
         ExportAction::CopyExcalidraw,
     )];
 
+    let pop_w = (viewport_w - 16.0).clamp(240.0, 360.0);
     deferred(
         div()
             .id("export-popover")
             .absolute()
-            .left(px(10.0))
+            .left(px(if viewport_w < 520.0 { 8.0 } else { 10.0 }))
             .top(px(42.0))
-            .w(px(360.0))
+            .w(px(pop_w))
             .p(px(12.0))
             .rounded(px(8.0))
             .border_1()

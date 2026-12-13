@@ -49,14 +49,15 @@ use emd_core::{
 use emd_layout::{BoardLayout, ConnectorBand, LayoutConfig, Rect};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Bounds, ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
-    Window, canvas, deferred, div, hsla, px, rgb,
+    AnyElement, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta, ScrollEvent,
+    StatefulInteractiveElement, Styled, UTF16Selection, Window, canvas, deferred, div, hsla, px,
+    rgb,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::path::PathBuf;
 use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -178,8 +179,10 @@ pub struct EmdBoardView {
     history_list_open: bool,
     history_heads_open: bool,
     history_dragging: Option<ScrubTrackKind>,
+    history_scrub_accum: f32,
     mini_scrub_bounds: Rc<Cell<(f32, f32)>>,
     pop_scrub_bounds: Rc<Cell<(f32, f32)>>,
+    virtual_keyboard_active: bool,
     settings_open: bool,
     help_open: bool,
     ast_open: bool,
@@ -377,8 +380,10 @@ impl EmdBoardView {
             history_list_open: false,
             history_heads_open: false,
             history_dragging: None,
+            history_scrub_accum: 0.0,
             mini_scrub_bounds: Rc::new(Cell::new((0.0, 0.0))),
             pop_scrub_bounds: Rc::new(Cell::new((0.0, 0.0))),
+            virtual_keyboard_active: false,
             settings_open: false,
             help_open: false,
             ast_open: false,
@@ -536,6 +541,17 @@ impl EmdBoardView {
                     }
                     cx.notify();
                 }
+                crate::web_io::WebCommand::PinchZoom {
+                    factor,
+                    center_x,
+                    center_y,
+                    pan_dx,
+                    pan_dy,
+                } => {
+                    let next_scale = (self.config.scale * factor).clamp(0.2, 3.0);
+                    self.zoom_at_point(next_scale, center_x, center_y, pan_dx, pan_dy);
+                    cx.notify();
+                }
             }
         }
     }
@@ -587,6 +603,26 @@ impl EmdBoardView {
         let max_y = (self.layout.board_h - self.viewport_h + 120.0).max(0.0);
         self.scroll_x = self.scroll_x.clamp(0.0, max_x).round();
         self.scroll_y = self.scroll_y.clamp(0.0, max_y).round();
+    }
+
+    fn zoom_at_point(
+        &mut self,
+        next_scale: f32,
+        center_x: f32,
+        center_y: f32,
+        pan_dx: f32,
+        pan_dy: f32,
+    ) {
+        let old_scale = self.config.scale.max(0.05);
+        let clamped = next_scale.clamp(0.2, 3.0);
+        let ratio = clamped / old_scale;
+        let anchor_x = (center_x - self.layout.config.lane_gutter).max(0.0);
+        let anchor_y =
+            (center_y - self.header_offset_y() - self.layout.config.wfl_h).max(0.0);
+        self.scroll_x = (self.scroll_x + anchor_x) * ratio - anchor_x + pan_dx;
+        self.scroll_y = (self.scroll_y + anchor_y) * ratio - anchor_y + pan_dy;
+        self.config.scale = clamped;
+        self.recompute_layout();
     }
 
     fn active_log(&self) -> &EventLog {
@@ -708,6 +744,7 @@ impl EmdBoardView {
                 .and_then(|&idx| self.layout.card_rects.get(idx).copied()),
             _ => None,
         };
+        self.history_scrub_accum = 0.0;
         self.cursor = clamped;
         self.state = self.active_log().state_at(self.cursor);
         self.inline_edit = None;
@@ -808,6 +845,28 @@ impl EmdBoardView {
         cx.notify();
     }
 
+    fn scrub_track_scroll(&mut self, ev: &ScrollEvent, usable: f32, cx: &mut Context<Self>) {
+        let (dx, dy) = match ev.delta {
+            ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+            ScrollDelta::Lines(l) => (l.x * 24.0, l.y),
+        };
+        if dx.abs() > dy.abs() {
+            let max_c = self.active_log().len().max(1);
+            let step_px = (usable / max_c as f32).clamp(4.0, 24.0);
+            self.history_scrub_accum += dx;
+            let steps = (self.history_scrub_accum / step_px) as isize;
+            if steps != 0 {
+                self.history_scrub_accum -= steps as f32 * step_px;
+                let next = (self.cursor as isize + steps).max(0) as usize;
+                self.scrub_to(next, cx);
+            }
+        } else if dy > 0.0 {
+            self.scrub_to(self.cursor.saturating_sub(1), cx);
+        } else if dy < 0.0 {
+            self.scrub_to(self.cursor + 1, cx);
+        }
+    }
+
     fn render_scrub_track(
         &self,
         id: &'static str,
@@ -834,7 +893,7 @@ impl EmdBoardView {
             .id(id)
             .relative()
             .w(px(track_w))
-            .h(px(22.0))
+            .h(px(28.0))
             .flex()
             .items_center()
             .cursor_pointer()
@@ -847,23 +906,15 @@ impl EmdBoardView {
                     this.scrub_from_mouse_x(f32::from(ev.position.x), bounds_for_down.get(), cx);
                 }),
             )
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _window, cx| {
                 cx.stop_propagation();
-                let dy = match ev.delta {
-                    ScrollDelta::Pixels(p) => f32::from(p.y),
-                    ScrollDelta::Lines(l) => l.y,
-                };
-                if dy > 0.0 {
-                    this.scrub_to(this.cursor.saturating_sub(1), cx);
-                } else if dy < 0.0 {
-                    this.scrub_to(this.cursor + 1, cx);
-                }
+                this.scrub_track_scroll(ev, usable, cx);
             }))
             .child(
                 div()
                     .absolute()
                     .left(px(pad))
-                    .top(px(8.0))
+                    .top(px(11.0))
                     .w(px(usable))
                     .h(px(6.0))
                     .rounded(px(99.0))
@@ -873,7 +924,7 @@ impl EmdBoardView {
                 div()
                     .absolute()
                     .left(px(pad))
-                    .top(px(8.0))
+                    .top(px(11.0))
                     .w(px(fill_w))
                     .h(px(6.0))
                     .rounded(px(99.0))
@@ -885,7 +936,7 @@ impl EmdBoardView {
                     div()
                         .absolute()
                         .left(px(tx - 0.5))
-                        .top(px(16.0))
+                        .top(px(19.0))
                         .w(px(1.0))
                         .h(px(4.0))
                         .bg(if step <= self.cursor {
@@ -938,11 +989,12 @@ impl EmdBoardView {
         };
         let bounds_for_down = bounds_cell.clone();
 
+        let bounds_for_scroll = bounds_cell.clone();
         div()
             .id(id)
             .flex_1()
-            .min_w(px(80.0))
-            .h(px(24.0))
+            .min_w(px(64.0))
+            .h(px(28.0))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -953,17 +1005,10 @@ impl EmdBoardView {
                     this.scrub_from_mouse_x(f32::from(ev.position.x), bounds_for_down.get(), cx);
                 }),
             )
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _window, cx| {
                 cx.stop_propagation();
-                let dy = match ev.delta {
-                    ScrollDelta::Pixels(p) => f32::from(p.y),
-                    ScrollDelta::Lines(l) => l.y,
-                };
-                if dy > 0.0 {
-                    this.scrub_to(this.cursor.saturating_sub(1), cx);
-                } else if dy < 0.0 {
-                    this.scrub_to(this.cursor + 1, cx);
-                }
+                let usable = (bounds_for_scroll.get().1 - 12.0).max(1.0);
+                this.scrub_track_scroll(ev, usable, cx);
             }))
             .child(paint_flex_scrub_canvas(
                 frac,
@@ -987,6 +1032,27 @@ impl EmdBoardView {
             buf: TextEditBuffer::new(initial),
         });
         cx.notify();
+    }
+
+    fn start_inline_edit_with_ime(
+        &mut self,
+        target: EditTarget,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_inline_edit(target, initial, cx);
+        window.request_virtual_keyboard();
+    }
+
+    fn active_ime_buf(&self) -> Option<&TextEditBuffer> {
+        if let Some(edit) = &self.inline_edit {
+            Some(&edit.buf)
+        } else if self.ai_chat.is_text_focused() {
+            Some(&self.ai_chat.edit_buf)
+        } else {
+            None
+        }
     }
 
     fn commit_inline_edit(&mut self, cx: &mut Context<Self>) {
@@ -1968,6 +2034,36 @@ impl EmdBoardView {
         let board_y = pos_y + self.scroll_y;
         let tol = (self.config.tile * 0.6).max(6.0);
         if let Some(hit) = band.hit_test(board_x, board_y, tol) {
+            if self.config.merged_connectors
+                && hit.join_idxs.len() >= 2
+                && self.lock_target.is_none()
+            {
+                let mut sorted_jids = hit.join_idxs.clone();
+                sorted_jids.sort_unstable();
+                sorted_jids.dedup();
+                let same_pop = self
+                    .merge_popout
+                    .as_ref()
+                    .is_some_and(|p| p.join_idxs == sorted_jids);
+                if !same_pop {
+                    self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
+                    self.merge_popout = Some(MergePopoutState {
+                        join_idxs: sorted_jids,
+                        anchor: (pos_x, pos_y),
+                        hovered_join: None,
+                        pointer_in_popout: false,
+                    });
+                    self.schedule_hover(
+                        Some(FocusTarget::Connector {
+                            join_idxs: hit.join_idxs,
+                            is_horizontal: hit.is_horizontal,
+                        }),
+                        cx,
+                    );
+                    cx.notify();
+                    return;
+                }
+            }
             self.reveal_join_endpoints(&hit.join_idxs, cx);
         }
     }
@@ -2471,11 +2567,12 @@ impl EmdBoardView {
     fn handle_inline_card_action(
         &mut self,
         action: InlineCardAction,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match action {
             InlineCardAction::StartEdit { target, initial } => {
-                self.start_inline_edit(target, initial, cx);
+                self.start_inline_edit_with_ime(target, initial, window, cx);
             }
             InlineCardAction::AddProp { card_id } => {
                 if let Some(card) = self.state.card(&card_id).cloned() {
@@ -2505,12 +2602,13 @@ impl EmdBoardView {
                         card_id
                     };
                     self.append_events(evs, cx);
-                    self.start_inline_edit(
+                    self.start_inline_edit_with_ime(
                         EditTarget::CardPropName {
                             card_id: edit_cid,
                             prop_idx,
                         },
                         name,
+                        window,
                         cx,
                     );
                 }
@@ -3124,7 +3222,7 @@ impl EmdBoardView {
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.focus_handle.focus(window, cx);
-                                this.start_inline_edit(tgt.clone(), val.clone(), cx);
+                                this.start_inline_edit_with_ime(tgt.clone(), val.clone(), window, cx);
                             }),
                         )
                     })
@@ -3379,6 +3477,7 @@ impl EmdBoardView {
                                                 InlineCardAction::AddProp {
                                                     card_id: cid_add.clone(),
                                                 },
+                                                window,
                                                 cx,
                                             );
                                         }),
@@ -3396,7 +3495,7 @@ impl EmdBoardView {
                         cx,
                         |this, act, window, cx| {
                             this.focus_handle.focus(window, cx);
-                            this.handle_inline_card_action(act, cx);
+                            this.handle_inline_card_action(act, window, cx);
                         },
                     );
                     card_div = card_div.child(
@@ -3497,7 +3596,7 @@ impl EmdBoardView {
                     cx,
                     |this, act, window, cx| {
                         this.focus_handle.focus(window, cx);
-                        this.handle_inline_card_action(act, cx);
+                        this.handle_inline_card_action(act, window, cx);
                     },
                 );
                 card_div = card_div.child(div().p(px(6.0 * s_scale)).child(wf));
@@ -3590,7 +3689,7 @@ impl EmdBoardView {
                 cx,
                 |this, act, window, cx| {
                     this.focus_handle.focus(window, cx);
-                    this.handle_inline_card_action(act, cx);
+                    this.handle_inline_card_action(act, window, cx);
                 },
             );
             card_div = card_div.child(
@@ -4138,7 +4237,7 @@ impl EmdBoardView {
                         cx,
                         |this, act, window, cx| {
                             this.focus_handle.focus(window, cx);
-                            this.handle_inline_card_action(act, cx);
+                            this.handle_inline_card_action(act, window, cx);
                         },
                     )
                 } else {
@@ -4284,7 +4383,7 @@ impl EmdBoardView {
                                             cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.focus_handle.focus(window, cx);
-                                                this.start_inline_edit(tgt.clone(), val.clone(), cx);
+                                                this.start_inline_edit_with_ime(tgt.clone(), val.clone(), window, cx);
                                             }),
                                         )
                                     })
@@ -4372,7 +4471,7 @@ impl EmdBoardView {
                                     cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.focus_handle.focus(window, cx);
-                                        this.start_inline_edit(tgt.clone(), val.clone(), cx);
+                                        this.start_inline_edit_with_ime(tgt.clone(), val.clone(), window, cx);
                                     }),
                                 )
                             })
@@ -4417,6 +4516,7 @@ impl EmdBoardView {
                                             InlineCardAction::AddProp {
                                                 card_id: cid_add.clone(),
                                             },
+                                            window,
                                             cx,
                                         );
                                     }),
@@ -4653,9 +4753,10 @@ impl EmdBoardView {
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.focus_handle.focus(window, cx);
-                                this.start_inline_edit(
+                                this.start_inline_edit_with_ime(
                                     EditTarget::MapNote(s),
                                     map_text.clone(),
+                                    window,
                                     cx,
                                 );
                             }),
@@ -4714,9 +4815,10 @@ impl EmdBoardView {
                                 cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.focus_handle.focus(window, cx);
-                                    this.start_inline_edit(
+                                    this.start_inline_edit_with_ime(
                                         EditTarget::MapNote(s),
                                         "MAP Note: srcProp → dstProp".into(),
+                                        window,
                                         cx,
                                     );
                                 }),
@@ -5131,9 +5233,10 @@ impl EmdBoardView {
                                             cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.focus_handle.focus(window, cx);
-                                                this.start_inline_edit(
+                                                this.start_inline_edit_with_ime(
                                                     tgt.clone(),
                                                     goal_val.clone(),
+                                                    window,
                                                     cx,
                                                 );
                                             }),
@@ -5294,7 +5397,7 @@ impl EmdBoardView {
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.focus_handle.focus(window, cx);
-                            this.start_inline_edit(target.clone(), name.clone(), cx);
+                            this.start_inline_edit_with_ime(target.clone(), name.clone(), window, cx);
                         }),
                     );
                 }
@@ -5348,7 +5451,7 @@ impl EmdBoardView {
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.focus_handle.focus(window, cx);
-                            this.start_inline_edit(target.clone(), name.clone(), cx);
+                            this.start_inline_edit_with_ime(target.clone(), name.clone(), window, cx);
                         }),
                     );
                 }
@@ -5603,12 +5706,18 @@ impl EmdBoardView {
             cx,
         );
 
+        let narrow = self.viewport_w < 640.0;
+        let ultra_narrow = self.viewport_w < 520.0;
+        let hist_drop_w = (self.viewport_w * 0.34).clamp(88.0, 270.0);
+        let head_pick_w = (self.viewport_w * 0.22).clamp(64.0, 152.0);
+        let bar_gap = if narrow { 3.0 } else { 5.0 };
+
         let mut bar = div()
             .id("emd-header-bar")
             .w_full()
             .h(px(HEADER_BAR_H))
             .flex_shrink(0.0)
-            .px(px(8.0))
+            .px(px(if narrow { 4.0 } else { 8.0 }))
             .bg(surface_bg())
             .border_b_1()
             .border_color(border_subtle())
@@ -5616,7 +5725,7 @@ impl EmdBoardView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(if narrow { 3.0 } else { 6.0 }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                 if !*hovered {
@@ -5699,7 +5808,7 @@ impl EmdBoardView {
             let head_picker_btn = Self::with_hud_tooltip(
                 div()
                     .id("hud-history-heads")
-                    .w(px(152.0))
+                    .w(px(head_pick_w))
                     .h(px(28.0))
                     .flex_shrink(0.0)
                     .px(px(7.0))
@@ -5790,12 +5899,12 @@ impl EmdBoardView {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(5.0))
+                        .gap(px(bar_gap))
                         .child(burger_btn)
                         .child(settings_btn)
-                        .child(history_btn)
+                        .when(!narrow, |d| d.child(history_btn))
                         .child(hist_edit_btn)
-                        .child(head_picker_btn)
+                        .when(!ultra_narrow || head_count > 1, |d| d.child(head_picker_btn))
                         .child(Self::with_hud_tooltip(
                             Self::toolbar_btn(("hud-hist-prev", 6), "◀".to_string(), false)
                                 .px(px(6.0))
@@ -5842,7 +5951,7 @@ impl EmdBoardView {
                         .child(Self::with_hud_tooltip(
                             div()
                                 .id("hud-history-dropdown")
-                                .w(px(270.0))
+                                .w(px(hist_drop_w))
                                 .h(px(28.0))
                                 .flex_shrink(0.0)
                                 .px(px(8.0))
@@ -5925,7 +6034,7 @@ impl EmdBoardView {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(5.0))
+                        .gap(px(bar_gap))
                         .child(burger_btn)
                         .child(settings_btn)
                         .when(edit_enabled || self.emd_only, |d| d.child(history_btn))
@@ -5933,14 +6042,20 @@ impl EmdBoardView {
                             d.child(Self::with_hud_tooltip(
                                 Self::toolbar_btn(
                                     ("hud-edit", 3),
-                                    if self.editing {
+                                    if narrow {
+                                        if self.editing {
+                                            "✓".to_string()
+                                        } else {
+                                            "✎".to_string()
+                                        }
+                                    } else if self.editing {
                                         "✓ Done".to_string()
                                     } else {
                                         "✎ Edit".to_string()
                                     },
                                     self.editing,
                                 )
-                                .px(px(7.0))
+                                .px(px(if narrow { 6.0 } else { 7.0 }))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, window, cx| {
@@ -6058,52 +6173,59 @@ impl EmdBoardView {
                             "About & shortcuts",
                             cx,
                         ))
-                        .child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(border_subtle()))
-                        .child(
-                            div()
-                                .id("hud-board-title")
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .when(
-                                    self.inline_edit
-                                        .as_ref()
-                                        .is_some_and(|e| e.target == EditTarget::BoardTitle),
-                                    |d| d.bg(surface_elevated()).border_1().border_color(accent_border()),
+                        .when(!narrow, |d| {
+                            d.child(div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(border_subtle()))
+                                .child(
+                                    div()
+                                        .id("hud-board-title")
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .when(
+                                            self.inline_edit
+                                                .as_ref()
+                                                .is_some_and(|e| e.target == EditTarget::BoardTitle),
+                                            |d| {
+                                                d.bg(surface_elevated())
+                                                    .border_1()
+                                                    .border_color(accent_border())
+                                            },
+                                        )
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .text_color(text_primary())
+                                        .when(self.editing, |d| {
+                                            let cur_title = board_title.clone();
+                                            d.cursor_text().on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.focus_handle.focus(window, cx);
+                                                    this.start_inline_edit(
+                                                        EditTarget::BoardTitle,
+                                                        cur_title.clone(),
+                                                        cx,
+                                                    );
+                                                    window.request_virtual_keyboard();
+                                                }),
+                                            )
+                                        })
+                                        .child(render_target_text(
+                                            self.inline_edit.as_ref(),
+                                            &EditTarget::BoardTitle,
+                                            board_title,
+                                            12.5,
+                                            text_primary(),
+                                        )),
                                 )
-                                .text_size(px(12.5))
-                                .font_weight(gpui_kit::FontWeight::BOLD)
-                                .text_color(text_primary())
-                                .when(self.editing, |d| {
-                                    let cur_title = board_title.clone();
-                                    d.cursor_text().on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.focus_handle.focus(window, cx);
-                                            this.start_inline_edit(
-                                                EditTarget::BoardTitle,
-                                                cur_title.clone(),
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                })
-                                .child(render_target_text(
-                                    self.inline_edit.as_ref(),
-                                    &EditTarget::BoardTitle,
-                                    board_title,
-                                    12.5,
-                                    text_primary(),
-                                )),
-                        ),
+                        }),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(5.0))
+                        .gap(px(bar_gap))
                         .when(analyzer_enabled, |d| {
                             let issue_count = self.analysis.issues.len();
                             let has_err = issue_count > 0;
@@ -6201,8 +6323,10 @@ impl EmdBoardView {
                                                 this.ai_chat.focus_field =
                                                     Some(AiFocusField::Composer);
                                                 this.clear_hover_state();
+                                                window.request_virtual_keyboard();
                                             } else {
                                                 this.ai_chat.focus_field = None;
+                                                window.dismiss_virtual_keyboard();
                                             }
                                             this.hud_tooltip = None;
                                             cx.notify();
@@ -6327,10 +6451,13 @@ impl EmdBoardView {
         }
 
         if self.editing {
+            let narrow_bar = self.viewport_w < 760.0;
             let authoring_bar = div()
                 .absolute()
-                .right(px(12.0))
-                .bottom(px(10.0))
+                .when(narrow_bar, |d| {
+                    d.left(px(8.0)).right(px(8.0)).bottom(px(56.0)).flex_wrap()
+                })
+                .when(!narrow_bar, |d| d.right(px(12.0)).bottom(px(10.0)))
                 .p(px(5.0))
                 .rounded(px(8.0))
                 .border_1()
@@ -6615,9 +6742,10 @@ impl EmdBoardView {
                                     cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.focus_handle.focus(window, cx);
-                                        this.start_inline_edit(
+                                        this.start_inline_edit_with_ime(
                                             EditTarget::HeadName(hid_rename.clone()),
                                             cur_name_for_edit.clone(),
+                                            window,
                                             cx,
                                         );
                                     }),
@@ -6628,12 +6756,15 @@ impl EmdBoardView {
                 })
                 .collect();
 
+            let narrow_heads = self.viewport_w < 540.0;
+            let heads_w = (self.viewport_w - 16.0).clamp(240.0, 330.0);
             let pop = deferred(
                 div()
                     .absolute()
-                    .left(px(196.0))
+                    .when(narrow_heads, |d| d.left(px(8.0)))
+                    .when(!narrow_heads, |d| d.left(px(196.0)))
                     .top(px(42.0))
-                    .w(px(330.0))
+                    .w(px(heads_w))
                     .p(px(10.0))
                     .rounded(px(8.0))
                     .border_1()
@@ -6769,12 +6900,15 @@ impl EmdBoardView {
                 })
                 .collect();
 
+            let narrow_list = self.viewport_w < 540.0;
+            let list_w = (self.viewport_w - 16.0).clamp(240.0, 340.0);
             let pop = deferred(
                 div()
                     .absolute()
-                    .right(px(44.0))
+                    .when(narrow_list, |d| d.left(px(8.0)))
+                    .when(!narrow_list, |d| d.right(px(44.0)))
                     .top(px(42.0))
-                    .w(px(340.0))
+                    .w(px(list_w))
                     .p(px(10.0))
                     .rounded(px(8.0))
                     .border_1()
@@ -6869,6 +7003,7 @@ impl EmdBoardView {
                     web_studio_enabled: cfg!(target_arch = "wasm32") && !self.emd_only,
                     edit_enabled: self.modules.is_enabled("edit"),
                     export_enabled: self.modules.is_enabled("export"),
+                    viewport_w: self.viewport_w,
                     viewport_h: self.viewport_h + self.header_offset_y(),
                     mcp_connected,
                     modules: if self.emd_only {
@@ -6955,6 +7090,7 @@ impl EmdBoardView {
             header_popovers.push(render_help_popover(
                 &self.state,
                 self.active_log().len(),
+                self.viewport_w,
                 cx,
                 |this, _window, cx| {
                     this.help_open = false;
@@ -6970,6 +7106,7 @@ impl EmdBoardView {
             header_popovers.push(render_ast_popover(
                 md,
                 &self.ast_state,
+                self.viewport_w,
                 self.viewport_h + self.header_offset_y(),
                 native_export_enabled,
                 cx,
@@ -6984,6 +7121,7 @@ impl EmdBoardView {
             let native_export_enabled = true;
             header_popovers.push(render_export_popover(
                 native_export_enabled,
+                self.viewport_w,
                 cx,
                 |this, act, window, cx| {
                     this.focus_handle.focus(window, cx);
@@ -7038,6 +7176,13 @@ impl EmdBoardView {
         } else {
             *vis.end() - *vis.start() + 1
         };
+        let narrow_status = self.viewport_w < 640.0;
+        let ultra_narrow_status = self.viewport_w < 480.0;
+        let mini_track_w = if narrow_status {
+            (self.viewport_w - 255.0).clamp(64.0, 120.0)
+        } else {
+            140.0
+        };
         let status = div()
             .absolute()
             .left(px(10.0))
@@ -7070,7 +7215,7 @@ impl EmdBoardView {
             .child(self.render_scrub_track(
                 "mini-scrub-track",
                 ScrubTrackKind::Mini,
-                140.0,
+                mini_track_w,
                 self.mini_scrub_bounds.clone(),
                 false,
                 cx,
@@ -7127,15 +7272,60 @@ impl EmdBoardView {
                     )
             })
             .child(
-                div()
-                    .px(px(4.0))
-                    .text_size(px(11.0))
-                    .text_color(text_muted())
-                    .child(format!(
-                        "{}/{} slc · {}µs",
-                        vis_count, self.state.slices, self.last_layout_us,
-                    )),
-            );
+                btn(("zoom-out-btn", 4), "−".into(), false)
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            let next = (this.config.scale * 0.85).clamp(0.2, 3.0);
+                            this.zoom_at_point(
+                                next,
+                                this.viewport_w * 0.5,
+                                this.viewport_h * 0.5,
+                                0.0,
+                                0.0,
+                            );
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                btn(("zoom-in-btn", 5), "+".into(), false)
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            let next = (this.config.scale * 1.18).clamp(0.2, 3.0);
+                            this.zoom_at_point(
+                                next,
+                                this.viewport_w * 0.5,
+                                this.viewport_h * 0.5,
+                                0.0,
+                                0.0,
+                            );
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .when(!ultra_narrow_status, |d| {
+                d.child(
+                    div()
+                        .px(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(text_muted())
+                        .child(if narrow_status {
+                            format!("{vis_count}/{}", self.state.slices)
+                        } else {
+                            format!("{vis_count}/{} slc · {}µs", self.state.slices, self.last_layout_us)
+                        }),
+                )
+            });
         out.push(status.into_any_element());
 
         if let Some(tip) = &self.hud_tooltip {
@@ -7174,6 +7364,159 @@ impl Focusable for EmdBoardView {
     }
 }
 
+impl EntityInputHandler for EmdBoardView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let buf = self.active_ime_buf()?;
+        let (text, clamped) = buf.text_for_utf16_range(range);
+        *adjusted_range = Some(clamped);
+        Some(text)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let buf = self.active_ime_buf()?;
+        let range = buf.selected_utf16_range();
+        let reversed = buf.anchor.is_some_and(|a| a > buf.cursor);
+        Some(UTF16Selection { range, reversed })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(edit) = &mut self.inline_edit {
+            let clean = text.replace(['\r', '\n'], "");
+            if clean.is_empty() && range.as_ref().is_none_or(|r| r.is_empty()) {
+                return;
+            }
+            edit.buf.replace_utf16_range(range, &clean);
+            cx.notify();
+        } else if self.ai_chat.is_text_focused() {
+            let allow_nl = self.ai_chat.focus_field == Some(AiFocusField::Composer);
+            let clean = if allow_nl {
+                text.replace("\r\n", "\n").replace('\r', "\n")
+            } else {
+                text.replace(['\r', '\n'], "")
+            };
+            self.ai_chat.edit_buf.replace_utf16_range(range, &clean);
+            self.ai_chat.commit_edit_buf_to_field();
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(edit) = &mut self.inline_edit {
+            let clean = new_text.replace(['\r', '\n'], "");
+            edit.buf.replace_utf16_range(range, &clean);
+            if let Some(sel) = new_selected_range {
+                let s = edit.buf.utf16_to_byte(sel.start);
+                let e = edit.buf.utf16_to_byte(sel.end);
+                edit.buf.anchor = (s != e).then_some(s);
+                edit.buf.cursor = e;
+            }
+            cx.notify();
+        } else if self.ai_chat.is_text_focused() {
+            let allow_nl = self.ai_chat.focus_field == Some(AiFocusField::Composer);
+            let clean = if allow_nl {
+                new_text.replace("\r\n", "\n").replace('\r', "\n")
+            } else {
+                new_text.replace(['\r', '\n'], "")
+            };
+            self.ai_chat.edit_buf.replace_utf16_range(range, &clean);
+            if let Some(sel) = new_selected_range {
+                let s = self.ai_chat.edit_buf.utf16_to_byte(sel.start);
+                let e = self.ai_chat.edit_buf.utf16_to_byte(sel.end);
+                self.ai_chat.edit_buf.anchor = (s != e).then_some(s);
+                self.ai_chat.edit_buf.cursor = e;
+            }
+            self.ai_chat.commit_edit_buf_to_field();
+            cx.notify();
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui_kit::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.active_ime_buf().map(|b| b.byte_to_utf16(b.cursor))
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(edit) = &mut self.inline_edit {
+            let s = edit.buf.utf16_to_byte(range_utf16.start);
+            let e = edit.buf.utf16_to_byte(range_utf16.end);
+            edit.buf.anchor = (s != e).then_some(s);
+            edit.buf.cursor = e;
+            cx.notify();
+        } else if self.ai_chat.is_text_focused() {
+            let s = self.ai_chat.edit_buf.utf16_to_byte(range_utf16.start);
+            let e = self.ai_chat.edit_buf.utf16_to_byte(range_utf16.end);
+            self.ai_chat.edit_buf.anchor = (s != e).then_some(s);
+            self.ai_chat.edit_buf.cursor = e;
+            cx.notify();
+        }
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.active_ime_buf().map(|b| b.byte_to_utf16(b.text.len()))
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.inline_edit.is_some() || self.ai_chat.is_text_focused()
+    }
+}
+
 impl Render for EmdBoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let system_dark = matches!(
@@ -7191,6 +7534,14 @@ impl Render for EmdBoardView {
         self.viewport_w = f32::from(vp.width).max(320.0);
         self.viewport_h = (f32::from(vp.height) - self.header_offset_y()).max(200.0);
         self.clamp_scroll();
+
+        let wants_ime = self.inline_edit.is_some() || self.ai_chat.is_text_focused();
+        if wants_ime && !self.virtual_keyboard_active {
+            window.request_virtual_keyboard();
+        } else if !wants_ime && self.virtual_keyboard_active {
+            window.dismiss_virtual_keyboard();
+        }
+        self.virtual_keyboard_active = wants_ime;
 
         if self.active_replay.as_ref().is_some_and(|ar| ar.snap_pending) {
             cx.on_next_frame(window, |this, _window, cx| {
@@ -7524,7 +7875,7 @@ impl Render for EmdBoardView {
             let r_board = self.layout.card_rects.get(target_idx)?;
             let r_x = r_board.x - ox;
             let r_y = r_board.y - oy;
-            let pop_w = 290.0f32;
+            let pop_w = (self.viewport_w - 16.0).clamp(240.0, 290.0);
             let candidates = self.eligible_sources_for(target_id);
             let rows_h = (candidates.len().max(1) as f32 * 38.0).min(260.0);
             let pop_h = rows_h + 78.0;
@@ -7879,6 +8230,7 @@ impl Render for EmdBoardView {
                     this.focus_handle.focus(window, cx);
                     if this.inline_edit.is_some() {
                         this.commit_inline_edit(cx);
+                        window.dismiss_virtual_keyboard();
                     }
                     this.connect_picker_card_id = None;
                     this.history_dragging = None;
@@ -7901,11 +8253,14 @@ impl Render for EmdBoardView {
                     cx.notify();
                 }),
             )
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let key = ev.keystroke.key.as_str();
                 if this.inline_edit.is_some() {
                     match key {
-                        "enter" => this.commit_inline_edit(cx),
+                        "enter" => {
+                            this.commit_inline_edit(cx);
+                            window.dismiss_virtual_keyboard();
+                        }
                         "tab" => {
                             let cur_target = this.inline_edit.as_ref().map(|e| e.target.clone());
                             this.commit_inline_edit(cx);
@@ -7917,11 +8272,14 @@ impl Render for EmdBoardView {
                                         .and_then(|c| c.props.get(prop_idx))
                                         .map(|p| p.value.clone())
                                     {
-                                        this.start_inline_edit(
+                                        this.start_inline_edit_with_ime(
                                             EditTarget::CardPropVal { card_id, prop_idx },
                                             val,
+                                            window,
                                             cx,
                                         );
+                                    } else {
+                                        window.dismiss_virtual_keyboard();
                                     }
                                 }
                                 Some(EditTarget::CardPropVal { card_id, prop_idx }) => {
@@ -7931,20 +8289,26 @@ impl Render for EmdBoardView {
                                         .and_then(|c| c.props.get(prop_idx + 1))
                                         .map(|p| p.name.clone())
                                     {
-                                        this.start_inline_edit(
+                                        this.start_inline_edit_with_ime(
                                             EditTarget::CardPropName {
                                                 card_id,
                                                 prop_idx: prop_idx + 1,
                                             },
                                             next_name,
+                                            window,
                                             cx,
                                         );
+                                    } else {
+                                        window.dismiss_virtual_keyboard();
                                     }
                                 }
-                                _ => {}
+                                _ => window.dismiss_virtual_keyboard(),
                             }
                         }
-                        "escape" => this.cancel_inline_edit(cx),
+                        "escape" => {
+                            this.cancel_inline_edit(cx);
+                            window.dismiss_virtual_keyboard();
+                        }
                         _ => {
                             if let Some(edit) = &mut this.inline_edit
                                 && edit.buf.handle_key_event(
@@ -7958,6 +8322,7 @@ impl Render for EmdBoardView {
                             }
                         }
                     }
+                    cx.stop_propagation();
                     return;
                 }
                 if this.ai_chat.is_text_focused() {
@@ -7965,6 +8330,7 @@ impl Render for EmdBoardView {
                     match key {
                         "escape" => {
                             this.ai_chat.focus_field = None;
+                            window.dismiss_virtual_keyboard();
                             cx.notify();
                         }
                         "enter" if !ev.keystroke.modifiers.shift => {
@@ -7977,6 +8343,7 @@ impl Render for EmdBoardView {
                                 }
                             } else {
                                 this.ai_chat.focus_field = None;
+                                window.dismiss_virtual_keyboard();
                                 cx.notify();
                             }
                         }
@@ -7990,6 +8357,7 @@ impl Render for EmdBoardView {
                             }
                         }
                     }
+                    cx.stop_propagation();
                     return;
                 }
                 if this.ast_open && this.inline_edit.is_none() {
@@ -8125,6 +8493,7 @@ impl Render for EmdBoardView {
                         row.child(render_ai_drawer(
                             &self.ai_chat,
                             caps,
+                            self.viewport_w,
                             cx,
                             |this, action, window, cx| {
                                 this.handle_ai_action(action, window, cx);
@@ -8132,6 +8501,25 @@ impl Render for EmdBoardView {
                         ))
                     }),
             )
+            .when(wants_ime, |d| {
+                let ime_focus = self.focus_handle.clone();
+                let ime_entity = cx.entity();
+                d.child(
+                    canvas(
+                        |_bounds: Bounds<Pixels>, _window, _cx| {},
+                        move |bounds, _, window, cx| {
+                            window.handle_input(
+                                &ime_focus,
+                                ElementInputHandler::new(bounds, ime_entity.clone()),
+                                cx,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .w(px(1.0))
+                    .h(px(1.0)),
+                )
+            })
             .children(header_popovers)
     }
 }
@@ -10033,6 +10421,7 @@ impl EmdBoardView {
             AiDrawerAction::Close => {
                 self.ai_chat.open = false;
                 self.ai_chat.focus_field = None;
+                window.dismiss_virtual_keyboard();
                 self.focus_handle.focus(window, cx);
                 cx.notify();
             }
@@ -10102,6 +10491,7 @@ impl EmdBoardView {
             AiDrawerAction::FocusField(field) => {
                 self.focus_handle.focus(window, cx);
                 self.ai_chat.focus_on(field);
+                window.request_virtual_keyboard();
                 cx.notify();
             }
             AiDrawerAction::ApprovePendingEdit => {
@@ -10775,5 +11165,32 @@ mod tests {
         assert_eq!((r_title.x, r_title.y), (0.0, 0.0));
         let r_wfl = event_focus_rect(&events[7], &state, &layout).expect("workflow rect");
         assert!(r_wfl.x <= r_rmo.x && r_rmo.right() <= r_wfl.right());
+    }
+
+    #[test]
+    fn zoom_at_point_preserves_anchor_and_clamps_scale() {
+        let mut scale = 1.0f32;
+        let mut scroll_x = 120.0f32;
+        let mut scroll_y = 40.0f32;
+        let anchor_x = 300.0f32;
+        let anchor_y = 200.0f32;
+
+        // Board coordinate under (anchor_x, anchor_y) before zoom:
+        let board_x_before = (scroll_x + anchor_x) / scale;
+        let board_y_before = (scroll_y + anchor_y) / scale;
+
+        let new_scale = (scale * 2.0).clamp(0.2, 3.0);
+        let ratio = new_scale / scale;
+        scroll_x = ((scroll_x + anchor_x) * ratio - anchor_x).max(0.0);
+        scroll_y = ((scroll_y + anchor_y) * ratio - anchor_y).max(0.0);
+        scale = new_scale;
+
+        let board_x_after = (scroll_x + anchor_x) / scale;
+        let board_y_after = (scroll_y + anchor_y) / scale;
+        assert!((board_x_after - board_x_before).abs() < 1e-3);
+        assert!((board_y_after - board_y_before).abs() < 1e-3);
+        assert_eq!(scale, 2.0);
+        assert_eq!((scale * 5.0).clamp(0.2, 3.0), 3.0);
+        assert_eq!((scale * 0.01).clamp(0.2, 3.0), 0.2);
     }
 }

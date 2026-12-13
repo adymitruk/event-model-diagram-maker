@@ -123,6 +123,61 @@ impl TextEditBuffer {
         Some(&self.text[lo..hi])
     }
 
+    pub fn byte_to_utf16(&self, byte_idx: usize) -> usize {
+        let clamped = self.clamp_boundary(byte_idx);
+        self.text[..clamped].encode_utf16().count()
+    }
+
+    pub fn utf16_to_byte(&self, utf16_idx: usize) -> usize {
+        let mut units = 0usize;
+        for (byte_idx, ch) in self.text.char_indices() {
+            if units >= utf16_idx {
+                return byte_idx;
+            }
+            units += ch.len_utf16();
+        }
+        self.text.len()
+    }
+
+    pub fn selected_utf16_range(&self) -> std::ops::Range<usize> {
+        if let Some((lo, hi)) = self.selection_range() {
+            self.byte_to_utf16(lo)..self.byte_to_utf16(hi)
+        } else {
+            let u = self.byte_to_utf16(self.cursor);
+            u..u
+        }
+    }
+
+    pub fn text_for_utf16_range(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> (String, std::ops::Range<usize>) {
+        let lo_b = self.utf16_to_byte(range.start);
+        let hi_b = self.utf16_to_byte(range.end).max(lo_b);
+        let adj = self.byte_to_utf16(lo_b)..self.byte_to_utf16(hi_b);
+        (self.text[lo_b..hi_b].to_string(), adj)
+    }
+
+    pub fn replace_utf16_range(
+        &mut self,
+        range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+    ) {
+        let (lo, hi) = if let Some(r) = range {
+            let a = self.utf16_to_byte(r.start);
+            let b = self.utf16_to_byte(r.end).max(a);
+            (a, b)
+        } else if let Some((a, b)) = self.selection_range() {
+            (a, b)
+        } else {
+            let c = self.clamp_boundary(self.cursor);
+            (c, c)
+        };
+        self.text.replace_range(lo..hi, new_text);
+        self.cursor = lo + new_text.len();
+        self.anchor = None;
+    }
+
     fn set_cursor(&mut self, next: usize, shift: bool) {
         let cur = self.clamp_boundary(self.cursor);
         let next = self.clamp_boundary(next);
@@ -457,5 +512,22 @@ mod tests {
         assert_eq!(buf.text, "a—b");
         buf.backspace(false);
         assert_eq!(buf.text, "ab");
+    }
+
+    #[test]
+    fn utf16_roundtrip_and_ime_range_replace_work_with_emoji() {
+        let mut buf = TextEditBuffer::new("Hi 😀!".to_string());
+        // 'H'(1) 'i'(1) ' '(1) '😀'(2 UTF-16 units) '!'(1) => total 6 UTF-16 units
+        assert_eq!(buf.byte_to_utf16(buf.text.len()), 6);
+        let (sub, adj) = buf.text_for_utf16_range(3..5);
+        assert_eq!(sub, "😀");
+        assert_eq!(adj, 3..5);
+
+        buf.replace_utf16_range(Some(3..5), "🚀");
+        assert_eq!(buf.text, "Hi 🚀!");
+        assert_eq!(buf.selected_utf16_range(), 5..5);
+
+        buf.replace_utf16_range(None, " world");
+        assert_eq!(buf.text, "Hi 🚀 world!");
     }
 }

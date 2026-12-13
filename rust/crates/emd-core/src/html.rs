@@ -810,12 +810,12 @@ pub fn render_standalone_html(
             .unwrap_or_else(|_| "[]".to_string())
             .replace("</script>", r"<\/script>");
         return format!(
-            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>{esc_title}</title>\n  <link rel=\"stylesheet\" href=\"{prefix}diagram.css\">\n</head>\n<body>\n{empty}\n<script type=\"application/json\" id=\"emd-events\">{json}</script>\n<script src=\"{prefix}builder.js\"></script>\n<script src=\"{prefix}connectors.js\"></script>\n<script src=\"{prefix}settings.js\"></script>\n<script src=\"{prefix}modules.js\"></script>\n</body>\n</html>\n"
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n  <title>{esc_title}</title>\n  <link rel=\"stylesheet\" href=\"{prefix}diagram.css\">\n</head>\n<body>\n{empty}\n<script type=\"application/json\" id=\"emd-events\">{json}</script>\n<script src=\"{prefix}builder.js\"></script>\n<script src=\"{prefix}connectors.js\"></script>\n<script src=\"{prefix}settings.js\"></script>\n<script src=\"{prefix}modules.js\"></script>\n</body>\n</html>\n"
         );
     }
 
     let board = render_state_to_board_html(state);
     format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>{esc_title}</title>\n  <link rel=\"stylesheet\" href=\"{prefix}diagram.css\">\n</head>\n<body>\n{board}\n<script src=\"{prefix}builder.js\"></script>\n<script src=\"{prefix}connectors.js\"></script>\n<script src=\"{prefix}settings.js\"></script>\n<script src=\"{prefix}modules.js\"></script>\n</body>\n</html>\n"
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n  <title>{esc_title}</title>\n  <link rel=\"stylesheet\" href=\"{prefix}diagram.css\">\n</head>\n<body>\n{board}\n<script src=\"{prefix}builder.js\"></script>\n<script src=\"{prefix}connectors.js\"></script>\n<script src=\"{prefix}settings.js\"></script>\n<script src=\"{prefix}modules.js\"></script>\n</body>\n</html>\n"
     )
 }

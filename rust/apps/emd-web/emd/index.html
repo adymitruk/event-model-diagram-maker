@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>EMD Viewer — eventmodeling.ai</title>
   <meta name="description" content="Zero-clutter Event Model Diagram (EMD) viewer powered by Rust + WebAssembly. Pass #emd-gz=..., #emd=..., or ?url=... directly from an agent or CLI.">
   <style>
@@ -42,7 +42,13 @@
       margin: 0;
       width: 100%;
       height: 100%;
+      height: 100dvh;
       overflow: hidden;
+      overscroll-behavior: none;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
       background: var(--bg);
       color: var(--fg);
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -134,8 +140,11 @@
     .emd-loader-card {
       pointer-events: auto;
       width: min(610px, 100%);
-      max-height: calc(100vh - 36px);
+      max-height: calc(100dvh - 36px);
       overflow-y: auto;
+      touch-action: pan-y;
+      user-select: text;
+      -webkit-user-select: text;
       background: color-mix(in srgb, var(--panel) 96%, transparent);
       backdrop-filter: blur(12px);
       border: 1px solid var(--border);
@@ -384,7 +393,7 @@
   <script src="../pkg/compile.js"></script>
   <script src="../pkg/emd-loader.js"></script>
   <script type="module">
-    import init, { mount_emd_editor, load_board_json } from "../pkg/emd_web.js";
+    import init, { mount_emd_editor, load_board_json, pinch_zoom } from "../pkg/emd_web.js";
 
     const bootEl = document.getElementById("emd-boot");
     const bootTitle = document.getElementById("emd-boot-title");
@@ -604,6 +613,13 @@
           showErrorBanner(err && err.message ? err.message : String(err));
         }
       });
+
+      if (window.emdLoader && typeof window.emdLoader.installTouchPinchZoom === "function") {
+        window.emdLoader.installTouchPinchZoom(
+          (factor, cx, cy, dx, dy) => pinch_zoom(factor, cx, cy, dx, dy),
+          () => loaderEl.classList.contains("open") || wbModal.classList.contains("open")
+        );
+      }
 
       let depth = 0;
       window.addEventListener("dragenter", (ev) => {

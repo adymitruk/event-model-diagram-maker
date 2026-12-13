@@ -16,6 +16,13 @@ pub enum WebCommand {
     LoadHistoryJson(String),
     SetEditing(bool),
     SetAiChatOpen(bool),
+    PinchZoom {
+        factor: f32,
+        center_x: f32,
+        center_y: f32,
+        pan_dx: f32,
+        pan_dy: f32,
+    },
 }
 
 thread_local! {
