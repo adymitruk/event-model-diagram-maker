@@ -142,6 +142,7 @@ struct MergePopoutState {
     anchor: (f32, f32),
     hovered_join: Option<usize>,
     pointer_in_popout: bool,
+    pinned: bool,
 }
 
 pub struct EmdBoardView {
@@ -199,6 +200,7 @@ pub struct EmdBoardView {
     ast_state: AstViewerState,
     header_open: bool,
     header_pinned: bool,
+    header_opened_by_hover: bool,
     header_dismissed_top: bool,
     last_window_mouse_x: f32,
     last_window_mouse_y: f32,
@@ -400,6 +402,7 @@ impl EmdBoardView {
             ast_state: AstViewerState::default(),
             header_open: false,
             header_pinned: false,
+            header_opened_by_hover: false,
             header_dismissed_top: false,
             last_window_mouse_x: 0.0,
             last_window_mouse_y: 0.0,
@@ -1700,7 +1703,7 @@ impl EmdBoardView {
     }
 
     fn schedule_close_merge_popout(&mut self, cx: &mut Context<Self>) {
-        if self.merge_popout.is_none() {
+        if self.merge_popout.as_ref().is_none_or(|m| m.pinned) {
             return;
         }
         self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
@@ -1714,7 +1717,7 @@ impl EmdBoardView {
                     && !this
                         .merge_popout
                         .as_ref()
-                        .is_some_and(|p| p.pointer_in_popout)
+                        .is_some_and(|p| p.pointer_in_popout || p.pinned)
                 {
                     this.merge_popout = None;
                     if matches!(this.hover_target, Some(FocusTarget::Connector { .. })) {
@@ -1996,6 +1999,7 @@ impl EmdBoardView {
                         anchor: (pos_x, pos_y),
                         hovered_join: None,
                         pointer_in_popout: false,
+                        pinned: false,
                     });
                 }
             } else {
@@ -2052,6 +2056,7 @@ impl EmdBoardView {
                         anchor: (pos_x, pos_y),
                         hovered_join: None,
                         pointer_in_popout: false,
+                        pinned: true,
                     });
                     self.schedule_hover(
                         Some(FocusTarget::Connector {
@@ -5499,10 +5504,12 @@ impl EmdBoardView {
 
     fn maybe_collapse_header(&mut self) {
         if !self.header_pinned
+            && self.header_opened_by_hover
             && !self.has_header_popover_open()
             && self.last_window_mouse_y > HEADER_BAR_H
         {
             self.header_open = false;
+            self.header_opened_by_hover = false;
             self.hud_tooltip = None;
         }
     }
@@ -5582,6 +5589,7 @@ impl EmdBoardView {
                         cx.stop_propagation();
                         this.header_open = false;
                         this.header_pinned = false;
+                        this.header_opened_by_hover = false;
                         this.header_dismissed_top = true;
                         this.settings_open = false;
                         this.history_open = false;
@@ -5732,8 +5740,9 @@ impl EmdBoardView {
                     if this.hud_tooltip.is_some() {
                         this.hud_tooltip = None;
                     }
-                    if !this.header_pinned && !this.has_header_popover_open() {
+                    if !this.header_pinned && this.header_opened_by_hover && !this.has_header_popover_open() {
                         this.header_open = false;
+                        this.header_opened_by_hover = false;
                     }
                     cx.notify();
                 }
@@ -6354,14 +6363,15 @@ impl EmdBoardView {
         let btn = Self::toolbar_btn;
 
         if !self.header_visible() {
+            let narrow = self.viewport_w < 640.0;
             let burger = Self::with_hud_tooltip(
                 div()
                     .id("hud-burger-collapsed")
                     .absolute()
-                    .left(px(8.0))
-                    .top(px(8.0))
-                    .w(px(30.0))
-                    .h(px(28.0))
+                    .left(px(if narrow { 6.0 } else { 8.0 }))
+                    .top(px(if narrow { 6.0 } else { 8.0 }))
+                    .w(px(if narrow { 38.0 } else { 30.0 }))
+                    .h(px(if narrow { 36.0 } else { 28.0 }))
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(border_subtle())
@@ -6373,9 +6383,11 @@ impl EmdBoardView {
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
                             this.header_open = true;
+                            this.header_opened_by_hover = false;
                             this.header_dismissed_top = false;
                             this.hud_tooltip = None;
                             cx.notify();
@@ -7259,6 +7271,7 @@ impl EmdBoardView {
                             this.history_heads_open = false;
                             if this.history_open {
                                 this.header_open = true;
+                                this.header_opened_by_hover = false;
                             } else {
                                 this.maybe_collapse_header();
                             }
@@ -8129,13 +8142,16 @@ impl Render for EmdBoardView {
                     && win_y <= 8.0
                 {
                     this.header_open = true;
+                    this.header_opened_by_hover = true;
                     cx.notify();
                 } else if this.header_open
                     && !this.header_pinned
+                    && this.header_opened_by_hover
                     && !this.has_header_popover_open()
                     && win_y > HEADER_BAR_H
                 {
                     this.header_open = false;
+                    this.header_opened_by_hover = false;
                     this.hud_tooltip = None;
                     cx.notify();
                 }
@@ -8226,7 +8242,11 @@ impl Render for EmdBoardView {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    let win_x = f32::from(ev.position.x);
+                    let win_y = f32::from(ev.position.y);
+                    this.last_window_mouse_x = win_x;
+                    this.last_window_mouse_y = win_y;
                     this.focus_handle.focus(window, cx);
                     if this.inline_edit.is_some() {
                         this.commit_inline_edit(cx);
@@ -8249,7 +8269,12 @@ impl Render for EmdBoardView {
                     this.analyzer_open = false;
                     this.module_help_open = None;
                     this.ast_state.selecting = false;
-                    this.maybe_collapse_header();
+                    if !this.header_pinned && win_y > HEADER_BAR_H {
+                        this.header_open = false;
+                        this.header_opened_by_hover = false;
+                    } else {
+                        this.maybe_collapse_header();
+                    }
                     cx.notify();
                 }),
             )
