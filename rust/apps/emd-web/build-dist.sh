@@ -49,6 +49,21 @@ mkdir -p "$DIST_DIR/emd"
 cp "$SCRIPT_DIR/emd/index.html" "$DIST_DIR/emd/index.html"
 cp "$SCRIPT_DIR/emd/agent.md" "$DIST_DIR/emd/agent.md"
 
+BUILD_VER="$(sha256sum "$PKG_DIR/emd_web_bg.wasm" "$PKG_DIR/emd_web.js" "$PKG_DIR/emd-loader.js" "$PKG_DIR/compile.js" | sha256sum | cut -c1-12)"
+echo "==> Stamping cache-bust build version: $BUILD_VER"
+node -e '
+const fs = require("fs");
+const ver = process.argv[1];
+for (const p of process.argv.slice(2)) {
+  const raw = fs.readFileSync(p, "utf8");
+  fs.writeFileSync(p, raw.replaceAll("__EMD_BUILD_VER__", ver));
+}
+' "$BUILD_VER" "$DIST_DIR/index.html" "$DIST_DIR/emd/index.html"
+if grep -rn "__EMD_BUILD_VER__" "$DIST_DIR/index.html" "$DIST_DIR/emd/index.html"; then
+  echo "error: unreplaced __EMD_BUILD_VER__ placeholder remained in dist/" >&2
+  exit 1
+fi
+
 if command -v node >/dev/null 2>&1; then
   TODO_EMD="$SCRIPT_DIR/examples/todo-app.emd.md"
   UNCONF_EMD="$ROOT_DIR/projects/unconference-organizer/EMD.md"

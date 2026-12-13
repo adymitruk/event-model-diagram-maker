@@ -66,11 +66,25 @@
       z-index: 9999;
       padding: 24px;
       text-align: center;
+      touch-action: auto;
+      -webkit-user-select: text;
+      user-select: text;
       transition: opacity 0.18s ease;
     }
     #emd-boot.hidden {
       opacity: 0;
       pointer-events: none;
+    }
+    #emd-boot-retry {
+      display: none;
+      margin-top: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: #ffffff;
+      font: 600 13px/1.2 system-ui, sans-serif;
+      cursor: pointer;
     }
     .emd-spinner {
       width: 30px;
@@ -308,9 +322,10 @@
 </head>
 <body>
   <div id="emd-boot">
-    <div class="emd-spinner" aria-hidden="true"></div>
+    <div class="emd-spinner" id="emd-boot-spinner" aria-hidden="true"></div>
     <div id="emd-boot-title">Loading EMD Viewer…</div>
     <div id="emd-boot-sub">Compiling Event Model Diagram client-side with Rust + WebAssembly.</div>
+    <button type="button" id="emd-boot-retry">Reload</button>
   </div>
 
   <div id="emd-drop-overlay">Drop an EMD file (.emd.md, .md, .events.json, .emd.html)</div>
@@ -390,10 +405,55 @@
 
   <input id="emd-file-input" type="file" accept=".md,.emd,.emd.md,.json,.html" hidden>
 
-  <script src="../pkg/compile.js"></script>
-  <script src="../pkg/emd-loader.js"></script>
+  <script src="../pkg/compile.js?v=__EMD_BUILD_VER__"></script>
+  <script src="../pkg/emd-loader.js?v=__EMD_BUILD_VER__"></script>
+  <script>
+    (function () {
+      var bootEl = document.getElementById("emd-boot");
+      var bootTitle = document.getElementById("emd-boot-title");
+      var bootSub = document.getElementById("emd-boot-sub");
+      var bootSpinner = document.getElementById("emd-boot-spinner");
+      var retryBtn = document.getElementById("emd-boot-retry");
+      if (retryBtn) {
+        retryBtn.addEventListener("click", function () {
+          window.location.reload();
+        });
+      }
+      function isBootVisible() {
+        return Boolean(bootEl && bootEl.isConnected && !bootEl.classList.contains("hidden"));
+      }
+      window.__emdBootSetStatus = function (msg) {
+        if (bootSub && isBootVisible()) bootSub.textContent = String(msg || "");
+      };
+      window.__emdBootFail = function (title, details) {
+        if (!isBootVisible()) return;
+        if (bootSpinner) bootSpinner.style.display = "none";
+        if (bootTitle && title) bootTitle.textContent = String(title);
+        if (bootSub) bootSub.textContent = String(details || "Unknown boot error");
+        if (retryBtn) retryBtn.style.display = "inline-block";
+      };
+      window.__emdBootWatchdog = setTimeout(function () {
+        if (isBootVisible() && retryBtn) {
+          retryBtn.style.display = "inline-block";
+        }
+      }, 25000);
+      window.addEventListener("error", function (ev) {
+        if (!isBootVisible()) return;
+        var msg = (ev && (ev.message || (ev.error && ev.error.message))) || "Script load failure";
+        window.__emdBootFail("Failed to load EMD Viewer", msg);
+      });
+      window.addEventListener("unhandledrejection", function (ev) {
+        if (!isBootVisible()) return;
+        var reason = ev && ev.reason;
+        var msg = (reason && reason.message) ? reason.message : String(reason || "Async module error");
+        window.__emdBootFail("Failed to load EMD Viewer", msg);
+      });
+    })();
+  </script>
   <script type="module">
-    import init, { mount_emd_editor, load_board_json, pinch_zoom } from "../pkg/emd_web.js";
+    let mount_emd_editor;
+    let load_board_json;
+    let pinch_zoom;
 
     const bootEl = document.getElementById("emd-boot");
     const bootTitle = document.getElementById("emd-boot-title");
@@ -424,9 +484,76 @@
     }
 
     function showBootError(title, details) {
-      if (bootSpinner) bootSpinner.style.display = "none";
-      bootTitle.textContent = title;
-      bootSub.textContent = details;
+      if (typeof window.__emdBootFail === "function") {
+        window.__emdBootFail(title, details);
+      } else {
+        if (bootSpinner) bootSpinner.style.display = "none";
+        bootTitle.textContent = title;
+        bootSub.textContent = details;
+      }
+    }
+
+    async function loadWasmEngine(jsUrl, wasmUrl) {
+      if (typeof window.__emdBootSetStatus === "function") {
+        window.__emdBootSetStatus("Loading JavaScript runtime…");
+      }
+      const wasmMod = await import(jsUrl);
+      mount_emd_editor = wasmMod.mount_emd_editor;
+      load_board_json = wasmMod.load_board_json;
+      pinch_zoom = wasmMod.pinch_zoom || (() => {});
+
+      if (typeof window.__emdBootSetStatus === "function") {
+        window.__emdBootSetStatus("Downloading WebAssembly engine…");
+      }
+      try {
+        const resp = await fetch(wasmUrl);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching WASM binary`);
+        if (resp.body && typeof ReadableStream === "function") {
+          const isCompressed = Boolean(resp.headers.get("Content-Encoding"));
+          const rawLen = Number(resp.headers.get("Content-Length") || 0);
+          const total = !isCompressed && Number.isFinite(rawLen) && rawLen > 0 ? rawLen : 0;
+          const reader = resp.body.getReader();
+          let loaded = 0;
+          let lastUi = 0;
+          const stream = new ReadableStream({
+            async pull(controller) {
+              const { done, value } = await reader.read();
+              if (done) {
+                controller.close();
+                return;
+              }
+              loaded += value.byteLength;
+              const now = performance.now();
+              if (now - lastUi > 120 && typeof window.__emdBootSetStatus === "function") {
+                lastUi = now;
+                const mb = (loaded / (1024 * 1024)).toFixed(1);
+                if (total > 0) {
+                  const totalMb = (total / (1024 * 1024)).toFixed(1);
+                  const pct = Math.min(99, Math.round((loaded * 100) / total));
+                  window.__emdBootSetStatus(`Downloading engine… ${mb} / ${totalMb} MB (${pct}%)`);
+                } else {
+                  window.__emdBootSetStatus(`Downloading engine… ${mb} MB`);
+                }
+              }
+              controller.enqueue(value);
+            },
+            cancel(reason) {
+              return reader.cancel(reason);
+            },
+          });
+          const wrapped = new Response(stream, {
+            status: resp.status,
+            statusText: resp.statusText,
+            headers: resp.headers,
+          });
+          await wasmMod.default({ module_or_path: wrapped });
+        } else {
+          await wasmMod.default({ module_or_path: resp });
+        }
+      } catch (streamErr) {
+        console.warn("Streaming WASM init retry:", streamErr);
+        await wasmMod.default({ module_or_path: wasmUrl });
+      }
     }
 
     function showErrorBanner(message) {
@@ -668,7 +795,7 @@
       let loadErr = null;
       try {
         const [ , decoded ] = await Promise.all([
-          init(),
+          loadWasmEngine("../pkg/emd_web.js?v=__EMD_BUILD_VER__", "../pkg/emd_web_bg.wasm?v=__EMD_BUILD_VER__"),
           window.emdLoader.decodePayloadFromLocation(window.location).catch((e) => {
             loadErr = e;
             return null;
@@ -682,8 +809,12 @@
           document.title = `${payload.title} — EMD Viewer`;
         }
 
+        if (typeof window.__emdBootSetStatus === "function") {
+          window.__emdBootSetStatus("Starting GPU canvas…");
+        }
         mount_emd_editor(initialJson, initialLabel, null, null, true);
 
+        if (window.__emdBootWatchdog) clearTimeout(window.__emdBootWatchdog);
         requestAnimationFrame(() => {
           bootEl.classList.add("hidden");
           setTimeout(() => bootEl.remove(), 220);
