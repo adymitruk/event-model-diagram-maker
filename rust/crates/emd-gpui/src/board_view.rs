@@ -695,6 +695,19 @@ impl EmdBoardView {
         if clamped == self.cursor {
             return;
         }
+        let target_ev = if clamped > 0 {
+            self.active_log().events().get(clamped - 1).cloned()
+        } else {
+            None
+        };
+        let prev_removed_rect = match &target_ev {
+            Some(BoardEvent::CardRemoved { card_id }) => self
+                .state
+                .card_by_id
+                .get(card_id)
+                .and_then(|&idx| self.layout.card_rects.get(idx).copied()),
+            _ => None,
+        };
         self.cursor = clamped;
         self.state = self.active_log().state_at(self.cursor);
         self.inline_edit = None;
@@ -705,6 +718,15 @@ impl EmdBoardView {
         self.hover_target = None;
         self.hover_gen = self.hover_gen.wrapping_add(1);
         self.recompute_layout();
+        if self.cursor == 0 {
+            self.scroll_x = 0.0;
+            self.scroll_y = 0.0;
+        } else if let Some(ev) = &target_ev
+            && let Some(rect) =
+                event_focus_rect(ev, &self.state, &self.layout).or(prev_removed_rect)
+        {
+            self.center_on_rect(rect);
+        }
         cx.notify();
     }
 
@@ -1777,16 +1799,20 @@ impl EmdBoardView {
         }
     }
 
-    fn center_on_card(&mut self, card_idx: usize) {
-        let Some(rect) = self.layout.card_rects.get(card_idx).copied() else {
-            return;
-        };
+    fn center_on_rect(&mut self, rect: Rect) {
         let gutter = self.layout.config.lane_gutter;
         let vis_w = (self.viewport_w - gutter).max(200.0);
         let vis_h = (self.viewport_h - self.layout.config.wfl_h).max(160.0);
         self.scroll_x = rect.x - gutter - (vis_w - rect.w) * 0.5;
         self.scroll_y = rect.y - self.layout.config.wfl_h - (vis_h - rect.h) * 0.5;
         self.clamp_scroll();
+    }
+
+    fn center_on_card(&mut self, card_idx: usize) {
+        let Some(rect) = self.layout.card_rects.get(card_idx).copied() else {
+            return;
+        };
+        self.center_on_rect(rect);
     }
 
     fn step_lock_instance(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -10358,5 +10384,396 @@ impl EmdBoardView {
                 }
             }
         }
+    }
+}
+
+fn slice_focus_rect(slc: usize, y: f32, h: f32, layout: &BoardLayout) -> Option<Rect> {
+    if layout.slices == 0 || layout.col_w.is_empty() {
+        return None;
+    }
+    let clamped = slc.clamp(1, layout.slices);
+    let idx = clamped - 1;
+    let x = layout.col_x.get(idx).copied()?;
+    let w = layout.col_w.get(idx).copied().unwrap_or(220.0);
+    Some(Rect {
+        x,
+        y,
+        w,
+        h: h.max(40.0),
+    })
+}
+
+fn card_rect_by_id(card_id: &str, state: &BoardState, layout: &BoardLayout) -> Option<Rect> {
+    state
+        .card_by_id
+        .get(card_id)
+        .and_then(|&idx| layout.card_rects.get(idx).copied())
+}
+
+pub(crate) fn event_focus_rect(
+    ev: &BoardEvent,
+    state: &BoardState,
+    layout: &BoardLayout,
+) -> Option<Rect> {
+    match ev {
+        BoardEvent::BoardTitleSet { .. } => Some(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        }),
+        BoardEvent::UserAdded { name, lane } => {
+            let key = lane
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(emd_core::state::lane_key_of)
+                .unwrap_or_else(|| emd_core::state::lane_key_of(name));
+            let idx = state
+                .usrs
+                .iter()
+                .position(|l| l.lane == key || l.name == *name)?;
+            let y = layout.uba_y.get(idx).copied().unwrap_or(layout.wfl_y);
+            let h = layout
+                .uba_h
+                .get(idx)
+                .copied()
+                .unwrap_or(layout.config.uba_row_h);
+            Some(Rect {
+                x: layout.config.lane_gutter,
+                y,
+                w: 220.0,
+                h,
+            })
+        }
+        BoardEvent::ServiceAdded { name, lane } => {
+            let key = lane
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(emd_core::state::lane_key_of)
+                .unwrap_or_else(|| emd_core::state::lane_key_of(name));
+            let idx = state
+                .svcs
+                .iter()
+                .position(|l| l.lane == key || l.name == *name)?;
+            let y = layout.lba_y.get(idx).copied().unwrap_or(layout.mba_y);
+            let h = layout
+                .lba_h
+                .get(idx)
+                .copied()
+                .unwrap_or(120.0);
+            Some(Rect {
+                x: layout.config.lane_gutter,
+                y,
+                w: 220.0,
+                h,
+            })
+        }
+        BoardEvent::LaneRenamed { band, lane, name } => {
+            let key = emd_core::state::lane_key_of(lane);
+            if band.eq_ignore_ascii_case("lba") {
+                let idx = state
+                    .svcs
+                    .iter()
+                    .position(|l| l.lane == key || l.name == *name)?;
+                let y = layout.lba_y.get(idx).copied().unwrap_or(layout.mba_y);
+                let h = layout
+                    .lba_h
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(120.0);
+                Some(Rect {
+                    x: layout.config.lane_gutter,
+                    y,
+                    w: 220.0,
+                    h,
+                })
+            } else {
+                let idx = state
+                    .usrs
+                    .iter()
+                    .position(|l| l.lane == key || l.name == *name)?;
+                let y = layout.uba_y.get(idx).copied().unwrap_or(layout.wfl_y);
+                let h = layout
+                    .uba_h
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(layout.config.uba_row_h);
+                Some(Rect {
+                    x: layout.config.lane_gutter,
+                    y,
+                    w: 220.0,
+                    h,
+                })
+            }
+        }
+        BoardEvent::WorkflowAdded { goal } => {
+            let wfl = state
+                .wfls
+                .iter()
+                .rfind(|w| w.goal == *goal)
+                .or_else(|| state.wfls.last())?;
+            slice_focus_rect(wfl.start.max(1), layout.wfl_y, layout.config.wfl_h, layout)
+        }
+        BoardEvent::WorkflowRenamed { wfl_index, goal } => {
+            let wfl = state
+                .wfls
+                .get(*wfl_index)
+                .or_else(|| state.wfls.iter().find(|w| w.goal == *goal))?;
+            slice_focus_rect(wfl.start.max(1), layout.wfl_y, layout.config.wfl_h, layout)
+        }
+        BoardEvent::SliceAdded { wfl_index, at, .. } => {
+            let target_slc = at
+                .filter(|&s| s > 0)
+                .or_else(|| wfl_index.and_then(|wi| state.wfls.get(wi)).map(|w| w.end))
+                .unwrap_or(state.slices.max(1));
+            slice_focus_rect(target_slc, layout.mba_y, layout.mba_h.max(120.0), layout)
+        }
+        BoardEvent::SliceRemoved { slc } => {
+            slice_focus_rect(*slc, layout.mba_y, layout.mba_h.max(120.0), layout)
+        }
+        BoardEvent::CardAdded {
+            id,
+            slc,
+            band,
+            lane,
+            title,
+            ..
+        } => {
+            if let Some(cid) = id.as_deref()
+                && let Some(rect) = card_rect_by_id(cid, state, layout)
+            {
+                return Some(rect);
+            }
+            let target_slc = slc.unwrap_or(state.slices.max(1));
+            if let Some((idx, _)) = state.cards.iter().enumerate().rev().find(|(_, c)| {
+                c.slc == target_slc
+                    && c.title == *title
+                    && band.as_deref().is_none_or(|b| c.band == b)
+            }) && let Some(rect) = layout.card_rects.get(idx).copied()
+            {
+                return Some(rect);
+            }
+            let lane_key = lane.as_deref().map(emd_core::state::lane_key_of);
+            let (y, h) = match band.as_deref() {
+                Some("uba") => {
+                    let ui = lane_key
+                        .as_deref()
+                        .and_then(|k| state.usrs.iter().position(|u| u.lane == k))
+                        .unwrap_or(0);
+                    (
+                        layout.uba_y.get(ui).copied().unwrap_or(layout.wfl_y),
+                        layout
+                            .uba_h
+                            .get(ui)
+                            .copied()
+                            .unwrap_or(layout.config.uba_row_h),
+                    )
+                }
+                Some("lba") => {
+                    let li = lane_key
+                        .as_deref()
+                        .and_then(|k| state.svcs.iter().position(|s| s.lane == k))
+                        .unwrap_or(0);
+                    (
+                        layout.lba_y.get(li).copied().unwrap_or(layout.mba_y),
+                        layout
+                            .lba_h
+                            .get(li)
+                            .copied()
+                            .unwrap_or(120.0),
+                    )
+                }
+                _ => (layout.mba_y, layout.mba_h.max(120.0)),
+            };
+            slice_focus_rect(target_slc, y, h, layout)
+        }
+        BoardEvent::CardRenamed { card_id, .. }
+        | BoardEvent::CardMovedLane { card_id, .. }
+        | BoardEvent::CardPropsSet { card_id, .. }
+        | BoardEvent::CardCollectionsSet { card_id, .. }
+        | BoardEvent::ScreenWireSet { card_id, .. } => card_rect_by_id(card_id, state, layout),
+        BoardEvent::JoinAdded { from_id, to_id } => {
+            card_rect_by_id(to_id, state, layout).or_else(|| card_rect_by_id(from_id, state, layout))
+        }
+        BoardEvent::JoinsSet { target_id, .. } => card_rect_by_id(target_id, state, layout),
+        BoardEvent::MapAdded { slc, .. } => state
+            .cards
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.slc == *slc && c.band == "mba")
+            .and_then(|(idx, _)| layout.card_rects.get(idx).copied())
+            .or_else(|| slice_focus_rect(*slc, layout.mba_y, layout.mba_h.max(120.0), layout)),
+        BoardEvent::GwtTimelineAdded { slc, rmo_id, .. } => {
+            let target_slc = slc
+                .filter(|&s| s > 0)
+                .or_else(|| {
+                    rmo_id
+                        .as_deref()
+                        .and_then(|rid| state.card(rid))
+                        .map(|c| c.slc)
+                })
+                .unwrap_or(state.slices.max(1));
+            slice_focus_rect(target_slc, layout.gwt_y, layout.gwt_h.max(120.0), layout)
+        }
+        BoardEvent::CardRemoved { .. } | BoardEvent::BoardSnapshotRecorded { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::event_focus_rect;
+    use emd_core::{BoardEvent, BoardState, EventLog, GwtCard, Prop, RmoReplayIndex};
+    use emd_layout::{BoardLayout, LayoutConfig};
+
+    fn apply_all(events: &[BoardEvent]) -> BoardState {
+        EventLog::from_events(events.to_vec()).current_state().clone()
+    }
+
+    #[test]
+    fn event_focus_rect_tracks_affected_cards_lanes_maps_and_gwts() {
+        let events = vec![
+            BoardEvent::BoardTitleSet {
+                title: "Scrub Pan Test".into(),
+            },
+            BoardEvent::UserAdded {
+                name: "Alex".into(),
+                lane: Some("alex".into()),
+            },
+            BoardEvent::ServiceAdded {
+                name: "Orders".into(),
+                lane: Some("orders".into()),
+            },
+            BoardEvent::WorkflowAdded {
+                goal: "Place order".into(),
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: Some("com".into()),
+                at: None,
+                auto_placeholder: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("com-place".into()),
+                slc: Some(1),
+                band: Some("mba".into()),
+                lane: None,
+                kind: Some("com".into()),
+                title: "Place Order".into(),
+                props: vec![],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("evt-placed".into()),
+                slc: Some(1),
+                band: Some("lba".into()),
+                lane: Some("orders".into()),
+                kind: Some("evt".into()),
+                title: "Order Placed".into(),
+                props: vec![],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: None,
+            },
+            BoardEvent::WorkflowAdded {
+                goal: "View orders".into(),
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(1),
+                slice_type: Some("rmo".into()),
+                at: None,
+                auto_placeholder: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("rmo-orders".into()),
+                slc: Some(2),
+                band: Some("mba".into()),
+                lane: None,
+                kind: Some("rmo".into()),
+                title: "Orders List".into(),
+                props: vec![],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: None,
+            },
+            BoardEvent::CardPropsSet {
+                card_id: "evt-placed".into(),
+                props: vec![Prop {
+                    name: "orderId".into(),
+                    value: "O-1".into(),
+                }],
+            },
+            BoardEvent::JoinAdded {
+                from_id: "evt-placed".into(),
+                to_id: "rmo-orders".into(),
+            },
+            BoardEvent::MapAdded {
+                slc: 2,
+                text: "Summary: orderId -> summary".into(),
+            },
+            BoardEvent::GwtTimelineAdded {
+                slc: Some(2),
+                id: Some("gwt-2".into()),
+                is_emd: false,
+                rmo_id: None,
+                cards: vec![GwtCard {
+                    kind: "evt".into(),
+                    title: "Order Placed".into(),
+                    props: vec![],
+                    collections: vec![],
+                }],
+            },
+        ];
+
+        let state = apply_all(&events);
+        let replay = RmoReplayIndex::build(&state);
+        let layout = BoardLayout::compute(&state, &replay, &LayoutConfig::default());
+
+        let r_evt = event_focus_rect(&events[6], &state, &layout).expect("evt focus rect");
+        let r_rmo = event_focus_rect(&events[9], &state, &layout).expect("rmo focus rect");
+        assert!(
+            r_rmo.x > r_evt.x,
+            "later slice card ({}) should pan further right than earlier slice card ({})",
+            r_rmo.x,
+            r_evt.x
+        );
+        assert!(
+            r_evt.y > r_rmo.y,
+            "LBA EVT ({}) sits lower vertically than MBA RMO ({})",
+            r_evt.y,
+            r_rmo.y
+        );
+
+        let r_props = event_focus_rect(&events[10], &state, &layout).expect("props rect");
+        assert_eq!(r_props.x, r_evt.x);
+
+        let r_join = event_focus_rect(&events[11], &state, &layout).expect("join rect");
+        assert_eq!(r_join.x, r_rmo.x);
+
+        let r_map = event_focus_rect(&events[12], &state, &layout).expect("map rect");
+        assert_eq!(r_map.x, r_rmo.x);
+
+        let r_gwt = event_focus_rect(&events[13], &state, &layout).expect("gwt rect");
+        assert_eq!(r_gwt.y, layout.gwt_y);
+        assert!(
+            r_gwt.x <= r_rmo.x && r_rmo.right() <= r_gwt.right(),
+            "GWT column [{}, {}] should contain RMO [{}, {}]",
+            r_gwt.x,
+            r_gwt.right(),
+            r_rmo.x,
+            r_rmo.right()
+        );
+
+        let r_usr = event_focus_rect(&events[1], &state, &layout).expect("usr rect");
+        let r_svc = event_focus_rect(&events[2], &state, &layout).expect("svc rect");
+        assert!(r_svc.y > r_usr.y);
+
+        let r_title = event_focus_rect(&events[0], &state, &layout).expect("title rect");
+        assert_eq!((r_title.x, r_title.y), (0.0, 0.0));
+        let r_wfl = event_focus_rect(&events[7], &state, &layout).expect("workflow rect");
+        assert!(r_wfl.x <= r_rmo.x && r_rmo.right() <= r_wfl.right());
     }
 }

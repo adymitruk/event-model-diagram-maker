@@ -77,7 +77,11 @@ impl InlineEdit {
             self.buf
                 .render_inline(font_size, text_color, accent_border(), accent_bg_soft())
         } else {
-            div().child(fallback).into_any_element()
+            div()
+                .text_size(px(font_size))
+                .text_color(text_color)
+                .child(fallback)
+                .into_any_element()
         }
     }
 }
@@ -96,7 +100,11 @@ pub fn render_target_text(
             .buf
             .render_inline(font_size, text_color, accent_border(), accent_bg_soft());
     }
-    div().child(fallback).into_any_element()
+    div()
+        .text_size(px(font_size))
+        .text_color(text_color)
+        .child(fallback)
+        .into_any_element()
 }
 
 pub enum InlineCardAction {
@@ -646,6 +654,7 @@ pub fn render_editable_card_body<V: Render + 'static>(
                                         .border_color(border_subtle())
                                         .bg(surface_bg())
                                         .text_size(px(9.5))
+                                        .text_color(text_muted())
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             MouseButton::Left,
