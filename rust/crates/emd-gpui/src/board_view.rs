@@ -103,6 +103,30 @@ fn finish_timer_us(timer: LayoutTimer) -> u128 {
 #[cfg(not(target_arch = "wasm32"))]
 use emd_core::FlatFileEventStore;
 
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 const HEADER_BAR_H: f32 = 40.0;
 
 #[derive(Debug, Clone, Default)]
@@ -10735,6 +10759,18 @@ impl EmdBoardView {
                     "cursor": cur,
                     "total": events.len(),
                     "events": slice,
+                }))
+            }
+            "export_pptx" => {
+                let model = build_export_model(&self.state);
+                let width_px = model.total_w.max(640);
+                let height_px = model.total_h.max(360);
+                let bytes = export_pptx(&model);
+                Ok(serde_json::json!({
+                    "pptxBase64": encode_base64(&bytes),
+                    "bytes": bytes.len(),
+                    "widthPx": width_px,
+                    "heightPx": height_px,
                 }))
             }
             "list_branches" => {
