@@ -480,6 +480,9 @@ fn history_forking_nested_branches_store_and_v2_json_roundtrip() {
     assert!(emd_core::export_miro_csv(st).starts_with("Slice,Band,Lane,Type,Title,Fields"));
     assert!(emd_core::export_mermaid(st).starts_with("flowchart LR"));
     assert!(emd_core::export_svg(st).starts_with("<svg "));
+    let pptx = emd_core::export_pptx(&emd_core::build_export_model(st));
+    assert!(pptx.starts_with(b"PK"));
+    assert!(pptx.len() > 2000);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

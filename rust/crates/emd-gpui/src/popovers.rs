@@ -1543,6 +1543,7 @@ pub enum ExportAction {
     SaveMermaid,
     CopySvg,
     SaveSvg,
+    SavePptx,
     Close,
 }
 
@@ -1633,9 +1634,16 @@ pub fn render_export_popover<V: Render + 'static>(
         mk_btn(("exp-act", 8), "Copy Mermaid", true, ExportAction::CopyMermaid),
         mk_btn(("exp-act", 10), "Copy SVG", false, ExportAction::CopySvg),
     ];
+    let mut gslides_btns = Vec::new();
     if native_export_enabled {
         lucid_btns.push(mk_btn(("exp-act", 2), "Save .lucid", false, ExportAction::SaveLucidZip));
         lucid_btns.push(mk_btn(("exp-act", 12), "Save .drawio", false, ExportAction::SaveDrawio));
+        gslides_btns.push(mk_btn(
+            ("exp-act", 13),
+            "Google Drawings / Slides (.pptx)",
+            true,
+            ExportAction::SavePptx,
+        ));
         drawio_btns.push(mk_btn(("exp-act", 4), "Save .drawio", false, ExportAction::SaveDrawio));
         miro_btns.push(mk_btn(("exp-act", 7), "Save .csv", false, ExportAction::SaveMiroCsv));
         mmd_btns.push(mk_btn(("exp-act", 9), "Save .mmd", false, ExportAction::SaveMermaid));
@@ -1713,13 +1721,18 @@ pub fn render_export_popover<V: Render + 'static>(
                 lucid_btns,
             ))
             .child(target_card(
+                "Google Drawings / Slides",
+                "Slides → copy/paste to Drawings",
+                gslides_btns,
+            ))
+            .child(target_card(
                 "Miro",
                 "Sticky grid TSV / CSV",
                 miro_btns,
             ))
             .child(target_card(
-                "draw.io / Google Drawings",
-                "mxGraph XML / .svg",
+                "draw.io / diagrams.net",
+                "mxGraph XML / .drawio",
                 drawio_btns,
             ))
             .child(target_card(

@@ -71,7 +71,7 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
             help_details: vec![
                 "Adds the Export icon button to the top toolbar (beside AST).".to_string(),
                 "Lucidchart: copy clipboard payload for direct paste or download a native .lucid archive.".to_string(),
-                "Google Drawings & Slides: copy HTML/vector clipboard payload and vector exports.".to_string(),
+                "Google Drawings & Slides: export editable vector .pptx (open in Google Slides, copy/paste into Google Drawings).".to_string(),
                 "Miro, draw.io, Excalidraw & Mermaid: copy native board/diagram payloads or download standalone .svg.".to_string(),
             ],
             enabled: true,

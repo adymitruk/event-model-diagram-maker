@@ -1,13 +1,16 @@
-use crate::events::{TableCell, WireNode};
+use crate::events::{Collection, GwtCard, Prop, TableCell, WireNode};
 use crate::state::{BoardState, Card};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
+mod pptx;
+pub use pptx::export_pptx;
+
 #[derive(Clone, Copy)]
-struct CardColors {
-    fill: &'static str,
-    hdr_fill: &'static str,
-    stroke: &'static str,
+pub struct CardColors {
+    pub fill: &'static str,
+    pub hdr_fill: &'static str,
+    pub stroke: &'static str,
 }
 
 fn palette_for(kind: &str) -> CardColors {
@@ -249,76 +252,90 @@ fn card_body_lines(card: &Card) -> Vec<String> {
     lines
 }
 
-struct ExportWfl {
-    id: String,
-    goal: String,
-    start: usize,
-    end: usize,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
+pub struct ExportWfl {
+    pub id: String,
+    pub goal: String,
+    pub start: usize,
+    pub end: usize,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
 }
 
-struct ExportLane {
-    id: String,
-    band: &'static str,
-    lane: String,
-    name: String,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    row_x: i32,
-    row_w: i32,
+pub struct ExportLane {
+    pub id: String,
+    pub band: &'static str,
+    pub lane: String,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub row_x: i32,
+    pub row_w: i32,
 }
 
-struct ExportCard {
-    id: String,
-    kind: String,
-    slc: usize,
-    band: String,
-    lane: String,
-    title: String,
-    body_lines: Vec<String>,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    hdr_h: i32,
-    has_body: bool,
-    colors: CardColors,
+pub struct ExportCard {
+    pub id: String,
+    pub kind: String,
+    pub slc: usize,
+    pub band: String,
+    pub lane: String,
+    pub title: String,
+    pub props: Vec<Prop>,
+    pub collections: Vec<Collection>,
+    pub wire: Option<WireNode>,
+    pub body_lines: Vec<String>,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub hdr_h: i32,
+    pub has_body: bool,
+    pub colors: CardColors,
 }
 
-struct ExportMap {
-    id: String,
-    text: String,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
+pub struct ExportMap {
+    pub id: String,
+    pub text: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
 }
 
-struct ExportFlow {
-    id: String,
-    from_id: String,
-    to_id: String,
-    label: String,
+pub struct ExportGwt {
+    pub id: String,
+    pub slc: usize,
+    pub cards: Vec<GwtCard>,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
 }
 
-struct ExportModel {
-    title: String,
-    slices: usize,
-    workflows: Vec<ExportWfl>,
-    lanes: Vec<ExportLane>,
-    cards: Vec<ExportCard>,
-    maps: Vec<ExportMap>,
-    flows: Vec<ExportFlow>,
-    total_w: i32,
-    total_h: i32,
+pub struct ExportFlow {
+    pub id: String,
+    pub from_id: String,
+    pub to_id: String,
+    pub label: String,
 }
 
-fn build_export_model(state: &BoardState) -> ExportModel {
+pub struct ExportModel {
+    pub title: String,
+    pub slices: usize,
+    pub workflows: Vec<ExportWfl>,
+    pub lanes: Vec<ExportLane>,
+    pub cards: Vec<ExportCard>,
+    pub maps: Vec<ExportMap>,
+    pub gwts: Vec<ExportGwt>,
+    pub flows: Vec<ExportFlow>,
+    pub total_w: i32,
+    pub total_h: i32,
+}
+
+pub fn build_export_model(state: &BoardState) -> ExportModel {
     let slice_count = state
         .slices
         .max(state.cards.iter().map(|c| c.slc).max().unwrap_or(0))
@@ -361,6 +378,9 @@ fn build_export_model(state: &BoardState) -> ExportModel {
         band: String,
         lane: String,
         title: String,
+        props: Vec<Prop>,
+        collections: Vec<Collection>,
+        wire: Option<WireNode>,
         body_lines: Vec<String>,
         w: i32,
         h: i32,
@@ -396,8 +416,30 @@ fn build_export_model(state: &BoardState) -> ExportModel {
             .max(c.title.chars().count())
             .max(14);
         let pair_opt = right_pro_pair.get(&c.id).copied();
-        let has_body = !lines.is_empty();
-        let card_w = ((max_chars as f32 * 7.6 + 32.0).round() as i32).clamp(190, 360);
+        let has_body = !lines.is_empty()
+            || !c.props.is_empty()
+            || !c.collections.is_empty()
+            || c.wire.is_some();
+
+        let mut struct_w = ((max_chars as f32 * 7.6 + 32.0).round() as i32).clamp(190, 360);
+        let mut struct_h = 0i32;
+        if let Some(w) = &c.wire {
+            let (ww, wh) = pptx::wire_node_box_size(w);
+            struct_w = struct_w.max(ww + 20).min(440);
+            struct_h += wh + 10;
+        }
+        if !c.props.is_empty() {
+            struct_h += (c.props.len() as i32) * 16 + 6;
+        }
+        for col in &c.collections {
+            let (cw, ch) = pptx::collection_box_size(col);
+            struct_w = struct_w.max(cw + 20).min(440);
+            struct_h += ch + 6;
+        }
+        if struct_h == 0 && !lines.is_empty() {
+            struct_h = (lines.len() as i32) * 18;
+        }
+
         let (w, h) = if c.kind == "pro" && !has_body {
             if pair_opt.is_some() {
                 (136, 78)
@@ -406,11 +448,11 @@ fn build_export_model(state: &BoardState) -> ExportModel {
             }
         } else {
             let h = if has_body {
-                hdr_h + 14 + (lines.len() as i32) * 18
+                (hdr_h + 14 + (lines.len() as i32) * 18).max(hdr_h + 12 + struct_h)
             } else {
                 54
             };
-            (card_w, h)
+            (struct_w, h)
         };
         if c.slc >= 1 && c.slc <= slice_count {
             col_widths[c.slc] = col_widths[c.slc].max(w);
@@ -430,6 +472,9 @@ fn build_export_model(state: &BoardState) -> ExportModel {
             band: c.band.clone(),
             lane: c.lane.clone(),
             title: clean_text(&c.title),
+            props: c.props.clone(),
+            collections: c.collections.clone(),
+            wire: c.wire.clone(),
             body_lines: lines,
             w,
             h,
@@ -487,6 +532,22 @@ fn build_export_model(state: &BoardState) -> ExportModel {
         });
     }
 
+    let visible_gwts: Vec<&crate::state::GwtTimeline> = state
+        .gwts
+        .iter()
+        .filter(|g| !g.is_emd && !g.cards.is_empty() && g.slc >= 1 && g.slc <= slice_count)
+        .collect();
+    if !visible_gwts.is_empty() {
+        bands.push(BandRow {
+            key: "gwt:".to_string(),
+            band: "gwt",
+            lane: "gwt".to_string(),
+            name: "GWT".to_string(),
+            y: 0,
+            h: 80,
+        });
+    }
+
     let fallback_usr = usrs.first().map(|(l, _)| l.as_str()).unwrap_or("user");
     let fallback_svc = svcs.first().map(|(l, _)| l.as_str()).unwrap_or("system");
     let band_key_of = |c: &RawSized| -> String {
@@ -531,6 +592,23 @@ fn build_export_model(state: &BoardState) -> ExportModel {
         if b.band == "mba" && !state.maps.is_empty() {
             max_h = max_h.max(120);
         }
+        if b.band == "gwt" {
+            let mut gwt_max = 80i32;
+            for g in &visible_gwts {
+                let mut gh = 8i32;
+                for gc in &g.cards {
+                    let lines = pptx::gwt_card_lines(gc);
+                    let ch = if lines.is_empty() {
+                        26
+                    } else {
+                        22 + (lines.len() as i32) * 14
+                    };
+                    gh += ch + 4;
+                }
+                gwt_max = gwt_max.max(gh);
+            }
+            max_h = max_h.max(gwt_max);
+        }
         b.y = cur_y;
         b.h = max_h;
         row_y.insert(b.key.clone(), cur_y);
@@ -564,6 +642,9 @@ fn build_export_model(state: &BoardState) -> ExportModel {
             band: c.band,
             lane: c.lane,
             title: c.title,
+            props: c.props,
+            collections: c.collections,
+            wire: c.wire,
             body_lines: c.body_lines,
             x,
             y,
@@ -716,6 +797,35 @@ fn build_export_model(state: &BoardState) -> ExportModel {
         }
     }
 
+    let gwt_base_y = row_y.get("gwt:").copied().unwrap_or(cur_y);
+    let gwts: Vec<ExportGwt> = visible_gwts
+        .into_iter()
+        .map(|g| {
+            let s = g.slc.clamp(1, slice_count);
+            let gw = (col_widths[s] - 8).max(170);
+            let gx = col_x[s] + (col_widths[s] - gw) / 2;
+            let mut gh = 8i32;
+            for gc in &g.cards {
+                let lines = pptx::gwt_card_lines(gc);
+                let ch = if lines.is_empty() {
+                    26
+                } else {
+                    22 + (lines.len() as i32) * 14
+                };
+                gh += ch + 4;
+            }
+            ExportGwt {
+                id: g.id.clone(),
+                slc: s,
+                cards: g.cards.clone(),
+                x: gx,
+                y: gwt_base_y,
+                w: gw,
+                h: gh.max(40),
+            }
+        })
+        .collect();
+
     ExportModel {
         title: if state.title.trim().is_empty() {
             "Event Model Diagram".to_string()
@@ -727,6 +837,7 @@ fn build_export_model(state: &BoardState) -> ExportModel {
         lanes,
         cards,
         maps,
+        gwts,
         flows,
         total_w: col_x[slice_count + 1] + pad_x,
         total_h: cur_y + 24,
@@ -1309,63 +1420,76 @@ fn crc32(bytes: &[u8]) -> u32 {
     !c
 }
 
-/// Builds a minimal uncompressed ZIP archive (valid for `.lucid` Standard Import).
-pub fn export_lucid_zip(state: &BoardState) -> Vec<u8> {
-    let doc_json = export_lucid_standard_json(state);
-    let name = b"document.json";
-    let data = doc_json.as_bytes();
-    let crc = crc32(data);
-    let len = data.len() as u32;
-    let nlen = name.len() as u16;
+/// Builds a minimal uncompressed (Method 0 Stored) ZIP archive from `(name, bytes)` entries.
+pub(crate) fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let total_payload: usize = entries.iter().map(|(n, d)| 30 + n.len() * 2 + d.len() + 46).sum();
+    let mut out = Vec::with_capacity(total_payload + 22);
+    let mut central = Vec::with_capacity(entries.len() * 64);
 
-    let mut out = Vec::with_capacity(30 + name.len() + data.len() + 46 + name.len() + 22);
-    // Local file header
-    out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-    out.extend_from_slice(&20u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0x4821u16.to_le_bytes());
-    out.extend_from_slice(&crc.to_le_bytes());
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&nlen.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(name);
-    out.extend_from_slice(data);
+    for (name_str, data) in entries {
+        let name = name_str.as_bytes();
+        let crc = crc32(data);
+        let len = data.len() as u32;
+        let nlen = name.len() as u16;
+        let offset = out.len() as u32;
+
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0x4821u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&nlen.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0x4821u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&nlen.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
 
     let cd_offset = out.len() as u32;
-    // Central directory header
-    out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-    out.extend_from_slice(&20u16.to_le_bytes());
-    out.extend_from_slice(&20u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0x4821u16.to_le_bytes());
-    out.extend_from_slice(&crc.to_le_bytes());
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&nlen.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(name);
+    let cd_size = central.len() as u32;
+    let count = entries.len() as u16;
+    out.extend_from_slice(&central);
 
-    let cd_size = out.len() as u32 - cd_offset;
     // End of central directory
     out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
     out.extend_from_slice(&cd_size.to_le_bytes());
     out.extend_from_slice(&cd_offset.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out
+}
+
+/// Builds a minimal uncompressed ZIP archive (valid for `.lucid` Standard Import).
+pub fn export_lucid_zip(state: &BoardState) -> Vec<u8> {
+    let doc_json = export_lucid_standard_json(state);
+    build_zip(&[("document.json", doc_json.as_bytes())])
 }
 
 pub fn export_drawio_xml(state: &BoardState) -> String {
@@ -1842,7 +1966,139 @@ pub fn export_svg(state: &BoardState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BoardEvent, EventLog, Prop};
+    use crate::events::{CollectionCell, TableCell};
+    use crate::{BoardEvent, Collection, EventLog, GwtCard, Prop};
+
+    fn parse_zip_entries(bytes: &[u8]) -> HashMap<String, String> {
+        assert!(bytes.len() >= 22);
+        let eocd_pos = bytes
+            .windows(4)
+            .rposition(|w| w == 0x0605_4b50u32.to_le_bytes())
+            .expect("EOCD signature");
+        let total = u16::from_le_bytes([bytes[eocd_pos + 10], bytes[eocd_pos + 11]]) as usize;
+        let cd_size = u32::from_le_bytes(bytes[eocd_pos + 12..eocd_pos + 16].try_into().unwrap()) as usize;
+        let cd_off = u32::from_le_bytes(bytes[eocd_pos + 16..eocd_pos + 20].try_into().unwrap()) as usize;
+        assert_eq!(cd_off + cd_size, eocd_pos);
+
+        let mut pos = cd_off;
+        let mut out = HashMap::new();
+        for _ in 0..total {
+            assert_eq!(&bytes[pos..pos + 4], &0x0201_4b50u32.to_le_bytes());
+            let crc = u32::from_le_bytes(bytes[pos + 16..pos + 20].try_into().unwrap());
+            let csize = u32::from_le_bytes(bytes[pos + 20..pos + 24].try_into().unwrap()) as usize;
+            let usize_ = u32::from_le_bytes(bytes[pos + 24..pos + 28].try_into().unwrap()) as usize;
+            let nlen = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+            let elen = u16::from_le_bytes([bytes[pos + 30], bytes[pos + 31]]) as usize;
+            let klen = u16::from_le_bytes([bytes[pos + 32], bytes[pos + 33]]) as usize;
+            let lhoff = u32::from_le_bytes(bytes[pos + 42..pos + 46].try_into().unwrap()) as usize;
+            let name = std::str::from_utf8(&bytes[pos + 46..pos + 46 + nlen])
+                .unwrap()
+                .to_string();
+            pos += 46 + nlen + elen + klen;
+
+            assert_eq!(&bytes[lhoff..lhoff + 4], &0x0403_4b50u32.to_le_bytes());
+            let l_nlen = u16::from_le_bytes([bytes[lhoff + 26], bytes[lhoff + 27]]) as usize;
+            let l_elen = u16::from_le_bytes([bytes[lhoff + 28], bytes[lhoff + 29]]) as usize;
+            let dstart = lhoff + 30 + l_nlen + l_elen;
+            let data = &bytes[dstart..dstart + usize_];
+            assert_eq!(csize, usize_);
+            assert_eq!(crc32(data), crc);
+            out.insert(name, std::str::from_utf8(data).unwrap().to_string());
+        }
+        assert_eq!(out.len(), total);
+        out
+    }
+
+    fn assert_xml_well_formed(xml: &str) {
+        let mut stack: Vec<String> = Vec::new();
+        let bytes = xml.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'<' {
+                let end = xml[i + 1..].find('>').expect("unclosed XML tag") + i + 1;
+                let inner = xml[i + 1..end].trim();
+                if inner.starts_with("?xml") || inner.starts_with('!') {
+                    i = end + 1;
+                    continue;
+                }
+                if let Some(rest) = inner.strip_prefix('/') {
+                    let tag = rest.split_whitespace().next().unwrap();
+                    let top = stack.pop().expect("unexpected closing tag");
+                    assert_eq!(top, tag, "mismatched XML tag </{tag}> for <{top}>");
+                } else {
+                    let self_close = inner.ends_with('/');
+                    let tag = inner
+                        .trim_end_matches('/')
+                        .split_whitespace()
+                        .next()
+                        .unwrap()
+                        .to_string();
+                    if !self_close {
+                        stack.push(tag);
+                    }
+                }
+                i = end + 1;
+            } else {
+                i += 1;
+            }
+        }
+        assert!(stack.is_empty(), "unclosed XML tags: {stack:?}");
+    }
+
+    fn validate_pptx_package(bytes: &[u8]) -> HashMap<String, String> {
+        let parts = parse_zip_entries(bytes);
+        let required = [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "ppt/presentation.xml",
+            "ppt/_rels/presentation.xml.rels",
+            "ppt/slideMasters/slideMaster1.xml",
+            "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+            "ppt/slideLayouts/slideLayout1.xml",
+            "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+            "ppt/theme/theme1.xml",
+            "ppt/slides/slide1.xml",
+            "ppt/slides/_rels/slide1.xml.rels",
+        ];
+        for req in required {
+            assert!(parts.contains_key(req), "missing required OOXML part: {req}");
+        }
+        for (name, xml) in &parts {
+            assert_xml_well_formed(xml);
+            assert!(
+                !name.ends_with("slide1.xml") || !xml.contains("<a:tbl"),
+                "slide1.xml must not use <a:tbl>"
+            );
+        }
+        let slide = &parts["ppt/slides/slide1.xml"];
+        assert!(!slide.contains("schemeClr"), "slide1.xml must use explicit srgbClr");
+
+        // Verify unique non-zero cNvPr IDs starting at 1 (root) and >= 2 for all shapes/groups/connectors
+        let mut ids = HashSet::new();
+        let mut cursor = slide.as_str();
+        while let Some(idx) = cursor.find("<p:cNvPr id=\"") {
+            let after = &cursor[idx + 13..];
+            let q = after.find('"').unwrap();
+            let id: u32 = after[..q].parse().expect("numeric shape id");
+            assert!(id >= 1);
+            assert!(ids.insert(id), "duplicate shape id {id}");
+            cursor = &after[q..];
+        }
+        assert!(ids.contains(&1) && ids.len() > 4);
+
+        // Verify non-negative EMU attributes within max slide bounds
+        for attr in [" x=\"", " y=\"", " cx=\"", " cy=\""] {
+            let mut s = slide.as_str();
+            while let Some(idx) = s.find(attr) {
+                let after = &s[idx + attr.len()..];
+                let q = after.find('"').unwrap();
+                let val: i64 = after[..q].parse().expect("EMU integer");
+                assert!((0..=45_720_000).contains(&val), "EMU out of range: {attr}{val}");
+                s = &after[q..];
+            }
+        }
+        parts
+    }
 
     #[test]
     fn white_card_pro_exports_with_rect_props_and_gear_below() {
@@ -1884,5 +2140,152 @@ mod tests {
         assert!(!rich_svg.contains("scale(0.45)"));
         assert!(rich_svg.contains("fill-rule=\"evenodd\""));
         assert!(rich_svg.contains("line x1=\"24\" y1=\"2\" x2=\"24\" y2=\"46\""));
+    }
+
+    #[test]
+    fn export_pptx_multi_slice_and_no_gwt_boards_are_valid_ooxml() {
+        // 1. Multi-slice board with SCR wireframes, COM, EVT, RMO collections, joins, PRO, MAP, GWT
+        let mut evs = vec![
+            BoardEvent::BoardTitleSet {
+                title: "Orders & Payments <Test>".into(),
+            },
+            BoardEvent::UserAdded {
+                name: "Buyer".into(),
+                lane: Some("buyer".into()),
+            },
+            BoardEvent::ServiceAdded {
+                name: "Orders".into(),
+                lane: Some("orders".into()),
+            },
+            BoardEvent::ServiceAdded {
+                name: "Payments".into(),
+                lane: Some("payments".into()),
+            },
+            BoardEvent::WorkflowAdded {
+                goal: "Place & Pay".into(),
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: Some("com".into()),
+                at: Some(1),
+                auto_placeholder: Some(true),
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: Some("rmo".into()),
+                at: Some(2),
+                auto_placeholder: Some(true),
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: Some("pro".into()),
+                at: Some(3),
+                auto_placeholder: Some(true),
+            },
+        ];
+        let st0 = EventLog::from_events(evs.clone()).current_state().clone();
+        let scr_id = st0.cards.iter().find(|c| c.slc == 1 && c.kind == "scr").unwrap().id.clone();
+        let evt_id = st0.cards.iter().find(|c| c.slc == 1 && c.kind == "evt").unwrap().id.clone();
+        let rmo_id = st0.cards.iter().find(|c| c.slc == 2 && c.kind == "rmo").unwrap().id.clone();
+        let pro_pair = st0.pro_pairs().into_iter().next().unwrap();
+
+        evs.push(BoardEvent::ScreenWireSet {
+            card_id: scr_id,
+            wire: Some(WireNode::Col {
+                children: vec![
+                    WireNode::Heading { text: "Checkout".into() },
+                    WireNode::Text {
+                        caption: "Order ID".into(),
+                        value: "ORD-1".into(),
+                        data_prop: "orderId".into(),
+                        data_class: "com-data".into(),
+                        readonly: None,
+                    },
+                    WireNode::Dropdown {
+                        caption: "Tier".into(),
+                        options: vec!["Pro".into()],
+                        selected: "Pro".into(),
+                        data_prop: "tier".into(),
+                        data_class: "rmo-data".into(),
+                    },
+                    WireNode::Table {
+                        headers: vec![TableCell::Text("Item".into()), TableCell::Text("Qty".into())],
+                        rows: vec![vec![TableCell::Text("Ticket".into()), TableCell::Text("1".into())]],
+                    },
+                    WireNode::Button {
+                        text: "Submit".into(),
+                        data_prop: String::new(),
+                        data_class: "com-data".into(),
+                    },
+                ],
+            }),
+        });
+        evs.push(BoardEvent::CardCollectionsSet {
+            card_id: rmo_id.clone(),
+            collections: vec![Collection {
+                caption: "Open Orders".into(),
+                show_caption: Some(true),
+                headers: vec!["orderId".into(), "status".into()],
+                rows: vec![
+                    vec![CollectionCell::Text("ORD-1".into()), CollectionCell::Text("Pending".into())],
+                    vec![CollectionCell::Text("ORD-2".into()), CollectionCell::Text("Paid".into())],
+                ],
+            }],
+        });
+        evs.push(BoardEvent::CardPropsSet {
+            card_id: pro_pair.left_pro_id,
+            props: vec![Prop { name: "confirmationNumber".into(), value: "CONF-7".into() }],
+        });
+        evs.push(BoardEvent::JoinAdded {
+            from_id: evt_id,
+            to_id: rmo_id,
+        });
+        evs.push(BoardEvent::MapAdded {
+            slc: 2,
+            text: "orderId -> id".into(),
+        });
+        evs.push(BoardEvent::GwtTimelineAdded {
+            slc: Some(1),
+            id: Some("gwt-1".into()),
+            is_emd: false,
+            rmo_id: None,
+            cards: vec![GwtCard {
+                kind: "evt".into(),
+                title: "Order Placed".into(),
+                props: vec![Prop { name: "orderId".into(), value: "ORD-1".into() }],
+                collections: vec![],
+            }],
+        });
+
+        let full_state = EventLog::from_events(evs.clone()).current_state().clone();
+        let pptx_bytes = export_pptx(&build_export_model(&full_state));
+        let parts = validate_pptx_package(&pptx_bytes);
+        let slide = &parts["ppt/slides/slide1.xml"];
+        assert!(slide.contains("<p:grpSp>"));
+        assert!(slide.contains("<p:cxnSp>"));
+        assert!(slide.contains("<a:custGeom>"));
+        assert!(slide.contains("<a:tailEnd type=\"triangle\""));
+        assert!(slide.contains("DCEEFF")); // .com-data
+        assert!(slide.contains("DCFCE7")); // .rmo-data
+        assert!(slide.contains("PRO Gear"));
+        assert!(slide.contains("confirmationNumber: CONF-7"));
+        assert!(slide.contains("GWT card 0: Order Placed"));
+        // Cross-slice flows go up/right or down/left so flipV/flipH appear on orthogonal segments
+        assert!(slide.contains("flipV=\"1\"") || slide.contains("flipH=\"1\""));
+
+        // 2. Separate board with NO GWTs + wide model scale cap check
+        let mut no_gwt = st0;
+        no_gwt.gwts.clear();
+        no_gwt.slices = 1;
+        let mut small_model = build_export_model(&no_gwt);
+        assert!(small_model.gwts.is_empty());
+        let no_gwt_bytes = export_pptx(&small_model);
+        let no_gwt_parts = validate_pptx_package(&no_gwt_bytes);
+        assert!(!no_gwt_parts["ppt/slides/slide1.xml"].contains("GWT:"));
+
+        small_model.total_w = 10_000;
+        let capped_bytes = export_pptx(&small_model);
+        let capped_parts = validate_pptx_package(&capped_bytes);
+        assert!(capped_parts["ppt/presentation.xml"].contains("cx=\"45720000\""));
     }
 }

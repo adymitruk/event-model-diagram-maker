@@ -42,10 +42,10 @@ use emd_core::parse_history_json;
 use emd_core::{
     AnalysisReport, BitSet, BoardEvent, BoardSearchMatch, BoardState, Card, Collection,
     EventHistory, EventLog, GwtCard, Prop, PropGraph, RmoReplayIndex, SearchMatchKind, UbaGapMode,
-    WireNode, analyze_board, analyze_property_rename, describe_event, events_to_json,
-    export_drawio_xml, export_excalidraw_clipboard_json, export_lucid_clipboard_html,
-    export_lucid_zip, export_mermaid, export_miro_csv, export_miro_tsv, export_svg,
-    history_to_v2_json, render_standalone_html, render_state_to_board_html, same_title_instances,
+    WireNode, analyze_board, analyze_property_rename, build_export_model, describe_event,
+    events_to_json, export_drawio_xml, export_excalidraw_clipboard_json,
+    export_lucid_clipboard_html, export_lucid_zip, export_mermaid, export_miro_csv,
+    export_miro_tsv, export_pptx, export_svg, history_to_v2_json, render_standalone_html, render_state_to_board_html, same_title_instances,
     search_board_state, state_to_emd_markdown,
 };
 use emd_layout::{BoardLayout, ConnectorBand, LayoutConfig, Rect};
@@ -2449,6 +2449,7 @@ impl EmdBoardView {
                 "miro.csv" => "text/csv;charset=utf-8",
                 "mmd" => "text/plain;charset=utf-8",
                 "lucid" => "application/zip",
+                "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                 _ => "application/octet-stream",
             };
             self.export_toast = match crate::web_io::trigger_download(&filename, mime, bytes) {
@@ -2516,6 +2517,20 @@ impl EmdBoardView {
             ExportAction::SaveSvg => {
                 let svg = export_svg(&self.state);
                 self.save_export_bytes("svg", svg.as_bytes());
+            }
+            ExportAction::SavePptx => {
+                let model = build_export_model(&self.state);
+                let bytes = export_pptx(&model);
+                self.save_export_bytes("pptx", &bytes);
+                if self
+                    .export_toast
+                    .as_ref()
+                    .is_none_or(|t| !t.starts_with("Save failed") && !t.starts_with("Download failed"))
+                {
+                    self.export_toast = Some(
+                        "Exported .pptx — open in Google Slides and copy/paste into Google Drawings for editable native shapes.".to_string(),
+                    );
+                }
             }
         }
         cx.notify();

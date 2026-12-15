@@ -16,9 +16,10 @@ pub use events::{
     BoardEvent, Collection, GwtCard, Prop, StoredEvent, TableCell, WireNode, describe_event,
 };
 pub use export::{
-    export_drawio_xml, export_excalidraw_clipboard_json, export_lucid_clipboard_html,
-    export_lucid_standard_json, export_lucid_zip, export_mermaid, export_miro_csv, export_miro_tsv,
-    export_svg,
+    ExportCard, ExportFlow, ExportGwt, ExportLane, ExportMap, ExportModel, ExportWfl,
+    build_export_model, export_drawio_xml, export_excalidraw_clipboard_json,
+    export_lucid_clipboard_html, export_lucid_standard_json, export_lucid_zip, export_mermaid,
+    export_miro_csv, export_miro_tsv, export_pptx, export_svg,
 };
 pub use history::{EventHistory, HistoryHead};
 pub use html::{render_standalone_html, render_state_to_board_html};
