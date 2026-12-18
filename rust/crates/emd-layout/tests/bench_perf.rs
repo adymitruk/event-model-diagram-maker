@@ -949,3 +949,162 @@ fn scrubbing_incomplete_slices_produces_zero_dangling_connectors() {
         "no lower dangling VShafts when either COM or LBA card is absent"
     );
 }
+
+#[test]
+fn rmo_scrubber_tape_width_tracks_events_not_wide_rmo_tables() {
+    use emd_core::{Collection, events::CollectionCell};
+
+    let wide_table = Collection {
+        caption: "Agenda".into(),
+        show_caption: Some(true),
+        headers: vec![
+            "date".into(),
+            "spanId".into(),
+            "room".into(),
+            "topicId".into(),
+            "title".into(),
+            "kind".into(),
+        ],
+        rows: vec![vec![
+            CollectionCell::Text("2026-06-12".into()),
+            CollectionCell::Text("morning".into()),
+            CollectionCell::Text("Room A".into()),
+            CollectionCell::Text("T-1".into()),
+            CollectionCell::Text("Event Sourcing In Practice".into()),
+            CollectionCell::Text("presentation".into()),
+        ]],
+    };
+    let evs = vec![
+        BoardEvent::BoardTitleSet {
+            title: "Tape Width Test".into(),
+        },
+        BoardEvent::UserAdded {
+            name: "Alex (Organizer)".into(),
+            lane: Some("alex".into()),
+        },
+        BoardEvent::ServiceAdded {
+            name: "Unconference".into(),
+            lane: Some("unconference".into()),
+        },
+        BoardEvent::WorkflowAdded {
+            goal: "Schedule".into(),
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("com".into()),
+            at: Some(1),
+            auto_placeholder: Some(false),
+        },
+        BoardEvent::CardAdded {
+            id: Some("evt-sched".into()),
+            slc: Some(1),
+            band: Some("lba".into()),
+            lane: Some("unconference".into()),
+            kind: Some("evt".into()),
+            title: "Session Scheduled".into(),
+            props: vec![
+                Prop {
+                    name: "sessionId".into(),
+                    value: "S-6".into(),
+                },
+                Prop {
+                    name: "topicId".into(),
+                    value: "T-7".into(),
+                },
+                Prop {
+                    name: "date".into(),
+                    value: "2026-06-13".into(),
+                },
+                Prop {
+                    name: "spanId".into(),
+                    value: "morning".into(),
+                },
+                Prop {
+                    name: "room".into(),
+                    value: "Room B".into(),
+                },
+            ],
+            collections: Vec::new(),
+            wire: None,
+            emd_gwt_id: None,
+        },
+        BoardEvent::SliceAdded {
+            wfl_index: Some(0),
+            slice_type: Some("rmo".into()),
+            at: Some(2),
+            auto_placeholder: Some(false),
+        },
+        BoardEvent::CardAdded {
+            id: Some("rmo-agenda".into()),
+            slc: Some(2),
+            band: Some("mba".into()),
+            lane: Some(String::new()),
+            kind: Some("rmo".into()),
+            title: "Agenda".into(),
+            props: Vec::new(),
+            collections: vec![wide_table.clone()],
+            wire: None,
+            emd_gwt_id: Some("emd-gwt-rmo-agenda".into()),
+        },
+        BoardEvent::JoinAdded {
+            from_id: "evt-sched".into(),
+            to_id: "rmo-agenda".into(),
+        },
+        BoardEvent::GwtTimelineAdded {
+            slc: Some(2),
+            id: Some("emd-gwt-rmo-agenda".into()),
+            is_emd: true,
+            rmo_id: Some("rmo-agenda".into()),
+            cards: vec![
+                GwtCard {
+                    kind: "rmo".into(),
+                    title: "Agenda".into(),
+                    props: Vec::new(),
+                    collections: Vec::new(),
+                },
+                GwtCard {
+                    kind: "evt".into(),
+                    title: "Session Scheduled".into(),
+                    props: vec![
+                        Prop {
+                            name: "sessionId".into(),
+                            value: "S-6".into(),
+                        },
+                        Prop {
+                            name: "room".into(),
+                            value: "Room B".into(),
+                        },
+                    ],
+                    collections: Vec::new(),
+                },
+                GwtCard {
+                    kind: "rmo".into(),
+                    title: "Agenda".into(),
+                    props: Vec::new(),
+                    collections: vec![wide_table],
+                },
+            ],
+        },
+    ];
+
+    let st = BoardState::project_events(&evs);
+    let replay = RmoReplayIndex::build(&st);
+    let layout = BoardLayout::compute(&st, &replay, &LayoutConfig::default());
+    let rmo_idx = *st.card_by_id.get("rmo-agenda").unwrap();
+    let tape = layout.rmo_tapes.get(&rmo_idx).expect("expected RMO tape");
+    assert!(
+        layout.card_rects[rmo_idx].w > 400.0,
+        "RMO Agenda table itself stays wide: got {}",
+        layout.card_rects[rmo_idx].w
+    );
+    assert!(
+        tape.tape_w <= 288.0,
+        "RMO scrubber tape_w must stay compact (<= 288px at 1x scale), got {}",
+        tape.tape_w
+    );
+    assert!(
+        tape.tape_w <= 230.0,
+        "Short Session Scheduled events should keep tape compact (~214px), got {}",
+        tape.tape_w
+    );
+}

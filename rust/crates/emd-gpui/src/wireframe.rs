@@ -307,6 +307,16 @@ where
 
 /// Renders a Balsamiq-style screen wireframe tree using bundled Patrick Hand type.
 pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
+    let base_font = (13.0 * scale).clamp(9.0, 22.0);
+    div()
+        .font_family("Patrick Hand")
+        .text_color(wire_ink())
+        .text_size(px(base_font))
+        .child(render_wireframe_inner(node, scale))
+        .into_any_element()
+}
+
+fn render_wireframe_inner(node: &WireNode, scale: f32) -> AnyElement {
     let ink = wire_ink();
     let base_font = (13.0 * scale).clamp(9.0, 22.0);
     let sm_font = (11.5 * scale).clamp(8.0, 19.0);
@@ -319,15 +329,21 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
             .font_family("Patrick Hand")
             .text_color(ink)
             .text_size(px(base_font))
-            .children(children.iter().map(|ch| render_wireframe(ch, scale)))
+            .children(children.iter().map(|ch| render_wireframe_inner(ch, scale)))
             .into_any_element(),
 
         WireNode::Row { align, children } => {
-            let mut row = div().flex().flex_row().flex_wrap().items_center().gap(px(5.0 * scale));
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(5.0 * scale))
+                .text_color(ink);
             if align == "end" {
                 row = row.justify_end();
             }
-            row.children(children.iter().map(|ch| render_wireframe(ch, scale)))
+            row.children(children.iter().map(|ch| render_wireframe_inner(ch, scale)))
                 .into_any_element()
         }
 
@@ -342,6 +358,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                 .border_color(if is_area { text_muted() } else { wire_ink() })
                 .rounded(px(4.0 * scale))
                 .bg(scr_bg())
+                .text_color(ink)
                 .child(
                     div()
                         .text_size(px(sm_font))
@@ -349,7 +366,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                         .text_color(ink)
                         .child(legend.clone()),
                 )
-                .children(children.iter().map(|ch| render_wireframe(ch, scale)))
+                .children(children.iter().map(|ch| render_wireframe_inner(ch, scale)))
                 .into_any_element()
         }
 
@@ -370,7 +387,12 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
             if !caption.is_empty() {
                 row = row.child(div().text_size(px(sm_font)).text_color(ink).child(caption.clone()));
             }
-            let mut val = div().px(px(3.0)).rounded(px(3.0)).text_size(px(sm_font)).child(text.clone());
+            let mut val = div()
+                .px(px(3.0))
+                .rounded(px(3.0))
+                .text_size(px(sm_font))
+                .text_color(ink)
+                .child(text.clone());
             if let Some(bg) = data_fill(data_class) {
                 val = val.bg(bg);
             }
@@ -391,7 +413,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
         } => {
             let mut wrap = div().flex().flex_col().gap(px(2.0));
             if !caption.is_empty() {
-                wrap = wrap.child(div().text_size(px(sm_font)).child(caption.clone()));
+                wrap = wrap.child(div().text_size(px(sm_font)).text_color(ink).child(caption.clone()));
             }
             let mut box_el = div()
                 .px(px(6.0 * scale))
@@ -401,6 +423,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                 .rounded(px(3.0 * scale))
                 .min_h(px(20.0 * scale))
                 .text_size(px(sm_font))
+                .text_color(ink)
                 .bg(data_fill(data_class).unwrap_or_else(scr_bg))
                 .child(value.clone());
             if value.is_empty() {
@@ -417,7 +440,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
         } => {
             let mut wrap = div().flex().flex_col().gap(px(2.0));
             if !caption.is_empty() {
-                wrap = wrap.child(div().text_size(px(sm_font)).child(caption.clone()));
+                wrap = wrap.child(div().text_size(px(sm_font)).text_color(ink).child(caption.clone()));
             }
             wrap.child(
                 div()
@@ -432,6 +455,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                     .rounded(px(3.0 * scale))
                     .bg(data_fill(data_class).unwrap_or_else(scr_bg))
                     .text_size(px(sm_font))
+                    .text_color(ink)
                     .child(selected.clone())
                     .child("▾"),
             )
@@ -454,7 +478,8 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                 .px(px(4.0))
                 .py(px(1.5))
                 .rounded(px(3.0))
-                .text_size(px(sm_font));
+                .text_size(px(sm_font))
+                .text_color(ink);
             if let Some(bg) = data_fill(data_class) {
                 pill = pill.bg(bg);
             }
@@ -464,7 +489,12 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
         WireNode::Span {
             text, data_class, ..
         } => {
-            let mut sp = div().px(px(2.0)).rounded(px(2.0)).text_size(px(sm_font)).child(text.clone());
+            let mut sp = div()
+                .px(px(2.0))
+                .rounded(px(2.0))
+                .text_size(px(sm_font))
+                .text_color(ink)
+                .child(text.clone());
             if let Some(bg) = data_fill(data_class) {
                 sp = sp.bg(bg);
             }
@@ -482,6 +512,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
             .bg(data_fill(data_class).unwrap_or_else(wire_btn_bg))
             .text_size(px(sm_font))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            .text_color(ink)
             .child(if text.is_empty() {
                 "Action".to_string()
             } else {
@@ -496,6 +527,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                 .border_1()
                 .border_color(ink)
                 .rounded(px(3.0))
+                .text_color(ink)
                 .overflow_hidden();
 
             if !headers.is_empty() {
@@ -512,6 +544,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                             .py(px(2.0))
                             .text_size(px(sm_font))
                             .font_weight(gpui_kit::FontWeight::BOLD)
+                            .text_color(ink)
                             .child(table_cell_text(h))
                     }));
                 tbl = tbl.child(hdr_row);
@@ -530,6 +563,7 @@ pub fn render_wireframe(node: &WireNode, scale: f32) -> AnyElement {
                             .px(px(4.0))
                             .py(px(2.0))
                             .text_size(px(sm_font))
+                            .text_color(ink)
                             .child(txt);
                         if let Some(bg) = data_fill(table_cell_data_class_str(cell)) {
                             td = td.bg(bg);
@@ -585,7 +619,13 @@ pub fn render_wireframe_interactive<V: Render + 'static>(
         on_hover_prop,
         on_click_prop,
     };
-    render_wire_node_ctx(node, scale, &mut ctx)
+    let base_font = (13.0 * scale).clamp(9.0, 22.0);
+    div()
+        .font_family("Patrick Hand")
+        .text_color(wire_ink())
+        .text_size(px(base_font))
+        .child(render_wire_node_ctx(node, scale, &mut ctx))
+        .into_any_element()
 }
 
 fn render_wire_node_ctx<V: Render + 'static, H, C>(
@@ -623,7 +663,13 @@ where
                 .iter()
                 .map(|ch| render_wire_node_ctx(ch, scale, ctx))
                 .collect();
-            let mut row = div().flex().flex_row().flex_wrap().items_center().gap(px(5.0 * scale));
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(5.0 * scale))
+                .text_color(ink);
             if align == "end" {
                 row = row.justify_end();
             }
@@ -645,6 +691,7 @@ where
                 .border_color(if is_area { text_muted() } else { wire_ink() })
                 .rounded(px(4.0 * scale))
                 .bg(scr_bg())
+                .text_color(ink)
                 .child(
                     div()
                         .text_size(px(sm_font))
@@ -679,6 +726,7 @@ where
                 .px(px(3.0))
                 .rounded(px(3.0))
                 .text_size(px(sm_font))
+                .text_color(ink)
                 .child(text.clone());
             if let Some(bg) = ctx.resolve_fill(data_class, data_prop, text) {
                 val = val.bg(bg);
@@ -703,7 +751,7 @@ where
         } => {
             let mut wrap = div().flex().flex_col().gap(px(2.0));
             if !caption.is_empty() {
-                wrap = wrap.child(div().text_size(px(sm_font)).child(caption.clone()));
+                wrap = wrap.child(div().text_size(px(sm_font)).text_color(ink).child(caption.clone()));
             }
             let prop_name = if !data_prop.trim().is_empty() {
                 data_prop.trim().to_string()
@@ -722,6 +770,7 @@ where
                 .rounded(px(3.0 * scale))
                 .min_h(px(20.0 * scale))
                 .text_size(px(sm_font))
+                .text_color(ink)
                 .bg(ctx
                     .resolve_fill(data_class, &prop_name, value)
                     .unwrap_or_else(scr_bg))
@@ -742,7 +791,7 @@ where
         } => {
             let mut wrap = div().flex().flex_col().gap(px(2.0));
             if !caption.is_empty() {
-                wrap = wrap.child(div().text_size(px(sm_font)).child(caption.clone()));
+                wrap = wrap.child(div().text_size(px(sm_font)).text_color(ink).child(caption.clone()));
             }
             let prop_name = if !data_prop.trim().is_empty() {
                 data_prop.trim().to_string()
@@ -775,6 +824,7 @@ where
                     .resolve_fill(data_class, &prop_name, &val_str)
                     .unwrap_or_else(scr_bg))
                 .text_size(px(sm_font))
+                .text_color(ink)
                 .child(selected.clone())
                 .child("▾");
             let ctrl = ctx.apply_prop(sel, prop_name, val_str);
@@ -806,7 +856,8 @@ where
                 .px(px(4.0))
                 .py(px(1.5))
                 .rounded(px(3.0))
-                .text_size(px(sm_font));
+                .text_size(px(sm_font))
+                .text_color(ink);
             if let Some(bg) = ctx.resolve_fill(data_class, data_prop, &val_str) {
                 pill = pill.bg(bg);
             }
@@ -824,6 +875,7 @@ where
                 .px(px(2.0))
                 .rounded(px(2.0))
                 .text_size(px(sm_font))
+                .text_color(ink)
                 .child(text.clone());
             if let Some(bg) = ctx.resolve_fill(data_class, data_prop, text) {
                 sp = sp.bg(bg);
@@ -847,6 +899,7 @@ where
                 .bg(data_fill(data_class).unwrap_or_else(wire_btn_bg))
                 .text_size(px(sm_font))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(ink)
                 .child(if text.is_empty() {
                     "Action".to_string()
                 } else {
@@ -863,6 +916,7 @@ where
                 .border_1()
                 .border_color(ink)
                 .rounded(px(3.0))
+                .text_color(ink)
                 .overflow_hidden();
 
             if !headers.is_empty() {
@@ -879,6 +933,7 @@ where
                             .py(px(2.0))
                             .text_size(px(sm_font))
                             .font_weight(gpui_kit::FontWeight::BOLD)
+                            .text_color(ink)
                             .child(table_cell_text(h))
                     }));
                 tbl = tbl.child(hdr_row);
@@ -903,6 +958,7 @@ where
                             .px(px(4.0))
                             .py(px(2.0))
                             .text_size(px(sm_font))
+                            .text_color(ink)
                             .child(txt);
                         if let Some(bg) = ctx.resolve_fill(dc, &prop_name, &prop_val) {
                             td = td.bg(bg);

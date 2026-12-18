@@ -813,6 +813,7 @@ pub fn render_editable_wireframe<V: Render + 'static>(
         .flex()
         .flex_col()
         .gap(px(4.0 * scale))
+        .text_color(wire_ink())
         .child(body)
         .child(
             div()
@@ -947,6 +948,7 @@ fn render_wire_node_editable<V: Render + 'static>(
             .flex()
             .flex_col()
             .gap(px(3.5 * scale))
+            .text_color(wire_ink())
             .children(children.iter().enumerate().map(|(i, ch)| {
                 let mut p = path.clone();
                 p.push(i);
@@ -961,6 +963,7 @@ fn render_wire_node_editable<V: Render + 'static>(
             .flex_wrap()
             .items_center()
             .gap(px(4.0 * scale))
+            .text_color(wire_ink())
             .children(children.iter().enumerate().map(|(i, ch)| {
                 let mut p = path.clone();
                 p.push(i);
@@ -995,6 +998,7 @@ fn render_wire_node_editable<V: Render + 'static>(
                 .rounded(px(4.0))
                 .border_1()
                 .border_color(border_subtle())
+                .text_color(wire_ink())
                 .flex()
                 .flex_col()
                 .gap(px(3.0 * scale))

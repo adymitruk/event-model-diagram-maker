@@ -2284,10 +2284,14 @@ pub fn render_ai_drawer<V: Render + 'static>(
             .render_inline(11.0, text_primary(), wfl_blue(), accent_bg_soft())
     } else if state.draft.is_empty() {
         div()
+            .text_color(text_muted())
             .child("Ask or instruct changes to your Event Model… (Enter to send)")
             .into_any_element()
     } else {
-        div().child(state.draft.clone()).into_any_element()
+        div()
+            .text_color(text_primary())
+            .child(state.draft.clone())
+            .into_any_element()
     };
 
     let drawer_w = (viewport_w - 12.0).clamp(260.0, 380.0);
@@ -2614,6 +2618,7 @@ pub fn render_ai_drawer<V: Render + 'static>(
                             .border_color(border_subtle())
                             .bg(surface_elevated())
                             .text_size(px(11.0))
+                            .text_color(text_muted())
                             .child("Ask about workflows, slices, data flow, or Information Correctness. Defaults to local Hermes (http://127.0.0.1:8642/v1) — open Setup for ~/.hermes & Antigravity snippets."),
                     )
                 })

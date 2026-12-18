@@ -48,7 +48,7 @@ use emd_core::{
     export_miro_tsv, export_pptx, export_svg, history_to_v2_json, render_standalone_html, render_state_to_board_html, same_title_instances,
     search_board_state, state_to_emd_markdown,
 };
-use emd_layout::{BoardLayout, ConnectorBand, LayoutConfig, Rect};
+use emd_layout::{BoardLayout, ConnectorBand, LayoutConfig, Rect, estimate_gwt_card_size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
@@ -3416,6 +3416,7 @@ impl EmdBoardView {
             .w(px(rect.w))
             .rounded(px(4.0))
             .bg(body_bg)
+            .text_color(text_primary())
             .border_1()
             .border_color(if is_locked || is_replaying || is_picker_target || is_picker_linked {
                 rgb(0x2563eb)
@@ -3717,12 +3718,16 @@ impl EmdBoardView {
                 div()
                     .px(px(7.0 * s_scale))
                     .py(px(2.5 * s_scale))
-                    .bg(rgb(0xfef3c7))
+                    .bg(map_bg())
                     .border_b_1()
-                    .border_color(rgb(0xf59e0b))
+                    .border_color(if is_dark_mode() {
+                        rgb(0xd97706)
+                    } else {
+                        rgb(0xf59e0b)
+                    })
                     .text_size(px((10.0 * s_scale).clamp(8.5, 13.0)))
                     .font_weight(gpui_kit::FontWeight::BOLD)
-                    .text_color(rgb(0x92400e))
+                    .text_color(map_fg())
                     .child(format!(
                         "⚠ Multi-SVC ({}) — use PRO to cross SVCs",
                         svcs.join(" / ")
@@ -3988,6 +3993,9 @@ impl EmdBoardView {
             );
             card_div = card_div.child(
                 div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .p(px(7.0 * s_scale))
                     .flex()
                     .flex_col()
@@ -4043,6 +4051,9 @@ impl EmdBoardView {
             );
             card_div = card_div.child(
                 div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .p(px(7.0 * s_scale))
                     .flex()
                     .flex_col()
@@ -4593,6 +4604,7 @@ impl EmdBoardView {
                     .w(px(card_w))
                     .rounded(px((9.0 * s_scale).clamp(5.0, 14.0)))
                     .bg(card_bg)
+                    .text_color(text_primary())
                     .border_1()
                     .border_color(if self.analysis.error_cards.contains(lp_idx) && an_on {
                         rgb(0xef4444).into()
@@ -5322,17 +5334,24 @@ impl EmdBoardView {
                                 ));
                             }
                             let (hdr_bg, body_bg) = card_colors(&gc.kind);
+                            let max_tl_w = (w - 16.0 * s_scale).max(180.0 * s_scale);
+                            let (nat_w, _) = estimate_gwt_card_size(gc, s_scale);
+                            let card_w = nat_w.min(max_tl_w);
                             tl_cards.push(
                                 div()
-                                    .w(px((w - 16.0 * s_scale).max(180.0 * s_scale)))
+                                    .w(px(card_w))
+                                    .min_w(px(0.0))
                                     .rounded(px(4.0))
                                     .border_1()
                                     .border_color(border_subtle())
                                     .bg(body_bg)
+                                    .text_color(text_primary())
                                     .shadow_sm()
                                     .overflow_hidden()
                                     .child(
                                         div()
+                                            .min_w(px(0.0))
+                                            .overflow_hidden()
                                             .px(px(8.0 * s_scale))
                                             .py(px(4.5 * s_scale))
                                             .bg(hdr_bg)
@@ -5344,6 +5363,9 @@ impl EmdBoardView {
                                     .when(!gc.props.is_empty() || !gc.collections.is_empty(), |d| {
                                         d.child(
                                             div()
+                                                .w_full()
+                                                .min_w(px(0.0))
+                                                .overflow_hidden()
                                                 .p(px(6.0 * s_scale))
                                                 .flex()
                                                 .flex_col()
@@ -6017,6 +6039,7 @@ impl EmdBoardView {
             .flex_shrink(0.0)
             .px(px(if narrow { 4.0 } else { 8.0 }))
             .bg(surface_bg())
+            .text_color(text_primary())
             .border_b_1()
             .border_color(border_subtle())
             .shadow_sm()
@@ -6787,9 +6810,16 @@ impl EmdBoardView {
                 },
             );
             out.push(
-                deferred(div().absolute().right(px(12.0)).top(px(10.0)).child(bar))
-                    .with_priority(22)
-                    .into_any_element(),
+                deferred(
+                    div()
+                        .absolute()
+                        .right(px(12.0))
+                        .top(px(10.0))
+                        .text_color(text_primary())
+                        .child(bar),
+                )
+                .with_priority(22)
+                .into_any_element(),
             );
         }
 
@@ -6806,6 +6836,7 @@ impl EmdBoardView {
                 .border_1()
                 .border_color(border_subtle())
                 .bg(surface_chrome())
+                .text_color(text_primary())
                 .shadow_md()
                 .flex()
                 .flex_row()
@@ -6893,6 +6924,7 @@ impl EmdBoardView {
                     .border_1()
                     .border_color(border_subtle())
                     .bg(surface_chrome())
+                    .text_color(text_primary())
                     .shadow_sm()
                     .flex()
                     .flex_col()
@@ -7802,6 +7834,7 @@ impl EmdBoardView {
             .border_1()
             .border_color(border_subtle())
             .bg(surface_chrome())
+            .text_color(text_primary())
             .shadow_sm()
             .flex()
             .flex_row()
@@ -8738,6 +8771,7 @@ impl Render for EmdBoardView {
                                         .bg(surface_muted())
                                         .text_size(px(11.0))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .text_color(text_primary())
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             MouseButton::Left,
@@ -8773,6 +8807,7 @@ impl Render for EmdBoardView {
             .flex_col()
             .overflow_hidden()
             .bg(board_bg())
+            .text_color(text_primary())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
                 let win_x = f32::from(ev.position.x);
                 let win_y = f32::from(ev.position.y);

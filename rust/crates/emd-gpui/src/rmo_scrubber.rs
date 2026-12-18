@@ -220,6 +220,9 @@ where
                     .is_some_and(|set| set.contains(&(card_idx, p_name.clone(), p_val.clone())));
                 let mut row = div()
                     .id(("prop-row", card_idx * 4096 + pi))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .flex()
                     .flex_row()
                     .justify_between()
@@ -237,6 +240,7 @@ where
                     .when(trace_active && !is_hot, |d| d.opacity(0.35))
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_color(if is_err {
                                 gpui_kit::hsla(0.0, 0.78, 0.52, 1.0)
                             } else {
@@ -246,6 +250,10 @@ where
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .text_right()
                             .font_weight(gpui_kit::FontWeight::BOLD)
                             .text_color(if is_err {
                                 gpui_kit::hsla(0.0, 0.78, 0.52, 1.0)
@@ -279,7 +287,13 @@ where
                 row.into_any_element()
             })
             .collect();
-        let props_col = div().flex().flex_col().gap(px(2.0 * scale)).children(row_elems);
+        let props_col = div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0 * scale))
+            .children(row_elems);
         nodes.push(props_col.into_any_element());
     }
 
@@ -500,7 +514,9 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
     let arrow_h = (15.0 * s).clamp(11.0, 22.0);
     let arrow_gap = (5.0 * s).clamp(3.0, 8.0);
     let arrow_space = arrow_w + arrow_gap;
-    let tape_w = tape.tape_w.clamp(190.0 * s, (viewport_w * 0.44).max(200.0));
+    let max_tape_w = (288.0 * s).min((viewport_w * 0.44).max(170.0));
+    let min_tape_w = (190.0 * s).min(max_tape_w);
+    let tape_w = tape.tape_w.clamp(min_tape_w, max_tape_w);
 
     // Match web positionReplayOverlay(): prefer left of RMO; flip to right if < 8px room.
     let prefer_left = card_screen_rect.x - tape_w - arrow_space - gap_px;
@@ -585,6 +601,7 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
         } else if let Some(ev) = &step.evt_card {
             div()
                 .w_full()
+                .min_w(px(0.0))
                 .min_h(px(row_min_h))
                 .rounded(px(6.0))
                 .border_1()
@@ -595,6 +612,8 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
                 .flex_col()
                 .child(
                     div()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
                         .px(px(8.0 * s))
                         .py(px(4.5 * s))
                         .bg(evt_hdr())
@@ -606,6 +625,9 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
                 .when(!ev.props.is_empty() || !ev.collections.is_empty(), |d| {
                     d.child(
                         div()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
                             .p(px(6.0 * s))
                             .flex()
                             .flex_col()
@@ -615,7 +637,10 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
                 })
                 .into_any_element()
         } else {
-            div().child(format!("Step {idx}")).into_any_element()
+            div()
+                .text_color(text_primary())
+                .child(format!("Step {idx}"))
+                .into_any_element()
         };
 
         let origin_ref = tape_origin_y.clone();
@@ -643,6 +668,8 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
                 .id(("rmo-step", idx))
                 .relative()
                 .w_full()
+                .min_w(px(0.0))
+                .overflow_hidden()
                 .rounded(px(4.0))
                 .p(px(2.0 * s))
                 .opacity(opacity)
@@ -665,8 +692,10 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
         .left(px(tape_x))
         .top(px(-replay.scroll_y))
         .w(px(tape_w))
+        .overflow_hidden()
         .p(px(5.0 * s))
         .bg(surface_bg())
+        .text_color(text_primary())
         .border_1()
         .border_color(popover_border())
         .rounded(px(6.0))
@@ -740,6 +769,7 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
             .left(px(outer_x))
             .top(px(anchor_y))
             .w(px(tape_w + arrow_space))
+            .text_color(text_primary())
             .child(tape_col)
             .child(pin_arrow),
     )

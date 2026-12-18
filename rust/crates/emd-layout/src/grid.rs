@@ -259,17 +259,31 @@ fn estimate_card_box(
         collections_h += 10.0 * scale;
     }
 
+    let max_w_cap = if collections.is_empty() {
+        288.0 * scale
+    } else {
+        720.0 * scale
+    };
     let w = min_w
         .max(title_w)
         .max(prop_w)
         .max(max_table_w)
-        .min(720.0 * scale);
-    let props_h = props.len() as f32 * 20.0 * scale;
+        .min(max_w_cap);
+    let props_h: f32 = props
+        .iter()
+        .map(|p| {
+            let name_w = (p.name.chars().count() as f32 * 7.2 + 16.0) * scale;
+            let avail_val_w = (w - 22.0 * scale - name_w).max(60.0 * scale);
+            let val_chars = p.value.chars().count().max(1) as f32;
+            let lines = ((val_chars * 7.4 * scale) / avail_val_w).ceil().max(1.0);
+            (lines * 16.0 + 4.0) * scale
+        })
+        .sum();
     let h = (38.0 * scale + props_h + collections_h + 16.0 * scale).max(60.0 * scale);
     (w, h)
 }
 
-fn estimate_gwt_card_size(c: &GwtCard, scale: f32) -> (f32, f32) {
+pub fn estimate_gwt_card_size(c: &GwtCard, scale: f32) -> (f32, f32) {
     estimate_card_box(&c.title, &c.props, &c.collections, scale)
 }
 
@@ -858,10 +872,15 @@ impl BoardLayout {
         for (&rmo_idx, family) in &replay_index.by_rmo_card_idx {
             let mut max_w = card_rects[rmo_idx].w.max(240.0 * s_scale);
             let mut max_h = card_rects[rmo_idx].h.max(96.0 * s_scale);
+            let mut evt_max_w = 200.0 * s_scale;
             for st in &family.steps {
                 let (sw, sh) = estimate_gwt_card_size(&st.rmo_snapshot, s_scale);
                 max_w = max_w.max(sw);
                 max_h = max_h.max(sh);
+                if let Some(ev) = &st.evt_card {
+                    let (ew, _) = estimate_gwt_card_size(ev, s_scale);
+                    evt_max_w = evt_max_w.max(ew);
+                }
             }
 
             let mut step_offsets = Vec::with_capacity(family.steps.len());
@@ -888,6 +907,9 @@ impl BoardLayout {
                 row_heights.push(full_row_h);
                 acc_y += full_row_h + gap;
             }
+            // Match HTML `.emd-rmo-replay` (`width: max-content; max-width: min(18rem * scale, 44vw)`):
+            // size the tape from its event cards (not the wide RMO snapshot table) and cap at 288px * scale.
+            let tape_w = (evt_max_w + 14.0 * s_scale).clamp(214.0 * s_scale, 288.0 * s_scale);
             rmo_tapes.insert(
                 rmo_idx,
                 RmoTapeLayout {
@@ -895,7 +917,7 @@ impl BoardLayout {
                     step_offsets,
                     row_heights,
                     total_h: acc_y,
-                    tape_w: (230.0 * s_scale).max(max_w * 0.8),
+                    tape_w,
                     preview_w: max_w.min(460.0 * s_scale),
                     preview_h: max_h.min(520.0 * s_scale),
                 },

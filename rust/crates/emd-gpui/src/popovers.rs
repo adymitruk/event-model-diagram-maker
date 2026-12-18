@@ -152,9 +152,15 @@ pub fn render_clipped_end_cues(
     }
 
     Some(
-        deferred(div().absolute().inset_0().children(chips))
-            .with_priority(24)
-            .into_any_element(),
+        deferred(
+            div()
+                .absolute()
+                .inset_0()
+                .text_color(text_primary())
+                .children(chips),
+        )
+        .with_priority(24)
+        .into_any_element(),
     )
 }
 
@@ -182,6 +188,7 @@ pub fn render_unlock_bar<V: Render + 'static>(
         .border_1()
         .border_color(accent_border_soft())
         .bg(accent_bg())
+        .text_color(text_primary())
         .shadow_sm()
         .overflow_hidden()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
