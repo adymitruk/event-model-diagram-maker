@@ -51,8 +51,8 @@ use emd_core::{
 use emd_layout::{BoardLayout, ConnectorBand, LayoutConfig, Rect, estimate_gwt_card_size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    AnyElement, Bounds, ClipboardItem, CursorStyle, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta, ScrollEvent,
     StatefulInteractiveElement, Styled, UTF16Selection, Window, canvas, deferred, div, hsla, px,
     rgb,
@@ -162,6 +162,28 @@ enum ScrubTrackKind {
     Popover,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollbarAxis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScrollbarDrag {
+    axis: ScrollbarAxis,
+    start_mouse: f32,
+    start_scroll: f32,
+    usable: f32,
+    max_scroll: f32,
+}
+
+#[derive(Clone)]
+enum PendingClickAction {
+    ClearBoardFocus,
+    ToggleLock(FocusTarget),
+    BandClick { upper: bool, pos_x: f32, pos_y: f32 },
+}
+
 #[derive(Clone)]
 struct MergePopoutState {
     join_idxs: Vec<usize>,
@@ -254,6 +276,14 @@ pub struct EmdBoardView {
     last_revealed_end: HashMap<Vec<usize>, usize>,
     panning: bool,
     pan_last: (f32, f32),
+    pan_press: Option<(f32, f32)>,
+    pan_moved: bool,
+    pending_click: Option<PendingClickAction>,
+    space_held: bool,
+    scrollbar_drag: Option<ScrollbarDrag>,
+    h_track_bounds: Rc<Cell<(f32, f32)>>,
+    v_track_bounds: Rc<Cell<(f32, f32)>>,
+    initial_focus_done: bool,
     last_layout_us: u128,
     focus_handle: FocusHandle,
 }
@@ -465,6 +495,14 @@ impl EmdBoardView {
             last_revealed_end: HashMap::new(),
             panning: false,
             pan_last: (0.0, 0.0),
+            pan_press: None,
+            pan_moved: false,
+            pending_click: None,
+            space_held: false,
+            scrollbar_drag: None,
+            h_track_bounds: Rc::new(Cell::new((0.0, 0.0))),
+            v_track_bounds: Rc::new(Cell::new((0.0, 0.0))),
+            initial_focus_done: false,
             last_layout_us,
             focus_handle: cx.focus_handle(),
         }
@@ -653,11 +691,72 @@ impl EmdBoardView {
         cx.notify();
     }
 
-    fn clamp_scroll(&mut self) {
-        let max_x = (self.layout.board_w - self.viewport_w + 120.0).max(0.0);
+    fn stage_viewport_w(&self) -> f32 {
+        if self.modules.is_enabled("ai") && self.ai_chat.open {
+            let drawer_w = (self.viewport_w - 12.0).clamp(260.0, 380.0);
+            (self.viewport_w - drawer_w).max(160.0)
+        } else {
+            self.viewport_w
+        }
+    }
+
+    fn max_scroll(&self) -> (f32, f32) {
+        let max_x = (self.layout.board_w - self.stage_viewport_w() + 120.0).max(0.0);
         let max_y = (self.layout.board_h - self.viewport_h + 120.0).max(0.0);
+        (max_x, max_y)
+    }
+
+    fn clamp_scroll(&mut self) {
+        let (max_x, max_y) = self.max_scroll();
         self.scroll_x = self.scroll_x.clamp(0.0, max_x).round();
         self.scroll_y = self.scroll_y.clamp(0.0, max_y).round();
+    }
+
+    fn arm_pan_or_click(
+        &mut self,
+        pos: (f32, f32),
+        action: Option<PendingClickAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_window_mouse_x = pos.0;
+        self.last_window_mouse_y = pos.1;
+        self.focus_handle.focus(window, cx);
+        self.pan_press = Some(pos);
+        self.pan_last = pos;
+        self.pan_moved = false;
+        self.panning = self.space_held;
+        self.pending_click = if self.space_held { None } else { action };
+        if self.space_held {
+            cx.notify();
+        }
+    }
+
+    fn execute_pending_click(&mut self, action: PendingClickAction, cx: &mut Context<Self>) {
+        match action {
+            PendingClickAction::ClearBoardFocus => {
+                self.lock_target = None;
+                self.lock_instances.clear();
+                self.clear_hover_state();
+                self.hud_tooltip = None;
+                cx.notify();
+            }
+            PendingClickAction::ToggleLock(target) => {
+                self.toggle_lock(target, cx);
+            }
+            PendingClickAction::BandClick {
+                upper,
+                pos_x,
+                pos_y,
+            } => {
+                let band = if upper {
+                    self.layout.upper_band.clone()
+                } else {
+                    self.layout.lower_band.clone()
+                };
+                self.handle_band_click(&band, pos_x, pos_y, cx);
+            }
+        }
     }
 
     fn zoom_at_point(
@@ -3454,21 +3553,23 @@ impl EmdBoardView {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.focus_handle.focus(window, cx);
+                    let pos = (f32::from(ev.position.x), f32::from(ev.position.y));
                     if this.active_replay.is_some() {
+                        this.focus_handle.focus(window, cx);
                         this.active_replay = None;
                         cx.notify();
                         return;
                     }
                     if let Some(tgt_id) = &picker_tgt_click {
+                        this.focus_handle.focus(window, cx);
                         this.toggle_join(cid_for_click.clone(), tgt_id.clone(), cx);
                         return;
                     }
-                    if !this.editing {
-                        this.toggle_lock(FocusTarget::Card { card_idx }, cx);
-                    }
+                    let action = (!this.editing)
+                        .then_some(PendingClickAction::ToggleLock(FocusTarget::Card { card_idx }));
+                    this.arm_pan_or_click(pos, action, window, cx);
                 }),
             );
 
@@ -3858,13 +3959,15 @@ impl EmdBoardView {
                         }
                     },
                     |this, ci, prop, val, window, cx| {
-                        this.focus_handle.focus(window, cx);
-                        this.toggle_lock(
-                            FocusTarget::Prop {
+                        let p = window.mouse_position();
+                        this.arm_pan_or_click(
+                            (f32::from(p.x), f32::from(p.y)),
+                            Some(PendingClickAction::ToggleLock(FocusTarget::Prop {
                                 card_idx: ci,
                                 prop,
                                 value: val,
-                            },
+                            })),
+                            window,
                             cx,
                         );
                     },
@@ -3950,13 +4053,15 @@ impl EmdBoardView {
                         }
                     },
                     |this, ci, prop, val, window, cx| {
-                        this.focus_handle.focus(window, cx);
-                        this.toggle_lock(
-                            FocusTarget::Prop {
+                        let p = window.mouse_position();
+                        this.arm_pan_or_click(
+                            (f32::from(p.x), f32::from(p.y)),
+                            Some(PendingClickAction::ToggleLock(FocusTarget::Prop {
                                 card_idx: ci,
                                 prop,
                                 value: val,
-                            },
+                            })),
+                            window,
                             cx,
                         );
                     },
@@ -4038,13 +4143,15 @@ impl EmdBoardView {
                     }
                 },
                 |this, ci, prop, val, window, cx| {
-                    this.focus_handle.focus(window, cx);
-                    this.toggle_lock(
-                        FocusTarget::Prop {
+                    let p = window.mouse_position();
+                    this.arm_pan_or_click(
+                        (f32::from(p.x), f32::from(p.y)),
+                        Some(PendingClickAction::ToggleLock(FocusTarget::Prop {
                             card_idx: ci,
                             prop,
                             value: val,
-                        },
+                        })),
+                        window,
                         cx,
                     );
                 },
@@ -4381,17 +4488,24 @@ impl EmdBoardView {
                                     }))
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                             cx.stop_propagation();
-                                            this.focus_handle.focus(window, cx);
+                                            let pos = (
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                            );
                                             if this.active_replay.is_some() {
+                                                this.focus_handle.focus(window, cx);
                                                 this.active_replay = None;
                                                 cx.notify();
                                                 return;
                                             }
-                                            if !this.editing {
-                                                this.toggle_lock(FocusTarget::Card { card_idx: c_idx }, cx);
-                                            }
+                                            let action = (!this.editing).then_some(
+                                                PendingClickAction::ToggleLock(FocusTarget::Card {
+                                                    card_idx: c_idx,
+                                                }),
+                                            );
+                                            this.arm_pan_or_click(pos, action, window, cx);
                                         }),
                                     )
                             .child(dock_el)
@@ -4577,13 +4691,15 @@ impl EmdBoardView {
                             }
                         },
                         |this, ci, prop, val, window, cx| {
-                            this.focus_handle.focus(window, cx);
-                            this.toggle_lock(
-                                FocusTarget::Prop {
+                            let p = window.mouse_position();
+                            this.arm_pan_or_click(
+                                (f32::from(p.x), f32::from(p.y)),
+                                Some(PendingClickAction::ToggleLock(FocusTarget::Prop {
                                     card_idx: ci,
                                     prop,
                                     value: val,
-                                },
+                                })),
+                                window,
                                 cx,
                             );
                         },
@@ -4642,18 +4758,29 @@ impl EmdBoardView {
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            this.focus_handle.focus(window, cx);
+                            let pos = (f32::from(ev.position.x), f32::from(ev.position.y));
                             if this.active_replay.is_some() {
+                                this.focus_handle.focus(window, cx);
                                 this.active_replay = None;
                                 cx.notify();
                                 return;
                             }
                             if !this.editing {
-                                this.toggle_lock(FocusTarget::Card { card_idx: lp_idx }, cx);
+                                this.arm_pan_or_click(
+                                    pos,
+                                    Some(PendingClickAction::ToggleLock(FocusTarget::Card {
+                                        card_idx: lp_idx,
+                                    })),
+                                    window,
+                                    cx,
+                                );
                             } else if this.inline_edit.is_some() {
+                                this.focus_handle.focus(window, cx);
                                 this.commit_inline_edit(cx);
+                            } else {
+                                this.arm_pan_or_click(pos, None, window, cx);
                             }
                         }),
                     )
@@ -4784,10 +4911,16 @@ impl EmdBoardView {
                             .when(!self.editing, |d| {
                                 d.cursor_pointer().on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                         cx.stop_propagation();
-                                        this.focus_handle.focus(window, cx);
-                                        this.toggle_lock(FocusTarget::Card { card_idx: lp_idx }, cx);
+                                        this.arm_pan_or_click(
+                                            (f32::from(ev.position.x), f32::from(ev.position.y)),
+                                            Some(PendingClickAction::ToggleLock(
+                                                FocusTarget::Card { card_idx: lp_idx },
+                                            )),
+                                            window,
+                                            cx,
+                                        );
                                     }),
                                 )
                             })
@@ -5082,10 +5215,16 @@ impl EmdBoardView {
                             }))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
-                                    this.focus_handle.focus(window, cx);
-                                    this.toggle_lock(FocusTarget::Map { slc: s }, cx);
+                                    this.arm_pan_or_click(
+                                        (f32::from(ev.position.x), f32::from(ev.position.y)),
+                                        Some(PendingClickAction::ToggleLock(FocusTarget::Map {
+                                            slc: s,
+                                        })),
+                                        window,
+                                        cx,
+                                    );
                                 }),
                             );
                     }
@@ -6828,9 +6967,9 @@ impl EmdBoardView {
             let authoring_bar = div()
                 .absolute()
                 .when(narrow_bar, |d| {
-                    d.left(px(8.0)).right(px(8.0)).bottom(px(56.0)).flex_wrap()
+                    d.left(px(8.0)).right(px(8.0)).bottom(px(62.0)).flex_wrap()
                 })
-                .when(!narrow_bar, |d| d.right(px(12.0)).bottom(px(10.0)))
+                .when(!narrow_bar, |d| d.right(px(18.0)).bottom(px(18.0)))
                 .p(px(5.0))
                 .rounded(px(8.0))
                 .border_1()
@@ -7827,7 +7966,7 @@ impl EmdBoardView {
         let status = div()
             .absolute()
             .left(px(10.0))
-            .bottom(px(10.0))
+            .bottom(px(18.0))
             .px(px(6.0))
             .py(px(4.0))
             .rounded(px(8.0))
@@ -7970,6 +8109,222 @@ impl EmdBoardView {
                 )
             });
         out.push(status.into_any_element());
+
+        let (max_x, max_y) = self.max_scroll();
+        let has_h = max_x > 0.5;
+        let has_v = max_y > 0.5;
+        let stage_w = self.stage_viewport_w();
+
+        if has_h {
+            let right_pad = if has_v { 18.0 } else { 8.0 };
+            let track_w = (stage_w - 8.0 - right_pad).max(48.0);
+            let thumb_w = ((stage_w / (stage_w + max_x)) * track_w).clamp(44.0, track_w);
+            let usable = (track_w - thumb_w).max(1.0);
+            let thumb_x = (self.scroll_x / max_x).clamp(0.0, 1.0) * usable;
+            let active_h = self
+                .scrollbar_drag
+                .is_some_and(|d| d.axis == ScrollbarAxis::Horizontal);
+            let bounds_for_canvas = self.h_track_bounds.clone();
+            let bounds_for_down = self.h_track_bounds.clone();
+            out.push(
+                div()
+                    .id("board-scrollbar-x")
+                    .absolute()
+                    .left(px(8.0))
+                    .right(px(right_pad))
+                    .bottom(px(2.0))
+                    .h(px(12.0))
+                    .rounded(px(99.0))
+                    .bg(if is_dark_mode() {
+                        hsla(0.0, 0.0, 1.0, 0.08)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.07)
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            let (orig_x, measured_w) = bounds_for_down.get();
+                            let sw = this.stage_viewport_w();
+                            let cur_max_x = this.max_scroll().0;
+                            let cur_has_v = this.max_scroll().1 > 0.5;
+                            let rp = if cur_has_v { 18.0 } else { 8.0 };
+                            let fallback_tw = (sw - 8.0 - rp).max(48.0);
+                            let orig = if measured_w > 20.0 { orig_x } else { 8.0 };
+                            let tw = if measured_w > 20.0 {
+                                measured_w
+                            } else {
+                                fallback_tw
+                            };
+                            let tw_thumb =
+                                ((sw / (sw + cur_max_x.max(1.0))) * tw).clamp(44.0, tw);
+                            let tw_usable = (tw - tw_thumb).max(1.0);
+                            let cur_thumb_x = if cur_max_x > 0.0 {
+                                (this.scroll_x / cur_max_x).clamp(0.0, 1.0) * tw_usable
+                            } else {
+                                0.0
+                            };
+                            let mx = f32::from(ev.position.x);
+                            let local_x = mx - orig;
+                            if local_x < cur_thumb_x || local_x > cur_thumb_x + tw_thumb {
+                                this.scroll_x = ((local_x - tw_thumb * 0.5) / tw_usable)
+                                    .clamp(0.0, 1.0)
+                                    * cur_max_x;
+                                this.clamp_scroll();
+                            }
+                            this.scrollbar_drag = Some(ScrollbarDrag {
+                                axis: ScrollbarAxis::Horizontal,
+                                start_mouse: mx,
+                                start_scroll: this.scroll_x,
+                                usable: tw_usable,
+                                max_scroll: cur_max_x,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(thumb_x))
+                            .top(px(2.0))
+                            .w(px(thumb_w))
+                            .h(px(8.0))
+                            .rounded(px(99.0))
+                            .bg(if active_h {
+                                accent_border()
+                            } else if is_dark_mode() {
+                                hsla(0.0, 0.0, 1.0, 0.36)
+                            } else {
+                                hsla(0.0, 0.0, 0.0, 0.32)
+                            }),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds: Bounds<Pixels>, _window, _cx| {
+                                bounds_for_canvas.set((
+                                    f32::from(bounds.origin.x),
+                                    f32::from(bounds.size.width),
+                                ));
+                            },
+                            move |_bounds, _, _window, _cx| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if has_v {
+            let top_pad = self.layout.config.wfl_h + 4.0;
+            let bottom_pad = if has_h { 18.0 } else { 8.0 };
+            let track_h = (self.viewport_h - top_pad - bottom_pad).max(48.0);
+            let thumb_h = ((self.viewport_h / (self.viewport_h + max_y)) * track_h)
+                .clamp(44.0, track_h);
+            let usable = (track_h - thumb_h).max(1.0);
+            let thumb_y = (self.scroll_y / max_y).clamp(0.0, 1.0) * usable;
+            let active_v = self
+                .scrollbar_drag
+                .is_some_and(|d| d.axis == ScrollbarAxis::Vertical);
+            let bounds_for_canvas = self.v_track_bounds.clone();
+            let bounds_for_down = self.v_track_bounds.clone();
+            out.push(
+                div()
+                    .id("board-scrollbar-y")
+                    .absolute()
+                    .right(px(2.0))
+                    .top(px(top_pad))
+                    .bottom(px(bottom_pad))
+                    .w(px(12.0))
+                    .rounded(px(99.0))
+                    .bg(if is_dark_mode() {
+                        hsla(0.0, 0.0, 1.0, 0.08)
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.07)
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_handle.focus(window, cx);
+                            let (orig_y, measured_h) = bounds_for_down.get();
+                            let vh = this.viewport_h;
+                            let cur_max_y = this.max_scroll().1;
+                            let cur_has_h = this.max_scroll().0 > 0.5;
+                            let tp = this.layout.config.wfl_h + 4.0;
+                            let bp = if cur_has_h { 18.0 } else { 8.0 };
+                            let fallback_th = (vh - tp - bp).max(48.0);
+                            let orig = if measured_h > 20.0 {
+                                orig_y
+                            } else {
+                                this.header_offset_y() + tp
+                            };
+                            let th = if measured_h > 20.0 {
+                                measured_h
+                            } else {
+                                fallback_th
+                            };
+                            let th_thumb =
+                                ((vh / (vh + cur_max_y.max(1.0))) * th).clamp(44.0, th);
+                            let th_usable = (th - th_thumb).max(1.0);
+                            let cur_thumb_y = if cur_max_y > 0.0 {
+                                (this.scroll_y / cur_max_y).clamp(0.0, 1.0) * th_usable
+                            } else {
+                                0.0
+                            };
+                            let my = f32::from(ev.position.y);
+                            let local_y = my - orig;
+                            if local_y < cur_thumb_y || local_y > cur_thumb_y + th_thumb {
+                                this.scroll_y = ((local_y - th_thumb * 0.5) / th_usable)
+                                    .clamp(0.0, 1.0)
+                                    * cur_max_y;
+                                this.clamp_scroll();
+                            }
+                            this.scrollbar_drag = Some(ScrollbarDrag {
+                                axis: ScrollbarAxis::Vertical,
+                                start_mouse: my,
+                                start_scroll: this.scroll_y,
+                                usable: th_usable,
+                                max_scroll: cur_max_y,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(2.0))
+                            .top(px(thumb_y))
+                            .w(px(8.0))
+                            .h(px(thumb_h))
+                            .rounded(px(99.0))
+                            .bg(if active_v {
+                                accent_border()
+                            } else if is_dark_mode() {
+                                hsla(0.0, 0.0, 1.0, 0.36)
+                            } else {
+                                hsla(0.0, 0.0, 0.0, 0.32)
+                            }),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds: Bounds<Pixels>, _window, _cx| {
+                                bounds_for_canvas.set((
+                                    f32::from(bounds.origin.y),
+                                    f32::from(bounds.size.height),
+                                ));
+                            },
+                            move |_bounds, _, _window, _cx| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .into_any_element(),
+            );
+        }
 
         if let Some(tip) = &self.hud_tooltip {
             let tip_x = (self.last_window_mouse_x - 24.0)
@@ -8224,6 +8579,10 @@ impl Render for EmdBoardView {
         let vp = window.viewport_size();
         self.viewport_w = f32::from(vp.width).max(320.0);
         self.viewport_h = (f32::from(vp.height) - self.header_offset_y()).max(200.0);
+        if !self.initial_focus_done {
+            self.initial_focus_done = true;
+            self.focus_handle.focus(window, cx);
+        }
         self.clamp_scroll();
 
         let wants_ime = self.inline_edit.is_some()
@@ -8325,9 +8684,16 @@ impl Render for EmdBoardView {
                             && this.layout.upper_band.hit_test(board_x, board_y, tol).is_some()
                         {
                             cx.stop_propagation();
-                            this.focus_handle.focus(window, cx);
-                            let band = this.layout.upper_band.clone();
-                            this.handle_band_click(&band, pos_x, pos_y, cx);
+                            this.arm_pan_or_click(
+                                (f32::from(ev.position.x), f32::from(ev.position.y)),
+                                Some(PendingClickAction::BandClick {
+                                    upper: true,
+                                    pos_x,
+                                    pos_y,
+                                }),
+                                window,
+                                cx,
+                            );
                         }
                     }),
                 )
@@ -8382,9 +8748,16 @@ impl Render for EmdBoardView {
                             && this.layout.lower_band.hit_test(board_x, board_y, tol).is_some()
                         {
                             cx.stop_propagation();
-                            this.focus_handle.focus(window, cx);
-                            let band = this.layout.lower_band.clone();
-                            this.handle_band_click(&band, pos_x, pos_y, cx);
+                            this.arm_pan_or_click(
+                                (f32::from(ev.position.x), f32::from(ev.position.y)),
+                                Some(PendingClickAction::BandClick {
+                                    upper: false,
+                                    pos_x,
+                                    pos_y,
+                                }),
+                                window,
+                                cx,
+                            );
                         }
                     }),
                 )
@@ -8850,6 +9223,39 @@ impl Render for EmdBoardView {
                     this.ast_state.sel_head = Some(pos);
                     cx.notify();
                 }
+                if ev.pressed_button.is_none()
+                    && (this.panning || this.pan_press.is_some() || this.scrollbar_drag.is_some())
+                {
+                    this.panning = false;
+                    this.pan_press = None;
+                    this.pan_moved = false;
+                    this.pending_click = None;
+                    this.scrollbar_drag = None;
+                    cx.notify();
+                }
+                if let Some(sd) = this.scrollbar_drag {
+                    let delta_px = match sd.axis {
+                        ScrollbarAxis::Horizontal => win_x - sd.start_mouse,
+                        ScrollbarAxis::Vertical => win_y - sd.start_mouse,
+                    };
+                    let next = sd.start_scroll + (delta_px / sd.usable.max(1.0)) * sd.max_scroll;
+                    match sd.axis {
+                        ScrollbarAxis::Horizontal => this.scroll_x = next,
+                        ScrollbarAxis::Vertical => this.scroll_y = next,
+                    }
+                    this.clamp_scroll();
+                    cx.notify();
+                    return;
+                }
+                if !this.panning
+                    && let Some((sx, sy)) = this.pan_press
+                    && (win_x - sx).hypot(win_y - sy) > 4.0
+                {
+                    this.panning = true;
+                    this.pan_moved = true;
+                    this.pending_click = None;
+                    this.pan_last = (sx, sy);
+                }
                 if this.panning {
                     let dx = this.pan_last.0 - win_x;
                     let dy = this.pan_last.1 - win_y;
@@ -8883,23 +9289,64 @@ impl Render for EmdBoardView {
                     cx.stop_propagation();
                     this.focus_handle.focus(window, cx);
                     this.panning = true;
+                    this.pan_press = None;
+                    this.pan_moved = true;
+                    this.pending_click = None;
                     this.pan_last = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.focus_handle.focus(window, cx);
+                    this.panning = true;
+                    this.pan_press = None;
+                    this.pan_moved = true;
+                    this.pending_click = None;
+                    this.pan_last = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Middle,
-                cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
                     this.panning = false;
+                    this.pan_press = None;
+                    this.pan_moved = false;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    this.panning = false;
+                    this.pan_press = None;
+                    this.pan_moved = false;
+                    cx.notify();
                 }),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
                     this.history_dragging = None;
-                    this.panning = false;
+                    this.scrollbar_drag = None;
                     this.ast_state.selecting = false;
                     if let Some(ar) = &mut this.active_replay {
                         ar.dragging = false;
+                    }
+                    let pending = this.pending_click.take();
+                    let was_drag = this.pan_moved || this.panning;
+                    this.panning = false;
+                    this.pan_press = None;
+                    this.pan_moved = false;
+                    if !was_drag
+                        && let Some(action) = pending
+                    {
+                        this.execute_pending_click(action, cx);
+                    } else if was_drag {
+                        cx.notify();
                     }
                 }),
             )
@@ -8909,15 +9356,27 @@ impl Render for EmdBoardView {
                     ScrollDelta::Lines(l) => (-l.x * 48.0, -l.y * 48.0),
                 };
                 if ev.modifiers.control {
-                    let zoom = if dy < 0.0 { 0.08 } else { -0.08 };
-                    this.config.scale = (this.config.scale + zoom).clamp(0.2, 3.0);
-                    this.recompute_layout();
+                    let factor = if dy < 0.0 { 1.08 } else { 1.0 / 1.08 };
+                    let next = (this.config.scale * factor).clamp(0.2, 3.0);
+                    this.zoom_at_point(
+                        next,
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                        0.0,
+                        0.0,
+                    );
                 } else if ev.modifiers.shift {
-                    this.scroll_x += dy;
+                    let horiz = if dy.abs() > 0.01 { dy } else { dx };
+                    this.scroll_x += horiz;
                     this.clamp_scroll();
                 } else {
-                    this.scroll_x += dx;
-                    this.scroll_y += dy;
+                    let (max_x, max_y) = this.max_scroll();
+                    if max_y <= 0.5 && max_x > 0.5 && dx.abs() < 0.01 && dy.abs() > 0.01 {
+                        this.scroll_x += dy;
+                    } else {
+                        this.scroll_x += dx;
+                        this.scroll_y += dy;
+                    }
                     this.clamp_scroll();
                 }
                 cx.notify();
@@ -8936,10 +9395,6 @@ impl Render for EmdBoardView {
                     }
                     this.connect_picker_card_id = None;
                     this.history_dragging = None;
-                    this.lock_target = None;
-                    this.lock_instances.clear();
-                    this.clear_hover_state();
-                    this.hud_tooltip = None;
                     this.active_replay = None;
                     this.history_open = false;
                     this.history_list_open = false;
@@ -8959,6 +9414,12 @@ impl Render for EmdBoardView {
                     } else {
                         this.maybe_collapse_header();
                     }
+                    this.arm_pan_or_click(
+                        (win_x, win_y),
+                        Some(PendingClickAction::ClearBoardFocus),
+                        window,
+                        cx,
+                    );
                     cx.notify();
                 }),
             )
@@ -9210,17 +9671,73 @@ impl Render for EmdBoardView {
                     "end" if this.modules.is_enabled("edit") && this.history_open => {
                         this.scrub_to(this.active_log().len(), cx);
                     }
+                    "left" => {
+                        let step = if ev.keystroke.modifiers.shift { 360.0 } else { 120.0 };
+                        this.scroll_x -= step;
+                        this.clamp_scroll();
+                        cx.notify();
+                    }
+                    "right" => {
+                        let step = if ev.keystroke.modifiers.shift { 360.0 } else { 120.0 };
+                        this.scroll_x += step;
+                        this.clamp_scroll();
+                        cx.notify();
+                    }
                     "up" => {
                         if let Some(ar) = &this.active_replay {
                             let next = ar.step_idx.saturating_sub(1);
                             this.seek_replay_step(next, cx);
+                        } else {
+                            let step = if ev.keystroke.modifiers.shift { 360.0 } else { 120.0 };
+                            this.scroll_y -= step;
+                            this.clamp_scroll();
+                            cx.notify();
                         }
                     }
                     "down" => {
                         if let Some(ar) = &this.active_replay {
                             let next = ar.step_idx + 1;
                             this.seek_replay_step(next, cx);
+                        } else {
+                            let step = if ev.keystroke.modifiers.shift { 360.0 } else { 120.0 };
+                            this.scroll_y += step;
+                            this.clamp_scroll();
+                            cx.notify();
                         }
+                    }
+                    "pageup" => {
+                        let max_y = this.max_scroll().1;
+                        if ev.keystroke.modifiers.shift || max_y <= 0.5 {
+                            this.scroll_x -= (this.stage_viewport_w() * 0.8).max(160.0);
+                        } else {
+                            this.scroll_y -= (this.viewport_h * 0.8).max(160.0);
+                        }
+                        this.clamp_scroll();
+                        cx.notify();
+                    }
+                    "pagedown" => {
+                        let max_y = this.max_scroll().1;
+                        if ev.keystroke.modifiers.shift || max_y <= 0.5 {
+                            this.scroll_x += (this.stage_viewport_w() * 0.8).max(160.0);
+                        } else {
+                            this.scroll_y += (this.viewport_h * 0.8).max(160.0);
+                        }
+                        this.clamp_scroll();
+                        cx.notify();
+                    }
+                    "home" => {
+                        this.scroll_x = 0.0;
+                        this.clamp_scroll();
+                        cx.notify();
+                    }
+                    "end" => {
+                        this.scroll_x = this.max_scroll().0;
+                        this.clamp_scroll();
+                        cx.notify();
+                    }
+                    "space" => {
+                        this.space_held = true;
+                        cx.notify();
                     }
                     "z" if this.modules.is_enabled("edit") && ev.keystroke.modifiers.control && !ev.keystroke.modifiers.shift => {
                         this.scrub_to(this.cursor.saturating_sub(1), cx);
@@ -9240,6 +9757,12 @@ impl Render for EmdBoardView {
                     _ => {}
                 }
             }))
+            .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _window, cx| {
+                if ev.keystroke.key.as_str() == "space" {
+                    this.space_held = false;
+                    cx.notify();
+                }
+            }))
             .when(self.header_visible(), |d| d.child(self.render_header_bar(cx)))
             .child(
                 div()
@@ -9257,6 +9780,11 @@ impl Render for EmdBoardView {
                             .h_full()
                             .relative()
                             .overflow_hidden()
+                            .cursor(if self.panning {
+                                CursorStyle::ClosedHand
+                            } else {
+                                CursorStyle::OpenHand
+                            })
                             .children(slice_elements)
                             .children(sticky)
                             .children(stage_hud)

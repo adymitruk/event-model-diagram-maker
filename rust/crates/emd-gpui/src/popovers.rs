@@ -410,7 +410,7 @@ pub fn render_help_popover<V: Render + 'static>(
                     .child("• Hover a connector to reveal off-screen endpoints; click a connector to pan its clipped end into view.")
                     .child("• Click the clock icon on an RMO to scrub its projection step-by-step.")
                     .child("• Optional capabilities live in Settings → Modules; click ? beside any module to see what it does.")
-                    .child("• Scroll to pan · Shift+Scroll for horizontal · Middle-drag to pan · Ctrl+Scroll to zoom · Esc closes."),
+                    .child("• Drag canvas, use scrollbars, arrow keys, or Scroll / Shift+Scroll to pan · Ctrl+Scroll to zoom · Esc closes."),
             ),
     )
     .with_priority(22)
