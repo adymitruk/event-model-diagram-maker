@@ -29,7 +29,7 @@ impl Default for LayoutConfig {
     fn default() -> Self {
         Self {
             scale: 1.0,
-            tile: 16.0,
+            tile: 6.0,
             col_min_w: 256.0,
             col_gap: 16.0,
             lane_gutter: 136.0,

@@ -11,7 +11,7 @@
   --lane-label-top: 3.75rem;
   /* Slice column floor — grows with --scale; tracks may still widen for SCR content. */
   --col: calc(16rem * var(--scale));
-  --tile: 16px;
+  --tile: 6px;
   --uba-row-base: 72px;
   --uba-row: calc(var(--uba-row-base, 72px) * var(--scale));
   /* Footprint of an .evt/.com/.rmo card with one prop row — keeps lba-head gap = arrow corridor. */

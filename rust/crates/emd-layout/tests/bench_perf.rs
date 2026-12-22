@@ -512,7 +512,7 @@ fn many_inbound_arrows_never_overflow_rmo_card_at_any_tile_size() {
     let rmo_idx = *st.card_by_id.get("rmo-target").unwrap();
     let replay = RmoReplayIndex::build(&st);
 
-    for tile in [8.0f32, 16.0, 24.0] {
+    for tile in [6.0f32, 8.0, 16.0, 24.0] {
         let cfg = LayoutConfig {
             tile,
             ..LayoutConfig::default()
@@ -671,7 +671,7 @@ fn layout_geometry_is_even_integer_aligned() {
     let replay = RmoReplayIndex::build(&st);
 
     for scale in [0.7f32, 1.0, 1.3] {
-        for tile in [8.0f32, 12.0, 16.0, 24.0] {
+        for tile in [6.0f32, 8.0, 12.0, 16.0, 24.0] {
             let cfg = LayoutConfig {
                 scale,
                 tile,

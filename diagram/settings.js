@@ -49,7 +49,7 @@
     return norm;
   }
   applyTheme(readTheme());
-  const TILE_DEFAULT = 16;
+  const TILE_DEFAULT = 6;
   const TILE_MIN = 4;
   const TILE_MAX = 32;
   const USR_SPACE_DEFAULT = 72;
