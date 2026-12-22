@@ -6,10 +6,10 @@ use crate::ai_chat::{
     spawn_ollama_tags,
 };
 use crate::connectors_view::{
-    HighlightFilter, PortShaft, paint_band_canvas, paint_burger_icon, paint_export_icon,
-    paint_flex_scrub_canvas, paint_pin_icon, paint_ports_gap_fixed, paint_ports_gap_flex,
-    paint_pro_gear_full, paint_pro_gear_half_dock, paint_search_icon, paint_vertical_riser,
-    paint_wfl_arrow,
+    HighlightFilter, PortShaft, paint_band_canvas, paint_branch_icon, paint_burger_icon,
+    paint_export_icon, paint_flex_scrub_canvas, paint_pin_icon, paint_ports_gap_fixed,
+    paint_ports_gap_flex, paint_pro_gear_full, paint_pro_gear_half_dock, paint_search_icon,
+    paint_settings_gear_icon, paint_vertical_riser, paint_wfl_arrow,
 };
 use crate::inline_edit::{
     EditTarget, InlineCardAction, InlineEdit, append_wire_node, apply_wire_slot_edit,
@@ -157,12 +157,6 @@ enum ExportKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScrubTrackKind {
-    Mini,
-    Popover,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScrollbarAxis {
     Horizontal,
     Vertical,
@@ -227,9 +221,8 @@ pub struct EmdBoardView {
     history_open: bool,
     history_list_open: bool,
     history_heads_open: bool,
-    history_dragging: Option<ScrubTrackKind>,
+    history_dragging: bool,
     history_scrub_accum: f32,
-    mini_scrub_bounds: Rc<Cell<(f32, f32)>>,
     pop_scrub_bounds: Rc<Cell<(f32, f32)>>,
     virtual_keyboard_active: bool,
     settings_open: bool,
@@ -446,9 +439,8 @@ impl EmdBoardView {
             history_open: false,
             history_list_open: false,
             history_heads_open: false,
-            history_dragging: None,
+            history_dragging: false,
             history_scrub_accum: 0.0,
-            mini_scrub_bounds: Rc::new(Cell::new((0.0, 0.0))),
             pop_scrub_bounds: Rc::new(Cell::new((0.0, 0.0))),
             virtual_keyboard_active: false,
             settings_open: false,
@@ -554,7 +546,7 @@ impl EmdBoardView {
         self.history_open = false;
         self.history_list_open = false;
         self.history_heads_open = false;
-        self.history_dragging = None;
+        self.history_dragging = false;
         self.settings_open = false;
         self.help_open = false;
         self.ast_open = false;
@@ -813,7 +805,7 @@ impl EmdBoardView {
         }
         self.inline_edit = None;
         self.connect_picker_card_id = None;
-        self.history_dragging = None;
+        self.history_dragging = false;
         self.active_replay = None;
         self.lock_target = None;
         self.lock_instances.clear();
@@ -838,7 +830,7 @@ impl EmdBoardView {
         self.history_list_open = false;
         self.inline_edit = None;
         self.connect_picker_card_id = None;
-        self.history_dragging = None;
+        self.history_dragging = false;
         self.active_replay = None;
         self.lock_target = None;
         self.lock_instances.clear();
@@ -870,7 +862,7 @@ impl EmdBoardView {
         self.history_list_open = false;
         self.inline_edit = None;
         self.connect_picker_card_id = None;
-        self.history_dragging = None;
+        self.history_dragging = false;
         self.active_replay = None;
         self.lock_target = None;
         self.lock_instances.clear();
@@ -1021,116 +1013,9 @@ impl EmdBoardView {
         }
     }
 
-    fn render_scrub_track(
-        &self,
-        id: &'static str,
-        kind: ScrubTrackKind,
-        track_w: f32,
-        bounds_cell: Rc<Cell<(f32, f32)>>,
-        show_ticks: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let max_c = self.active_log().len();
-        let frac = if max_c == 0 {
-            0.0
-        } else {
-            (self.cursor as f32 / max_c as f32).clamp(0.0, 1.0)
-        };
-        let pad = 6.0f32;
-        let usable = (track_w - pad * 2.0).max(1.0);
-        let knob_x = pad + usable * frac;
-        let fill_w = (knob_x - pad).max(0.0);
-        let bounds_for_canvas = bounds_cell.clone();
-        let bounds_for_down = bounds_cell;
-
-        div()
-            .id(id)
-            .relative()
-            .w(px(track_w))
-            .h(px(28.0))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.focus_handle.focus(window, cx);
-                    this.history_dragging = Some(kind);
-                    this.scrub_from_mouse_x(f32::from(ev.position.x), bounds_for_down.get(), cx);
-                }),
-            )
-            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _window, cx| {
-                cx.stop_propagation();
-                this.scrub_track_scroll(ev, usable, cx);
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(pad))
-                    .top(px(11.0))
-                    .w(px(usable))
-                    .h(px(6.0))
-                    .rounded(px(99.0))
-                    .bg(surface_muted()),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(pad))
-                    .top(px(11.0))
-                    .w(px(fill_w))
-                    .h(px(6.0))
-                    .rounded(px(99.0))
-                    .bg(accent_border()),
-            )
-            .when(show_ticks && max_c > 1 && max_c <= 40, |d| {
-                d.children((0..=max_c).map(|step| {
-                    let tx = pad + usable * (step as f32 / max_c as f32);
-                    div()
-                        .absolute()
-                        .left(px(tx - 0.5))
-                        .top(px(19.0))
-                        .w(px(1.0))
-                        .h(px(4.0))
-                        .bg(if step <= self.cursor {
-                            accent_border()
-                        } else {
-                            text_muted()
-                        })
-                }))
-            })
-            .child(
-                div()
-                    .absolute()
-                    .left(px((knob_x - 6.0).clamp(0.0, track_w - 12.0)))
-                    .top(px(5.0))
-                    .w(px(12.0))
-                    .h(px(12.0))
-                    .rounded(px(99.0))
-                    .bg(accent_border())
-                    .border_2()
-                    .border_color(surface_bg())
-                    .shadow_sm(),
-            )
-            .child(
-                canvas(
-                    move |bounds: Bounds<Pixels>, _window, _cx| {
-                        bounds_for_canvas
-                            .set((f32::from(bounds.origin.x), f32::from(bounds.size.width)));
-                    },
-                    move |_bounds, _, _window, _cx| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .into_any_element()
-    }
-
     fn render_flex_scrub_track(
         &self,
         id: &'static str,
-        kind: ScrubTrackKind,
         bounds_cell: Rc<Cell<(f32, f32)>>,
         show_ticks: bool,
         cx: &mut Context<Self>,
@@ -1155,7 +1040,7 @@ impl EmdBoardView {
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     this.focus_handle.focus(window, cx);
-                    this.history_dragging = Some(kind);
+                    this.history_dragging = true;
                     this.scrub_from_mouse_x(f32::from(ev.position.x), bounds_for_down.get(), cx);
                 }),
             )
@@ -2759,7 +2644,7 @@ impl EmdBoardView {
                         self.history_open = false;
                         self.history_list_open = false;
                         self.history_heads_open = false;
-                        self.history_dragging = None;
+                        self.history_dragging = false;
                     }
                     if !self.modules.is_enabled("export") {
                         self.export_open = false;
@@ -5946,7 +5831,7 @@ impl EmdBoardView {
             || self.analyzer_open
             || self.search_open
             || self.module_help_open.is_some()
-            || self.history_dragging.is_some()
+            || self.history_dragging
             || matches!(
                 self.inline_edit.as_ref().map(|e| &e.target),
                 Some(EditTarget::BoardTitle) | Some(EditTarget::HeadName(_))
@@ -6061,8 +5946,28 @@ impl EmdBoardView {
         );
 
         let settings_btn = Self::with_hud_tooltip(
-            Self::toolbar_btn(("hud-settings", 1), "⚙".to_string(), self.settings_open)
-                .px(px(7.0))
+            div()
+                .id("hud-settings")
+                .w(px(30.0))
+                .h(px(28.0))
+                .flex_shrink(0.0)
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if self.settings_open {
+                    wfl_blue()
+                } else {
+                    border_subtle()
+                })
+                .bg(if self.settings_open {
+                    accent_bg()
+                } else {
+                    surface_bg()
+                })
+                .shadow_sm()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -6082,7 +5987,12 @@ impl EmdBoardView {
                         }
                         cx.notify();
                     }),
-                ),
+                )
+                .child(paint_settings_gear_icon(if self.settings_open {
+                    wfl_blue()
+                } else {
+                    text_primary()
+                })),
             "Settings",
             cx,
         );
@@ -6308,14 +6218,14 @@ impl EmdBoardView {
                     .child(
                         div()
                             .flex_shrink(0.0)
-                            .text_size(px(11.0))
-                            .font_weight(gpui_kit::FontWeight::BOLD)
-                            .text_color(if is_fork || self.history_heads_open {
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(paint_branch_icon(if is_fork || self.history_heads_open {
                                 wfl_blue()
                             } else {
                                 text_muted()
-                            })
-                            .child("⎇"),
+                            })),
                     )
                     .child(
                         div()
@@ -6383,7 +6293,6 @@ impl EmdBoardView {
                 )
                 .child(self.render_flex_scrub_track(
                     "hdr-scrub-track",
-                    ScrubTrackKind::Popover,
                     self.pop_scrub_bounds.clone(),
                     true,
                     cx,
@@ -7949,7 +7858,7 @@ impl EmdBoardView {
             );
         }
 
-        // Bottom-left always-visible History Scrubber + telemetry badge
+        // Bottom-left compact zoom & slice badge (history scrubber lives in the top menu only)
         let vis = self.layout.visible_slices(self.scroll_x, self.viewport_w);
         let vis_count = if vis.is_empty() {
             0
@@ -7958,11 +7867,6 @@ impl EmdBoardView {
         };
         let narrow_status = self.viewport_w < 640.0;
         let ultra_narrow_status = self.viewport_w < 480.0;
-        let mini_track_w = if narrow_status {
-            (self.viewport_w - 255.0).clamp(64.0, 120.0)
-        } else {
-            140.0
-        };
         let status = div()
             .absolute()
             .left(px(10.0))
@@ -7980,79 +7884,6 @@ impl EmdBoardView {
             .items_center()
             .gap(px(5.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                btn(("mini-hist-prev", 1), "◀".into(), false)
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.focus_handle.focus(window, cx);
-                            this.scrub_to(this.cursor.saturating_sub(1), cx);
-                        }),
-                    ),
-            )
-            .child(self.render_scrub_track(
-                "mini-scrub-track",
-                ScrubTrackKind::Mini,
-                mini_track_w,
-                self.mini_scrub_bounds.clone(),
-                false,
-                cx,
-            ))
-            .child(
-                btn(("mini-hist-next", 2), "▶".into(), false)
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.focus_handle.focus(window, cx);
-                            this.scrub_to(this.cursor + 1, cx);
-                        }),
-                    ),
-            )
-            .child({
-                let head = self.history.active_head();
-                let mini_lbl = if self.history.heads().len() > 1 {
-                    let hname: String = if head.name.chars().count() > 12 {
-                        let p: String = head.name.chars().take(11).collect();
-                        format!("{p}…")
-                    } else {
-                        head.name.clone()
-                    };
-                    format!("⎇ {hname} · {}/{}", self.cursor, self.active_log().len())
-                } else {
-                    format!("🕒 {}/{}", self.cursor, self.active_log().len())
-                };
-                btn(("mini-hist-toggle", 3), mini_lbl, self.history_open)
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.focus_handle.focus(window, cx);
-                            this.history_open = !this.history_open;
-                            this.history_list_open = false;
-                            this.history_heads_open = false;
-                            if this.history_open {
-                                this.header_open = true;
-                                this.header_opened_by_hover = false;
-                            } else {
-                                this.maybe_collapse_header();
-                            }
-                            this.settings_open = false;
-                            this.help_open = false;
-                            this.ast_open = false;
-                            this.export_open = false;
-                            this.connect_picker_card_id = None;
-                            cx.notify();
-                        }),
-                    )
-            })
             .child(
                 btn(("zoom-out-btn", 4), "−".into(), false)
                     .px(px(6.0))
@@ -8104,7 +7935,7 @@ impl EmdBoardView {
                         .child(if narrow_status {
                             format!("{vis_count}/{}", self.state.slices)
                         } else {
-                            format!("{vis_count}/{} slc · {}µs", self.state.slices, self.last_layout_us)
+                            format!("{vis_count}/{} slc", self.state.slices)
                         }),
                 )
             });
@@ -9265,11 +9096,8 @@ impl Render for EmdBoardView {
                     this.clamp_scroll();
                     cx.notify();
                 }
-                if let Some(kind) = this.history_dragging {
-                    let bounds = match kind {
-                        ScrubTrackKind::Mini => this.mini_scrub_bounds.get(),
-                        ScrubTrackKind::Popover => this.pop_scrub_bounds.get(),
-                    };
+                if this.history_dragging {
+                    let bounds = this.pop_scrub_bounds.get();
                     this.scrub_from_mouse_x(win_x, bounds, cx);
                 }
                 if let Some(ar) = &mut this.active_replay
@@ -9330,7 +9158,7 @@ impl Render for EmdBoardView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _window, cx| {
-                    this.history_dragging = None;
+                    this.history_dragging = false;
                     this.scrollbar_drag = None;
                     this.ast_state.selecting = false;
                     if let Some(ar) = &mut this.active_replay {
@@ -9394,7 +9222,7 @@ impl Render for EmdBoardView {
                         window.dismiss_virtual_keyboard();
                     }
                     this.connect_picker_card_id = None;
-                    this.history_dragging = None;
+                    this.history_dragging = false;
                     this.active_replay = None;
                     this.history_open = false;
                     this.history_list_open = false;
@@ -9640,7 +9468,7 @@ impl Render for EmdBoardView {
                             return;
                         }
                         this.connect_picker_card_id = None;
-                        this.history_dragging = None;
+                        this.history_dragging = false;
                         this.active_replay = None;
                         this.lock_target = None;
                         this.lock_instances.clear();

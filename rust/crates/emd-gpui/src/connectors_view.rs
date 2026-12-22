@@ -865,6 +865,62 @@ fn paint_pro_dock_impl(
     .into_any_element()
 }
 
+/// Paints a crisp 20×20 8-tooth gear icon for the Settings toolbar button.
+pub fn paint_settings_gear_icon(color: Hsla) -> AnyElement {
+    canvas(
+        move |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            for is_left in [true, false] {
+                let poly = build_gear_half_polygon(cx, cy, 21.0, is_left);
+                let mut pb = PathBuilder::fill();
+                pb.add_polygon(&poly, true);
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .w(px(20.0))
+    .h(px(20.0))
+    .into_any_element()
+}
+
+/// Paints a crisp 14×14 Git-branch / history-head fork icon.
+pub fn paint_branch_icon(color: Hsla) -> AnyElement {
+    canvas(
+        move |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx: &mut App| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let lx = cx - 3.2;
+            let rx = cx + 3.0;
+
+            let mut trunk = PathBuilder::stroke(px(1.6));
+            trunk.move_to(Point::new(px(lx), px(cy - 3.5)));
+            trunk.line_to(Point::new(px(lx), px(cy + 3.5)));
+            if let Ok(path) = trunk.build() {
+                window.paint_path(path, color);
+            }
+
+            let mut branch = PathBuilder::stroke(px(1.6));
+            branch.move_to(Point::new(px(lx), px(cy + 1.5)));
+            branch.curve_to(Point::new(px(rx), px(cy - 3.2)), Point::new(px(rx), px(cy + 1.5)));
+            if let Ok(path) = branch.build() {
+                window.paint_path(path, color);
+            }
+
+            paint_circle(window, lx, cy - 4.0, 2.0, color);
+            paint_circle(window, lx, cy + 4.0, 2.0, color);
+            paint_circle(window, rx, cy - 3.6, 2.0, color);
+        },
+    )
+    .w(px(14.0))
+    .h(px(14.0))
+    .into_any_element()
+}
+
 /// Paints a full 8-tooth vector gear for standalone legacy PRO cards.
 pub fn paint_pro_gear_full(gear_size: f32, gear_fill: Hsla) -> AnyElement {
     canvas(
