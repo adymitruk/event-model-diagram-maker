@@ -11532,7 +11532,7 @@ impl EmdBoardView {
                     .and_then(|o| o.get("todoTitle"))
                     .and_then(|v| v.as_str())
                     .map(String::from)
-                    .unwrap_or_else(|| format!("Pending {pro_title}"));
+                    .unwrap_or_else(|| format!("TODO: {pro_title}"));
                 let evt_title = p
                     .and_then(|o| o.get("eventTitle"))
                     .and_then(|v| v.as_str())

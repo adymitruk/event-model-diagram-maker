@@ -196,7 +196,7 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
     let pending_rows: Vec<(usize, Vec<(String, String)>)> = state
         .cards
         .iter()
-        .filter(|c| c.title == "Pending Payments")
+        .filter(|c| c.title == "TODO: Payments")
         .map(|c| {
             let rows = c
                 .collections
@@ -269,7 +269,7 @@ fn flat_file_store_round_trip_and_unconference_corridor_parity() {
                 ],
             ),
         ],
-        "Pending Payments TODO list should track PO-1..PO-4 through Pending -> confirmation / failure across all 8 slices"
+        "TODO: Payments RMO should track PO-1..PO-4 through Pending -> confirmation / failure across all 8 slices"
     );
     let rust_html = render_state_to_board_html(state);
     assert!(rust_html.contains("has-pro-card"));

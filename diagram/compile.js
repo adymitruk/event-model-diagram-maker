@@ -197,7 +197,7 @@
           const val = sub[2].trim();
           if (key === "collections") {
             val.split(";").forEach((seg) => {
-              const cm = seg.trim().match(/^(?:([A-Za-z0-9 _-]+?)\s+)?\[([^\]]+)\]/);
+              const cm = seg.trim().match(/^(?:([A-Za-z0-9 _:-]+?)\s+)?\[([^\]]+)\]/);
               if (cm) {
                 currentCatalogItem.collections.push({
                   caption: cm[1] ? cm[1].trim() : "",
@@ -800,7 +800,7 @@
       return;
     }
 
-    if (rmoTitle === "Pending Payments") {
+    if (rmoTitle === "TODO: Payments" || rmoTitle === "Pending Payments") {
       const col = snap.collections[0];
       const po = propsMap.get("poNumber") || propsMap.get("paymentId") || "";
       if (eTitle === "Payment Submitted" && col) {

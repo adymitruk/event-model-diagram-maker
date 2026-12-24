@@ -364,7 +364,7 @@ pub fn render_help_popover<V: Render + 'static>(
                     .child(swatch("rmo", "RMO", "Read Model — projected query state (clock replays history)"))
                     .child(swatch("evt", "EVT", "Event — immutable fact stored in service lane"))
                     .child(swatch("err", "ERR", "Error — rejected command outcome"))
-                    .child(swatch("pro", "PRO", "Processor — automated translation/policy"))
+                    .child(swatch("pro", "PRO", "Processor — automated policy working from a TODO: * RMO"))
                     .child(swatch("scr", "SCR", "Screen — UI wireframe in a user lane"))
                     .child(
                         div()

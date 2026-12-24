@@ -8,6 +8,7 @@ pub struct PropSite {
     pub prop: String,
     pub value: String,
     pub data_class: String,
+    pub row_idx: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +146,7 @@ fn collect_explicit_table_cell(
                     prop: prop.to_string(),
                     value: table_cell_text(content),
                     data_class: data_class.clone(),
+                    row_idx: None,
                 });
             }
             collect_explicit_table_cell(content, card_idx, out);
@@ -168,6 +170,7 @@ fn collect_explicit_table_cell(
                     prop: prop.to_string(),
                     value: val,
                     data_class: data_class.clone(),
+                    row_idx: None,
                 });
             }
         }
@@ -209,6 +212,7 @@ fn collect_explicit_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                     prop: prop.to_string(),
                     value: checked_val.unwrap_or_default().trim().to_string(),
                     data_class: data_class.clone(),
+                    row_idx: None,
                 });
             }
             for ch in children {
@@ -227,6 +231,7 @@ fn collect_explicit_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                     prop: data_prop.trim().to_string(),
                     value: text.trim().to_string(),
                     data_class: data_class.clone(),
+                    row_idx: None,
                 });
             }
         }
@@ -248,6 +253,7 @@ fn collect_explicit_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                     prop: data_prop.trim().to_string(),
                     value: value.trim().to_string(),
                     data_class: data_class.clone(),
+                    row_idx: None,
                 });
             }
         }
@@ -272,6 +278,7 @@ fn collect_explicit_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                     prop: data_prop.trim().to_string(),
                     value: val,
                     data_class: data_class.clone(),
+                    row_idx: None,
                 });
             }
         }
@@ -294,6 +301,7 @@ fn collect_explicit_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                     prop: data_prop.trim().to_string(),
                     value: val,
                     data_class: data_class.clone(),
+                    row_idx: None,
                 });
             }
         }
@@ -313,6 +321,7 @@ fn collect_explicit_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                     prop: data_prop.trim().to_string(),
                     value: text.trim().to_string(),
                     data_class: data_class.clone(),
+                    row_idx: None,
                 });
             }
         }
@@ -359,6 +368,7 @@ fn collect_inferred_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                     prop: prop.to_string(),
                     value: value.trim().to_string(),
                     data_class: data_class.clone(),
+                    row_idx: None,
                 });
             }
         }
@@ -384,6 +394,7 @@ fn collect_inferred_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                     prop: prop.to_string(),
                     value: val,
                     data_class: data_class.clone(),
+                    row_idx: None,
                 });
             }
         }
@@ -399,6 +410,7 @@ fn collect_inferred_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                             prop: prop.clone(),
                             value: table_cell_text(cell),
                             data_class: String::new(),
+                            row_idx: None,
                         });
                     }
                 }
@@ -418,11 +430,12 @@ pub fn extract_card_prop_sites(card_idx: usize, card: &Card) -> Vec<PropSite> {
                 prop: name.to_string(),
                 value: p.value.trim().to_string(),
                 data_class: String::new(),
+                row_idx: None,
             });
         }
     }
-    for col in &card.collections {
-        for row in &col.rows {
+    for (col_i, col) in card.collections.iter().enumerate() {
+        for (row_i, row) in col.rows.iter().enumerate() {
             for (ci, cell) in row.iter().enumerate() {
                 let name = cell
                     .prop_name(col.headers.get(ci).map(String::as_str))
@@ -433,6 +446,7 @@ pub fn extract_card_prop_sites(card_idx: usize, card: &Card) -> Vec<PropSite> {
                         prop: name.to_string(),
                         value: cell.value_str().trim().to_string(),
                         data_class: String::new(),
+                        row_idx: Some((col_i, row_i)),
                     });
                 }
             }
@@ -544,12 +558,52 @@ impl PropGraph {
                                 let t_matches: Vec<&PropSite> =
                                     to_sites.iter().filter(|s| &s.prop == out).collect();
                                 for fs in &f_matches {
-                                    map_seeds.entry(mslc).or_default().push((
-                                        from_idx,
-                                        fs.prop.clone(),
-                                        fs.value.clone(),
-                                    ));
-                                    for ts in &t_matches {
+                                    // 1. Prefer exact value match (e.g. confirmationNumber: CONF-9512 -> result: CONF-9512).
+                                    let val_matched: Vec<&PropSite> = if !fs.value.is_empty() {
+                                        t_matches
+                                            .iter()
+                                            .copied()
+                                            .filter(|ts| ts.value == fs.value)
+                                            .collect()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    let chosen: Vec<&PropSite> = if !val_matched.is_empty() {
+                                        val_matched
+                                    } else {
+                                        // 2. Otherwise, prefer collection rows sharing any non-empty (prop, value) with from_sites.
+                                        let row_matched: Vec<&PropSite> = t_matches
+                                            .iter()
+                                            .copied()
+                                            .filter(|ts| {
+                                                let Some(rid) = ts.row_idx else {
+                                                    return false;
+                                                };
+                                                to_sites.iter().any(|peer| {
+                                                    peer.row_idx == Some(rid)
+                                                        && !peer.value.is_empty()
+                                                        && from_sites.iter().any(|f| {
+                                                            f.prop == peer.prop
+                                                                && f.value == peer.value
+                                                        })
+                                                })
+                                            })
+                                            .collect();
+                                        if !row_matched.is_empty() {
+                                            row_matched
+                                        } else {
+                                            // 3. Fallback: link all target matches.
+                                            t_matches.clone()
+                                        }
+                                    };
+                                    if !chosen.is_empty() {
+                                        map_seeds.entry(mslc).or_default().push((
+                                            from_idx,
+                                            fs.prop.clone(),
+                                            fs.value.clone(),
+                                        ));
+                                    }
+                                    for ts in chosen {
                                         map_seeds.entry(mslc).or_default().push((
                                             to_idx,
                                             ts.prop.clone(),
@@ -853,6 +907,38 @@ impl PropGraph {
                         None,
                     );
                 }
+            }
+        }
+
+        // 3b. Same-title RMO snapshot continuity (per row key for collections)
+        let mut rmo_by_key: HashMap<(&str, Option<(&str, &str)>, &str, &str), Vec<usize>> =
+            HashMap::new();
+        for (rmo_idx, card) in state.cards.iter().enumerate() {
+            if card.kind != "rmo" || card.title.trim().is_empty() {
+                continue;
+            }
+            let r_sites = &sites_by_card[rmo_idx];
+            for s in r_sites {
+                if s.prop.is_empty() || s.value.is_empty() {
+                    continue;
+                }
+                let row_key = s.row_idx.and_then(|rid| {
+                    r_sites
+                        .iter()
+                        .find(|peer| peer.row_idx == Some(rid) && !peer.value.is_empty())
+                        .map(|first| (first.prop.as_str(), first.value.as_str()))
+                });
+                rmo_by_key
+                    .entry((card.title.as_str(), row_key, s.prop.as_str(), s.value.as_str()))
+                    .or_default()
+                    .push(rmo_idx);
+            }
+        }
+        for ((_, _, prop, val), mut card_idxs) in rmo_by_key {
+            card_idxs.sort_unstable();
+            card_idxs.dedup();
+            for pair in card_idxs.windows(2) {
+                link_sites(pair[0], prop, val, pair[1], prop, val, None, None);
             }
         }
 
@@ -1182,7 +1268,7 @@ mod tests {
             },
             BoardEvent::CardAdded {
                 id: Some("rmo-todo".into()), slc: Some(2), band: Some("mba".into()), lane: Some(String::new()),
-                kind: Some("rmo".into()), title: "Pending Payments".into(),
+                kind: Some("rmo".into()), title: "TODO: Payments".into(),
                 props: Vec::new(),
                 collections: vec![Collection {
                     caption: "pending".into(),
@@ -1246,5 +1332,89 @@ mod tests {
         assert!(!map_trace.active_cards.contains(lp_idx));
         assert!(!map_trace.active_cards.contains(rp_idx));
         assert!(!map_trace.active_cards.contains(com_idx));
+    }
+
+    #[test]
+    fn multi_row_todo_rmo_traces_single_result_code_across_snapshots() {
+        let log = EventLog::from_events(vec![
+            BoardEvent::UserAdded { name: "Pat".into(), lane: Some("attendee".into()) },
+            BoardEvent::ServiceAdded { name: "Payments".into(), lane: Some("payments".into()) },
+            BoardEvent::WorkflowAdded { goal: "Pay".into() },
+            BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("com".into()), at: Some(1), auto_placeholder: Some(false) },
+            BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("rmo".into()), at: Some(2), auto_placeholder: Some(false) },
+            BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("com".into()), at: Some(3), auto_placeholder: Some(false) },
+            BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("rmo".into()), at: Some(4), auto_placeholder: Some(false) },
+            BoardEvent::CardAdded {
+                id: Some("evt-ok-1".into()), slc: Some(1), band: Some("lba".into()), lane: Some("payments".into()),
+                kind: Some("evt".into()), title: "Payment Succeeded".into(),
+                props: vec![
+                    Prop { name: "poNumber".into(), value: "PO-1".into() },
+                    Prop { name: "confirmationNumber".into(), value: "CONF-8421".into() },
+                ],
+                collections: Vec::new(), wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("rmo-1".into()), slc: Some(2), band: Some("mba".into()), lane: Some(String::new()),
+                kind: Some("rmo".into()), title: "TODO: Payments".into(),
+                props: Vec::new(),
+                collections: vec![Collection {
+                    caption: "TODO: Payments".into(),
+                    show_caption: Some(true),
+                    headers: vec!["poNumber".into(), "amount".into(), "cardLast4".into(), "result".into()],
+                    rows: vec![vec![
+                        CollectionCell::Text("PO-1".into()),
+                        CollectionCell::Text("$5".into()),
+                        CollectionCell::Text("4242".into()),
+                        CollectionCell::Text("CONF-8421".into()),
+                    ]],
+                }],
+                wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::MapAdded { slc: 2, text: "Confirm Payment: confirmationNumber → result".into() },
+            BoardEvent::JoinAdded { from_id: "evt-ok-1".into(), to_id: "rmo-1".into() },
+            BoardEvent::CardAdded {
+                id: Some("evt-ok-4".into()), slc: Some(3), band: Some("lba".into()), lane: Some("payments".into()),
+                kind: Some("evt".into()), title: "Payment Succeeded".into(),
+                props: vec![
+                    Prop { name: "poNumber".into(), value: "PO-4".into() },
+                    Prop { name: "confirmationNumber".into(), value: "CONF-9512".into() },
+                ],
+                collections: Vec::new(), wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("rmo-4".into()), slc: Some(4), band: Some("mba".into()), lane: Some(String::new()),
+                kind: Some("rmo".into()), title: "TODO: Payments".into(),
+                props: Vec::new(),
+                collections: vec![Collection {
+                    caption: "TODO: Payments".into(),
+                    show_caption: Some(true),
+                    headers: vec!["poNumber".into(), "amount".into(), "cardLast4".into(), "result".into()],
+                    rows: vec![
+                        vec![CollectionCell::Text("PO-1".into()), CollectionCell::Text("$5".into()), CollectionCell::Text("4242".into()), CollectionCell::Text("CONF-8421".into())],
+                        vec![CollectionCell::Text("PO-2".into()), CollectionCell::Text("$5".into()), CollectionCell::Text("1881".into()), CollectionCell::Text("CONF-9104".into())],
+                        vec![CollectionCell::Text("PO-3".into()), CollectionCell::Text("$5".into()), CollectionCell::Text("9012".into()), CollectionCell::Text("Insufficient funds".into())],
+                        vec![CollectionCell::Text("PO-4".into()), CollectionCell::Text("$5".into()), CollectionCell::Text("5555".into()), CollectionCell::Text("CONF-9512".into())],
+                    ],
+                }],
+                wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::MapAdded { slc: 4, text: "Confirm Payment: confirmationNumber → result".into() },
+            BoardEvent::JoinAdded { from_id: "evt-ok-4".into(), to_id: "rmo-4".into() },
+        ]);
+        let state = log.current_state();
+        let graph = PropGraph::build(state);
+        let rmo_1 = state.card_by_id["rmo-1"];
+        let rmo_4 = state.card_by_id["rmo-4"];
+        let evt_1 = state.card_by_id["evt-ok-1"];
+        let evt_4 = state.card_by_id["evt-ok-4"];
+
+        let trace = graph.trace_site(state, rmo_4, "result", "CONF-8421");
+        assert!(trace.hot_sites.contains(&(rmo_4, "result".into(), "CONF-8421".into())));
+        assert!(trace.hot_sites.contains(&(rmo_1, "result".into(), "CONF-8421".into())));
+        assert!(trace.hot_sites.contains(&(evt_1, "confirmationNumber".into(), "CONF-8421".into())));
+        assert!(!trace.active_cards.contains(evt_4), "must not bleed to unrelated EVT CONF-9512");
+        assert!(!trace.hot_sites.contains(&(rmo_4, "result".into(), "CONF-9104".into())));
+        assert!(!trace.hot_sites.contains(&(rmo_4, "result".into(), "Insufficient funds".into())));
+        assert!(!trace.hot_sites.contains(&(rmo_4, "result".into(), "CONF-9512".into())));
     }
 }

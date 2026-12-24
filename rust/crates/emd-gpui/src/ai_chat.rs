@@ -885,7 +885,7 @@ pub fn build_system_prompt(
         "- Timeline runs left-to-right in slices (SLC). Workflows (WFL) group contiguous slices.".to_string(),
         "- Rows top-to-bottom: USRs (SCR / split-gear PRO) -> MBA (COM commands / RMO read models + MAP notes) -> SVCs (EVT events / ERR failures).".to_string(),
         "- Adding a COM always produces an EVT in an SVC lane (COM -> EVT).".to_string(),
-        "- A PRO is a locked 2-slice unit (RMO TODO -> PRO -> COM -> EVT) and is the ONLY way data crosses between two different SVC lanes.".to_string(),
+        "- A PRO is a locked 2-slice unit (RMO TODO: <Name> -> PRO -> COM -> EVT) and is the ONLY way data crosses between two different SVC lanes. RMOs used by PROs MUST be named \"TODO: <Name>\" (e.g. \"TODO: Payments\"), never \"Pending ...\", since pending is implied by what PROs do.".to_string(),
         "- Information Correctness: every property value in a later card must have an upstream source (same name or MAP note) or a user input on that slice's SCR.".to_string(),
         String::new(),
         format!("Active Board: {title}"),

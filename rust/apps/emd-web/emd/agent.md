@@ -12,6 +12,7 @@ Use `/emd/` to render and inspect any Event Model Diagram (`EMD.md`, `.events.js
 - **Mandatory Event Vetting Gate (Deletion Test):**
   1. Strip any property derivable from earlier `EVT`s (already recorded for that same entity ID or a referenced foreign entity ID — including retries sharing the same parent ID like `orderId` repeating `amount`, implied flags like `status`/`paid`/`completed`, or calculated totals/counts like `total`, `subtotal`, `voteCount`, `balance`). Hold only the ID; join and calculate via `MAP` inside `RMO`s.
   2. Remove any entire `EVT` whose removal makes no difference to reconstructing full state (e.g. deterministic `Game Ended` / `Expired` / `Threshold Reached` when prior EVTs + elapsed time already determine it — compute it in an `RMO` instead; only emit voluntary human/external decisions, RNG, or cross-SVC `PRO` channels).
+- **PRO TODO RMO Naming:** RMOs used by `PRO`s **must** be named `"TODO: <Name>"` (e.g., `"TODO: Payments"`), never `"Pending ..."` — being pending is implied because that is what `PRO`s process.
 - **MCP Event-Sourced Workflow:** Build boards incrementally via `emd-mcp` (`create_board` → `add_*` with separate `comProps` and minimal 3NF `evtProps` → `analyze_board` = `0` issues → `save_board`), then hand the user the `#events-gz=` `viewerUrl` so the history scrubber works out of the box.
 
 ---
