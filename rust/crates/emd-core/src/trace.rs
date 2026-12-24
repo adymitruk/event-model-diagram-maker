@@ -571,29 +571,55 @@ impl PropGraph {
                                     let chosen: Vec<&PropSite> = if !val_matched.is_empty() {
                                         val_matched
                                     } else {
-                                        // 2. Otherwise, prefer collection rows sharing any non-empty (prop, value) with from_sites.
-                                        let row_matched: Vec<&PropSite> = t_matches
-                                            .iter()
-                                            .copied()
-                                            .filter(|ts| {
-                                                let Some(rid) = ts.row_idx else {
-                                                    return false;
-                                                };
-                                                to_sites.iter().any(|peer| {
-                                                    peer.row_idx == Some(rid)
-                                                        && !peer.value.is_empty()
-                                                        && from_sites.iter().any(|f| {
-                                                            f.prop == peer.prop
-                                                                && f.value == peer.value
+                                        // 2a. Prefer collection rows containing the MAP input itself (e.g. poNumber == PO-2).
+                                        let input_row_matched: Vec<&PropSite> = if !fs.value.is_empty() {
+                                            t_matches
+                                                .iter()
+                                                .copied()
+                                                .filter(|ts| {
+                                                    let Some(rid) = ts.row_idx else {
+                                                        return false;
+                                                    };
+                                                    to_sites.iter().any(|peer| {
+                                                        peer.row_idx == Some(rid)
+                                                            && peer.prop == fs.prop
+                                                            && peer.value == fs.value
+                                                    })
+                                                })
+                                                .collect()
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        if !input_row_matched.is_empty() {
+                                            input_row_matched
+                                        } else {
+                                            // 2b. Otherwise, prefer rows whose first cell (row key) matches a (prop, value) in from_sites.
+                                            // Avoid matching on shared non-key columns like amount = "$5".
+                                            let key_row_matched: Vec<&PropSite> = t_matches
+                                                .iter()
+                                                .copied()
+                                                .filter(|ts| {
+                                                    let Some(rid) = ts.row_idx else {
+                                                        return false;
+                                                    };
+                                                    to_sites
+                                                        .iter()
+                                                        .find(|peer| peer.row_idx == Some(rid))
+                                                        .is_some_and(|first| {
+                                                            !first.value.is_empty()
+                                                                && from_sites.iter().any(|f| {
+                                                                    f.prop == first.prop
+                                                                        && f.value == first.value
+                                                                })
                                                         })
                                                 })
-                                            })
-                                            .collect();
-                                        if !row_matched.is_empty() {
-                                            row_matched
-                                        } else {
-                                            // 3. Fallback: link all target matches.
-                                            t_matches.clone()
+                                                .collect();
+                                            if !key_row_matched.is_empty() {
+                                                key_row_matched
+                                            } else {
+                                                // 3. Fallback: link all target matches.
+                                                t_matches.clone()
+                                            }
                                         }
                                     };
                                     if !chosen.is_empty() {
@@ -1344,6 +1370,8 @@ mod tests {
             BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("rmo".into()), at: Some(2), auto_placeholder: Some(false) },
             BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("com".into()), at: Some(3), auto_placeholder: Some(false) },
             BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("rmo".into()), at: Some(4), auto_placeholder: Some(false) },
+            BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("com".into()), at: Some(5), auto_placeholder: Some(false) },
+            BoardEvent::SliceAdded { wfl_index: Some(0), slice_type: Some("rmo".into()), at: Some(6), auto_placeholder: Some(false) },
             BoardEvent::CardAdded {
                 id: Some("evt-ok-1".into()), slc: Some(1), band: Some("lba".into()), lane: Some("payments".into()),
                 kind: Some("evt".into()), title: "Payment Succeeded".into(),
@@ -1373,7 +1401,33 @@ mod tests {
             BoardEvent::MapAdded { slc: 2, text: "Confirm Payment: confirmationNumber → result".into() },
             BoardEvent::JoinAdded { from_id: "evt-ok-1".into(), to_id: "rmo-1".into() },
             BoardEvent::CardAdded {
-                id: Some("evt-ok-4".into()), slc: Some(3), band: Some("lba".into()), lane: Some("payments".into()),
+                id: Some("evt-sub-2".into()), slc: Some(3), band: Some("lba".into()), lane: Some("payments".into()),
+                kind: Some("evt".into()), title: "Payment Submitted".into(),
+                props: vec![
+                    Prop { name: "poNumber".into(), value: "PO-2".into() },
+                    Prop { name: "amount".into(), value: "$5".into() },
+                ],
+                collections: Vec::new(), wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("rmo-2".into()), slc: Some(4), band: Some("mba".into()), lane: Some(String::new()),
+                kind: Some("rmo".into()), title: "TODO: Payments".into(),
+                props: Vec::new(),
+                collections: vec![Collection {
+                    caption: "TODO: Payments".into(),
+                    show_caption: Some(true),
+                    headers: vec!["poNumber".into(), "amount".into(), "cardLast4".into(), "result".into()],
+                    rows: vec![
+                        vec![CollectionCell::Text("PO-1".into()), CollectionCell::Text("$5".into()), CollectionCell::Text("4242".into()), CollectionCell::Text("CONF-8421".into())],
+                        vec![CollectionCell::Text("PO-2".into()), CollectionCell::Text("$5".into()), CollectionCell::Text("1881".into()), CollectionCell::Text("Pending".into())],
+                    ],
+                }],
+                wire: None, emd_gwt_id: None,
+            },
+            BoardEvent::MapAdded { slc: 4, text: "Pending Queue: poNumber → result".into() },
+            BoardEvent::JoinAdded { from_id: "evt-sub-2".into(), to_id: "rmo-2".into() },
+            BoardEvent::CardAdded {
+                id: Some("evt-ok-4".into()), slc: Some(5), band: Some("lba".into()), lane: Some("payments".into()),
                 kind: Some("evt".into()), title: "Payment Succeeded".into(),
                 props: vec![
                     Prop { name: "poNumber".into(), value: "PO-4".into() },
@@ -1382,7 +1436,7 @@ mod tests {
                 collections: Vec::new(), wire: None, emd_gwt_id: None,
             },
             BoardEvent::CardAdded {
-                id: Some("rmo-4".into()), slc: Some(4), band: Some("mba".into()), lane: Some(String::new()),
+                id: Some("rmo-4".into()), slc: Some(6), band: Some("mba".into()), lane: Some(String::new()),
                 kind: Some("rmo".into()), title: "TODO: Payments".into(),
                 props: Vec::new(),
                 collections: vec![Collection {
@@ -1398,7 +1452,7 @@ mod tests {
                 }],
                 wire: None, emd_gwt_id: None,
             },
-            BoardEvent::MapAdded { slc: 4, text: "Confirm Payment: confirmationNumber → result".into() },
+            BoardEvent::MapAdded { slc: 6, text: "Confirm Payment: confirmationNumber → result".into() },
             BoardEvent::JoinAdded { from_id: "evt-ok-4".into(), to_id: "rmo-4".into() },
         ]);
         let state = log.current_state();
@@ -1413,6 +1467,7 @@ mod tests {
         assert!(trace.hot_sites.contains(&(rmo_1, "result".into(), "CONF-8421".into())));
         assert!(trace.hot_sites.contains(&(evt_1, "confirmationNumber".into(), "CONF-8421".into())));
         assert!(!trace.active_cards.contains(evt_4), "must not bleed to unrelated EVT CONF-9512");
+        assert!(!trace.hot_sites.contains(&(rmo_4, "poNumber".into(), "PO-2".into())), "shared amount must not bleed into PO-2");
         assert!(!trace.hot_sites.contains(&(rmo_4, "result".into(), "CONF-9104".into())));
         assert!(!trace.hot_sites.contains(&(rmo_4, "result".into(), "Insufficient funds".into())));
         assert!(!trace.hot_sites.contains(&(rmo_4, "result".into(), "CONF-9512".into())));
