@@ -812,7 +812,8 @@
         if (typeof window.__emdBootSetStatus === "function") {
           window.__emdBootSetStatus("Starting GPU canvas…");
         }
-        mount_emd_editor(initialJson, initialLabel, null, null, true);
+        const rendererOverride = new URLSearchParams(window.location.search || "").get("renderer");
+        mount_emd_editor(initialJson, initialLabel, null, null, true, rendererOverride || undefined);
 
         if (window.__emdBootWatchdog) clearTimeout(window.__emdBootWatchdog);
         requestAnimationFrame(() => {

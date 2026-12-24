@@ -1301,12 +1301,14 @@
         if (typeof window.__emdBootSetStatus === "function") {
           window.__emdBootSetStatus("Starting GPU canvas…");
         }
+        const rendererOverride = new URLSearchParams(window.location.search || "").get("renderer");
         mount_emd_editor(
           initial.json,
           initial.label || activeCfg.label,
           activeCfg.storageKey,
           activeCfg.mcpUrl,
-          activeCfg.emdOnly
+          activeCfg.emdOnly,
+          rendererOverride || undefined
         );
 
         if (!activeCfg.emdOnly) {

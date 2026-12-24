@@ -192,26 +192,62 @@ pub fn collection_col_widths(col: &Collection, scale: f32) -> Vec<f32> {
         return Vec::new();
     }
     let mut chars = vec![4usize; n_cols];
+    let mut min_word_chars = vec![3usize; n_cols];
     for (ci, h) in col.headers.iter().enumerate() {
         chars[ci] = chars[ci].max(h.chars().count());
+        let longest_word = h
+            .split_whitespace()
+            .map(|w| w.chars().count())
+            .max()
+            .unwrap_or(0);
+        min_word_chars[ci] = min_word_chars[ci].max(longest_word);
     }
     for row in &col.rows {
         for (ci, cell) in row.iter().enumerate() {
             if ci < n_cols {
-                chars[ci] = chars[ci].max(cell.value_str().chars().count());
+                let s = cell.value_str();
+                chars[ci] = chars[ci].max(s.chars().count());
+                let longest_word = s
+                    .split_whitespace()
+                    .map(|w| w.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                min_word_chars[ci] = min_word_chars[ci].max(longest_word);
             }
         }
     }
     let mut widths: Vec<f32> = chars
         .into_iter()
-        .map(|len| ((len.clamp(3, 28) as f32) * 7.2 + 12.0) * scale)
+        .map(|len| ((len.clamp(3, 28) as f32) * 8.2 + 16.0) * scale)
+        .collect();
+    let min_widths: Vec<f32> = min_word_chars
+        .into_iter()
+        .map(|len| (((len.clamp(3, 18) as f32) * 8.2 + 16.0) * scale).max(36.0 * scale))
         .collect();
     let total: f32 = widths.iter().sum();
-    let max_table_w = 660.0 * scale;
+    let max_table_w = 760.0 * scale;
     if total > max_table_w && total > 1.0 {
-        let ratio = max_table_w / total;
-        for w in &mut widths {
-            *w = (*w * ratio).max(28.0 * scale);
+        let min_total: f32 = min_widths.iter().sum();
+        if min_total < max_table_w {
+            let excess_sum: f32 = widths
+                .iter()
+                .zip(min_widths.iter())
+                .map(|(w, m)| (*w - *m).max(0.0))
+                .sum();
+            let avail_excess = (max_table_w - min_total).max(0.0);
+            if excess_sum > 1.0 {
+                let ratio = (avail_excess / excess_sum).clamp(0.0, 1.0);
+                for (w, m) in widths.iter_mut().zip(min_widths.iter()) {
+                    *w = *m + (*w - *m).max(0.0) * ratio;
+                }
+            } else {
+                widths = min_widths;
+            }
+        } else {
+            let ratio = max_table_w / total;
+            for w in &mut widths {
+                *w = (*w * ratio).max(36.0 * scale);
+            }
         }
     }
     widths
@@ -224,13 +260,13 @@ fn estimate_card_box(
     scale: f32,
 ) -> (f32, f32) {
     let min_w = 200.0 * scale;
-    let title_w = (title.chars().count() as f32 * 8.6 + 48.0) * scale;
+    let title_w = (title.chars().count() as f32 * 9.2 + 48.0) * scale;
     let max_prop_chars = props
         .iter()
         .map(|p| p.name.chars().count() + p.value.chars().count() + 4)
         .max()
         .unwrap_or(14);
-    let prop_w = (max_prop_chars as f32 * 7.6 + 34.0) * scale;
+    let prop_w = (max_prop_chars as f32 * 8.2 + 42.0) * scale;
 
     let multi = collections.len() > 1;
     let mut max_table_w = 0.0f32;
@@ -250,7 +286,7 @@ fn estimate_card_box(
             let mut row_lines = 1usize;
             for (ci, cell) in row.iter().enumerate() {
                 let col_w = col_widths.get(ci).copied().unwrap_or(64.0 * scale);
-                let cap = ((col_w - 8.0 * scale) / (6.8 * scale)).max(4.0);
+                let cap = ((col_w - 10.0 * scale) / (7.6 * scale)).max(4.0);
                 let lines = (cell.value_str().chars().count() as f32 / cap).ceil() as usize;
                 row_lines = row_lines.max(lines.max(1));
             }
@@ -260,9 +296,9 @@ fn estimate_card_box(
     }
 
     let max_w_cap = if collections.is_empty() {
-        288.0 * scale
+        340.0 * scale
     } else {
-        720.0 * scale
+        820.0 * scale
     };
     let w = min_w
         .max(title_w)
@@ -972,5 +1008,47 @@ impl BoardLayout {
         let last_idx = self.col_x[..self.slices].partition_point(|&left_edge| left_edge <= vx1);
         let last_slc = last_idx.clamp(first_slc, self.slices);
         first_slc..=last_slc
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use emd_core::events::CollectionCell;
+
+    #[test]
+    fn collection_col_widths_fit_pending_payments_and_scale_linearly() {
+        let col = Collection {
+            caption: "Pending Payments".to_string(),
+            show_caption: Some(true),
+            headers: vec![
+                "poNumber".to_string(),
+                "amount".to_string(),
+                "cardLast4".to_string(),
+                "result".to_string(),
+            ],
+            rows: vec![vec![
+                CollectionCell::Text("PO-1".to_string()),
+                CollectionCell::Text("$5".to_string()),
+                CollectionCell::Text("4242".to_string()),
+                CollectionCell::Text("CONF-8421".to_string()),
+            ]],
+        };
+
+        let w1 = collection_col_widths(&col, 1.0);
+        let w_half = collection_col_widths(&col, 0.5);
+
+        assert_eq!(w1.len(), 4);
+        // Each column must comfortably fit its longest header/cell token plus padding
+        // without mid-word wrapping: len * 8.2 + 16.0
+        assert!(w1[0] >= 8.0 * 8.2 + 16.0, "poNumber col too narrow: {}", w1[0]);
+        assert!(w1[1] >= 6.0 * 8.2 + 16.0, "amount col too narrow: {}", w1[1]);
+        assert!(w1[2] >= 9.0 * 8.2 + 16.0, "cardLast4 col too narrow: {}", w1[2]);
+        assert!(w1[3] >= 9.0 * 8.2 + 16.0, "CONF-8421 col too narrow: {}", w1[3]);
+
+        // Linear scaling with zoom factor
+        for (a, b) in w1.iter().zip(w_half.iter()) {
+            assert!((b - a * 0.5).abs() < 1e-3, "expected linear scale: {b} vs {}", a * 0.5);
+        }
     }
 }

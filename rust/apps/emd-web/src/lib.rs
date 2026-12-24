@@ -12,8 +12,13 @@ mod web_mount {
     use std::rc::Rc;
     use wasm_bindgen::prelude::*;
 
-    /// Mounts the GPUI WebGPU/WebGL2 EMD editor onto the page canvas from a
+    /// Mounts the GPUI WebGL2/WebGPU EMD editor onto the page canvas from a
     /// v2 event stream JSON string (`[...]` or `{ "events": [...] }` or v2 history).
+    ///
+    /// Defaults to WebGL2 (`WebBackendPreference::WebGl`) to avoid WebGPU swapchain
+    /// horizontal-shearing corruption observed on Linux/Wayland Intel GPUs at tall
+    /// HiDPI backing heights (>1024 px). Pass `renderer = "webgpu"` or `"auto"` to
+    /// override for testing.
     #[wasm_bindgen]
     pub fn mount_emd_editor(
         events_json: &str,
@@ -21,6 +26,7 @@ mod web_mount {
         storage_key: Option<String>,
         mcp_url: Option<String>,
         emd_only: Option<bool>,
+        renderer: Option<String>,
     ) -> Result<(), JsValue> {
         console_error_panic_hook::set_once();
         gpui_kit::web::init_logging();
@@ -29,7 +35,12 @@ mod web_mount {
             .map_err(|e| JsValue::from_str(&format!("Invalid events JSON: {e}")))?;
 
         let emd_only = emd_only.unwrap_or(false);
-        let platform = gpui_kit::web::WebPlatform::new(false);
+        let backend_pref = match renderer.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("webgpu") => gpui_kit::web::WebBackendPreference::WebGpu,
+            Some("auto") => gpui_kit::web::WebBackendPreference::Auto,
+            _ => gpui_kit::web::WebBackendPreference::WebGl,
+        };
+        let platform = gpui_kit::web::WebPlatform::new_with_backend(false, backend_pref);
         let opts = BoardLaunchOptions {
             initial_events: Vec::new(),
             initial_history: Some(initial_history),

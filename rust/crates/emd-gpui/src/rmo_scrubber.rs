@@ -204,7 +204,7 @@ where
     C: Fn(&mut V, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
 {
     let mut nodes: Vec<AnyElement> = Vec::new();
-    let txt_sz = (11.5 * scale).clamp(8.5, 18.0);
+    let txt_sz = (11.5 * scale).clamp(3.0, 28.0);
     let trace_active = hot_sites.is_some();
 
     if !props.is_empty() {
@@ -350,8 +350,8 @@ where
     H: Fn(&mut V, bool, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
     C: Fn(&mut V, usize, String, String, &mut Window, &mut Context<V>) + Copy + 'static,
 {
-    let sm = (10.5 * scale).clamp(8.0, 16.0);
-    let cap_sz = (11.0 * scale).clamp(8.5, 16.5);
+    let sm = (10.5 * scale).clamp(3.0, 24.0);
+    let cap_sz = (11.0 * scale).clamp(3.0, 26.0);
     let rule = table_rule_color();
     let col_widths = collection_col_widths(col, scale);
     let n_cols = col_widths.len();
@@ -388,7 +388,8 @@ where
                     let w = col_widths[ci];
                     div()
                         .w(px(w))
-                        .flex_shrink(1.0)
+                        .flex_shrink_0()
+                        .overflow_hidden()
                         .px(px(4.5 * scale))
                         .py(px(2.0 * scale))
                         .when(ci + 1 < n_cols, |d| d.border_r_1().border_color(rule))
@@ -436,7 +437,8 @@ where
                         card_idx * 1_000_000 + col_idx * 20_000 + ri * 64 + ci,
                     ))
                     .w(px(w))
-                    .flex_shrink(1.0)
+                    .flex_shrink_0()
+                    .overflow_hidden()
                     .px(px(4.5 * scale))
                     .py(px(2.0 * scale))
                     .when(ci + 1 < n_cols, |d| d.border_r_1().border_color(rule))

@@ -3391,7 +3391,7 @@ impl EmdBoardView {
         };
 
         let (hdr_bg, body_bg) = card_colors(&card.kind);
-        let title_sz = (13.0 * s_scale).clamp(9.0, 20.0);
+        let title_sz = (13.0 * s_scale).clamp(3.5, 32.0);
         let cid_for_click = card.id.clone();
         let picker_tgt_click = picker_target_id.clone();
 
@@ -3589,7 +3589,7 @@ impl EmdBoardView {
             })
             .when(has_replay, |d| {
                 let show_clock = is_replaying || self.hover_card_raw == Some(card_idx);
-                let icon_sz = (15.0 * s_scale).clamp(12.0, 22.0);
+                let icon_sz = (15.0 * s_scale).clamp(6.0, 22.0);
                 d.child(
                     div()
                         .id(("rmo-replay-btn", card_idx))
@@ -4495,7 +4495,7 @@ impl EmdBoardView {
                 .inline_edit
                 .as_ref()
                 .is_some_and(|e| e.target == title_target);
-            let title_sz = (12.5 * s_scale).clamp(9.0, 18.0);
+            let title_sz = (12.5 * s_scale).clamp(3.5, 30.0);
             let title_str = left_pro.title.clone();
             let cid_ed = pair.left_pro_id.clone();
             let right_slc = pair.right_slc;
@@ -5040,7 +5040,7 @@ impl EmdBoardView {
                         matches!(self.lock_target, Some(FocusTarget::Map { slc }) if slc == s);
                     let is_map_hot = is_map_locked || hot_maps.contains(&s);
                     let map_text = m.text.clone();
-                    let map_sz = (11.0 * s_scale).clamp(8.5, 16.0);
+                    let map_sz = (11.0 * s_scale).clamp(3.0, 24.0);
                     let mut map_el = div()
                         .id(("mba-map-note", s))
                         .mt(px(3.0))
@@ -5379,7 +5379,7 @@ impl EmdBoardView {
                                             .px(px(8.0 * s_scale))
                                             .py(px(4.5 * s_scale))
                                             .bg(hdr_bg)
-                                            .text_size(px((12.0 * s_scale).clamp(9.0, 18.0)))
+                                            .text_size(px((12.0 * s_scale).clamp(3.5, 28.0)))
                                             .font_weight(gpui_kit::FontWeight::BOLD)
                                             .text_color(text_primary())
                                             .child(gc.title.clone()),
@@ -5419,7 +5419,7 @@ impl EmdBoardView {
                                     div()
                                         .w_full()
                                         .mb(px(4.0))
-                                        .text_size(px((10.5 * s_scale).clamp(8.5, 14.0)))
+                                        .text_size(px((10.5 * s_scale).clamp(3.0, 24.0)))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
                                         .text_color(rmo_hdr())
                                         .child("EMD GWT"),
