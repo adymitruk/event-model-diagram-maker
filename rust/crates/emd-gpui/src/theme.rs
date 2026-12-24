@@ -185,6 +185,18 @@ pub fn rmo_bg() -> Hsla {
     pick(0xdaf3e1, 0x153b27)
 }
 
+pub fn emd_gwt_bg() -> Hsla {
+    pick(0xf3f8f5, 0x141d1c)
+}
+
+pub fn emd_gwt_border() -> Hsla {
+    pick(0xb8d6c3, 0x274437)
+}
+
+pub fn emd_gwt_label() -> Hsla {
+    pick(0x2f6b47, 0x7cc69c)
+}
+
 pub fn evt_hdr() -> Hsla {
     pick(0xe7a772, 0x8a4f1f)
 }

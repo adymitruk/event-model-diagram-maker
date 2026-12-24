@@ -31,9 +31,10 @@ use crate::rmo_scrubber::{
 use crate::text_edit::TextEditBuffer;
 use crate::theme::{
     ThemeMode, accent_bg, accent_bg_soft, accent_border, accent_fg, board_bg, border_subtle,
-    card_colors, divider_color, err_bg, err_hdr, is_dark_mode, map_bg, map_fg, popover_border,
-    prop_hot_border, rmo_bg, rmo_hdr, set_dark_mode, surface_bg, surface_chrome, surface_elevated,
-    surface_glass, surface_muted, text_muted, text_primary, wfl_blue,
+    card_colors, divider_color, emd_gwt_bg, emd_gwt_border, emd_gwt_label, err_bg, err_hdr,
+    is_dark_mode, map_bg, map_fg, popover_border, prop_hot_border, rmo_bg, rmo_hdr, set_dark_mode,
+    surface_bg, surface_chrome, surface_elevated, surface_glass, surface_muted, text_muted,
+    text_primary, wfl_blue,
 };
 use crate::wireframe::render_wireframe_interactive;
 use emd_core::state::kebab;
@@ -5407,8 +5408,8 @@ impl EmdBoardView {
                             .rounded(px(4.0))
                             .when(g.is_emd, |d| {
                                 d.border_1()
-                                    .border_color(rmo_hdr())
-                                    .bg(rmo_bg())
+                                    .border_color(emd_gwt_border())
+                                    .bg(emd_gwt_bg())
                             })
                             .opacity(gwt_alpha)
                             .flex()
@@ -5418,10 +5419,11 @@ impl EmdBoardView {
                                 d.child(
                                     div()
                                         .w_full()
+                                        .px(px(2.0 * s_scale))
                                         .mb(px(4.0))
                                         .text_size(px((10.5 * s_scale).clamp(3.0, 24.0)))
                                         .font_weight(gpui_kit::FontWeight::BOLD)
-                                        .text_color(rmo_hdr())
+                                        .text_color(emd_gwt_label())
                                         .child("EMD GWT"),
                                 )
                             })
