@@ -1776,7 +1776,7 @@ pub fn render_merge_popout<V: Render + 'static>(
     viewport_h: f32,
     cx: &mut Context<V>,
     on_popout_hover: impl Fn(&mut V, bool, &mut Window, &mut Context<V>) + Copy + 'static,
-    on_row_hover: impl Fn(&mut V, Option<usize>, &mut Window, &mut Context<V>) + Copy + 'static,
+    on_row_hover: impl Fn(&mut V, usize, bool, &mut Window, &mut Context<V>) + Copy + 'static,
     on_row_click: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> Option<AnyElement> {
     if items.is_empty() {
@@ -1809,7 +1809,7 @@ pub fn render_merge_popout<V: Render + 'static>(
                 .id(("merge-pop-row", idx))
                 .w_full()
                 .px(px(7.0))
-                .py(px(4.0))
+                .py(px(5.0))
                 .rounded(px(4.0))
                 .border_1()
                 .border_color(if active {
@@ -1828,7 +1828,7 @@ pub fn render_merge_popout<V: Render + 'static>(
                 .gap(px(6.0))
                 .cursor_pointer()
                 .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                    on_row_hover(this, if *hovered { Some(jid) } else { None }, window, cx);
+                    on_row_hover(this, jid, *hovered, window, cx);
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1931,7 +1931,6 @@ pub fn render_merge_popout<V: Render + 'static>(
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
                         .children(rows),
                 ),
         )

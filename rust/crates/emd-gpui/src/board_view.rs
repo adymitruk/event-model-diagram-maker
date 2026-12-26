@@ -8736,22 +8736,23 @@ impl Render for EmdBoardView {
                         }
                     }
                 },
-                |this, jid_opt, _w, cx| {
-                    let all_jids = if let Some(p) = &mut this.merge_popout {
-                        p.hovered_join = jid_opt;
-                        Some(p.join_idxs.clone())
-                    } else {
-                        None
-                    };
-                    if let Some(jid) = jid_opt {
+                |this, jid, hovered, _w, cx| {
+                    if hovered {
+                        if let Some(p) = &mut this.merge_popout {
+                            p.hovered_join = Some(jid);
+                        }
                         this.hover_target = Some(FocusTarget::Connector {
                             join_idxs: vec![jid],
                             is_horizontal: true,
                         });
                         cx.notify();
-                    } else if let Some(jids) = all_jids {
+                    } else if let Some(p) = &mut this.merge_popout
+                        && p.hovered_join == Some(jid)
+                    {
+                        let all_jids = p.join_idxs.clone();
+                        p.hovered_join = None;
                         this.hover_target = Some(FocusTarget::Connector {
-                            join_idxs: jids,
+                            join_idxs: all_jids,
                             is_horizontal: true,
                         });
                         cx.notify();
