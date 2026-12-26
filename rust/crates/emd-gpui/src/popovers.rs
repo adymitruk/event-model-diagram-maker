@@ -1757,6 +1757,31 @@ pub fn render_export_popover<V: Render + 'static>(
     .into_any_element()
 }
 
+pub const MERGE_POPOUT_ROW_H: f32 = 28.0;
+pub const MERGE_POPOUT_LIST_PAD: f32 = 4.0;
+pub const MERGE_POPOUT_LIST_MAX_H: f32 = 252.0;
+
+/// Compute edge-proximity auto-scroll velocity in px/sec for the merge popout list.
+/// Returns negative values near the top edge (scroll up), positive near the bottom
+/// edge (scroll down), and `0.0` in the neutral middle zone or outside the list.
+pub fn merge_popout_edge_velocity(rel_y: f32, list_h: f32) -> f32 {
+    if list_h <= 1.0 {
+        return 0.0;
+    }
+    let edge_zone = (list_h * 0.28).clamp(32.0, 68.0).min(list_h * 0.45);
+    const MIN_SPEED: f32 = 45.0;
+    const MAX_SPEED: f32 = 460.0;
+    if rel_y >= 0.0 && rel_y < edge_zone {
+        let t = ((edge_zone - rel_y) / edge_zone).clamp(0.0, 1.0);
+        -(MIN_SPEED + (MAX_SPEED - MIN_SPEED) * t * t)
+    } else if rel_y > list_h - edge_zone && rel_y <= list_h {
+        let t = ((rel_y - (list_h - edge_zone)) / edge_zone).clamp(0.0, 1.0);
+        MIN_SPEED + (MAX_SPEED - MIN_SPEED) * t * t
+    } else {
+        0.0
+    }
+}
+
 #[derive(Clone)]
 pub struct MergePopoutItem {
     pub join_idx: usize,
@@ -1772,20 +1797,26 @@ pub fn render_merge_popout<V: Render + 'static>(
     items: &[MergePopoutItem],
     hovered_join: Option<usize>,
     anchor: (f32, f32),
+    scroll_y: f32,
+    list_bounds_out: (Rc<Cell<f32>>, Rc<Cell<f32>>),
     viewport_w: f32,
     viewport_h: f32,
     cx: &mut Context<V>,
     on_popout_hover: impl Fn(&mut V, bool, &mut Window, &mut Context<V>) + Copy + 'static,
     on_row_hover: impl Fn(&mut V, usize, bool, &mut Window, &mut Context<V>) + Copy + 'static,
     on_row_click: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + Copy + 'static,
+    on_scroll: impl Fn(&mut V, &ScrollEvent, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> Option<AnyElement> {
     if items.is_empty() {
         return None;
     }
     let pop_w = 320.0f32.min((viewport_w - 24.0).max(200.0));
-    let row_h = 28.0f32;
-    let list_max_h = 252.0f32;
-    let est_h = (32.0 + (items.len() as f32) * row_h + 12.0).min(list_max_h + 44.0);
+    let content_h = (items.len() as f32) * MERGE_POPOUT_ROW_H + MERGE_POPOUT_LIST_PAD * 2.0;
+    let list_h = content_h.min(MERGE_POPOUT_LIST_MAX_H);
+    let max_scroll = (content_h - list_h).max(0.0);
+    let clamped_scroll = scroll_y.clamp(0.0, max_scroll);
+    let has_scrollbar = max_scroll > 0.5;
+    let est_h = list_h + 30.0;
     let left_px = (anchor.0 - 24.0).clamp(8.0, (viewport_w - pop_w - 8.0).max(8.0));
     let top_px = if anchor.1 + 8.0 + est_h <= viewport_h - 8.0 {
         anchor.1 + 6.0
@@ -1797,6 +1828,7 @@ pub fn render_merge_popout<V: Render + 'static>(
         .map(|i| i.to_title.clone())
         .unwrap_or_default();
     let count = items.len();
+    let (list_bounds_y, list_bounds_h) = list_bounds_out;
 
     let rows: Vec<AnyElement> = items
         .iter()
@@ -1808,8 +1840,8 @@ pub fn render_merge_popout<V: Render + 'static>(
             div()
                 .id(("merge-pop-row", idx))
                 .w_full()
+                .h(px(MERGE_POPOUT_ROW_H))
                 .px(px(7.0))
-                .py(px(5.0))
                 .rounded(px(4.0))
                 .border_1()
                 .border_color(if active {
@@ -1873,6 +1905,21 @@ pub fn render_merge_popout<V: Render + 'static>(
         })
         .collect();
 
+    let scrollbar_thumb = has_scrollbar.then(|| {
+        let track_pad = 4.0f32;
+        let track_h = (list_h - track_pad * 2.0).max(16.0);
+        let thumb_h = ((list_h / content_h) * track_h).clamp(24.0, track_h);
+        let thumb_top = track_pad + (clamped_scroll / max_scroll) * (track_h - thumb_h);
+        div()
+            .absolute()
+            .right(px(3.0))
+            .top(px(thumb_top))
+            .w(px(4.0))
+            .h(px(thumb_h))
+            .rounded(px(2.0))
+            .bg(popover_border())
+    });
+
     Some(
         deferred(
             div()
@@ -1894,6 +1941,10 @@ pub fn render_merge_popout<V: Render + 'static>(
                     on_popout_hover(this, *hovered, window, cx);
                 }))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_scroll(this, ev, window, cx);
+                }))
                 .child(
                     div()
                         .px(px(9.0))
@@ -1926,12 +1977,36 @@ pub fn render_merge_popout<V: Render + 'static>(
                 .child(
                     div()
                         .id("emd-merge-popout-list")
-                        .p(px(4.0))
-                        .max_h(px(list_max_h))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .children(rows),
+                        .relative()
+                        .w_full()
+                        .h(px(list_h))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .child(
+                                    canvas(
+                                        move |bounds: Bounds<Pixels>, _window: &mut Window, _cx| {
+                                            list_bounds_y.set(f32::from(bounds.origin.y));
+                                            list_bounds_h.set(f32::from(bounds.size.height));
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .size_full(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(4.0))
+                                .right(px(if has_scrollbar { 10.0 } else { 4.0 }))
+                                .top(px(MERGE_POPOUT_LIST_PAD - clamped_scroll))
+                                .flex()
+                                .flex_col()
+                                .children(rows),
+                        )
+                        .when_some(scrollbar_thumb, |d, thumb| d.child(thumb)),
                 ),
         )
         .with_priority(22)

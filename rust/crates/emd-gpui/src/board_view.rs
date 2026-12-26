@@ -19,10 +19,11 @@ use crate::inline_edit::{
 use crate::mcp_bridge::McpBridgeHandle;
 use crate::modules::ModuleRegistry;
 use crate::popovers::{
-    AstAction, AstViewerState, ExportAction, MergePopoutItem, SettingsAction, SettingsViewData,
-    collect_clipped_cues, render_analyzer_popover, render_ast_popover, render_clipped_end_cues,
-    render_export_popover, render_help_popover, render_merge_popout, render_module_help_popover,
-    render_settings_popover, render_unlock_bar, word_bounds_at,
+    AstAction, AstViewerState, ExportAction, MERGE_POPOUT_LIST_MAX_H, MERGE_POPOUT_LIST_PAD,
+    MERGE_POPOUT_ROW_H, MergePopoutItem, SettingsAction, SettingsViewData, collect_clipped_cues,
+    merge_popout_edge_velocity, render_analyzer_popover, render_ast_popover,
+    render_clipped_end_cues, render_export_popover, render_help_popover, render_merge_popout,
+    render_module_help_popover, render_settings_popover, render_unlock_bar, word_bounds_at,
 };
 use crate::rmo_scrubber::{
     ActiveReplay, paint_clock_icon, render_card_data_body_interactive, render_rmo_scrubber,
@@ -197,10 +198,17 @@ enum PendingClickAction {
 #[derive(Clone)]
 struct MergePopoutState {
     join_idxs: Vec<usize>,
+    sorted_join_idxs: Vec<usize>,
     anchor: (f32, f32),
     hovered_join: Option<usize>,
     pointer_in_popout: bool,
     pinned: bool,
+    scroll_y: f32,
+    max_scroll: f32,
+    list_screen_y: Rc<Cell<f32>>,
+    list_screen_h: Rc<Cell<f32>>,
+    autoscroll_active: bool,
+    autoscroll_gen: u64,
 }
 
 pub struct EmdBoardView {
@@ -1789,6 +1797,186 @@ impl EmdBoardView {
         self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
     }
 
+    fn sorted_merge_join_idxs(&self, join_idxs: &[usize]) -> Vec<usize> {
+        let mut pairs: Vec<(usize, usize)> = join_idxs
+            .iter()
+            .filter_map(|&jid| {
+                let j = self.state.joins.get(jid)?;
+                let fc = self
+                    .state
+                    .card_by_id
+                    .get(&j.from_id)
+                    .and_then(|&i| self.state.cards.get(i))?;
+                Some((fc.slc, jid))
+            })
+            .collect();
+        pairs.sort_unstable();
+        pairs.dedup_by_key(|p| p.1);
+        pairs.into_iter().map(|(_, jid)| jid).collect()
+    }
+
+    fn new_merge_popout_state(
+        &self,
+        sorted_jids: Vec<usize>,
+        anchor: (f32, f32),
+        pinned: bool,
+    ) -> MergePopoutState {
+        let sorted_join_idxs = self.sorted_merge_join_idxs(&sorted_jids);
+        let content_h =
+            (sorted_join_idxs.len() as f32) * MERGE_POPOUT_ROW_H + MERGE_POPOUT_LIST_PAD * 2.0;
+        let max_scroll = (content_h - MERGE_POPOUT_LIST_MAX_H).max(0.0);
+        MergePopoutState {
+            join_idxs: sorted_jids,
+            sorted_join_idxs,
+            anchor,
+            hovered_join: None,
+            pointer_in_popout: false,
+            pinned,
+            scroll_y: 0.0,
+            max_scroll,
+            list_screen_y: Rc::new(Cell::new(0.0)),
+            list_screen_h: Rc::new(Cell::new(0.0)),
+            autoscroll_active: false,
+            autoscroll_gen: 0,
+        }
+    }
+
+    fn scroll_merge_popout(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        let dy = match ev.delta {
+            ScrollDelta::Pixels(p) => -f32::from(p.y),
+            ScrollDelta::Lines(l) => -l.y * MERGE_POPOUT_ROW_H,
+        };
+        let scrolled = if let Some(p) = &mut self.merge_popout {
+            if p.max_scroll <= 0.5 {
+                false
+            } else {
+                let next = (p.scroll_y + dy).clamp(0.0, p.max_scroll);
+                if (next - p.scroll_y).abs() > 0.01 {
+                    p.scroll_y = next;
+                    true
+                } else {
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if scrolled {
+            let win_y = self.last_window_mouse_y;
+            let _ = self.sync_merge_popout_hover_at_y(win_y);
+            cx.notify();
+        }
+    }
+
+    fn sync_merge_popout_hover_at_y(&mut self, win_y: f32) -> bool {
+        let Some(p) = &mut self.merge_popout else {
+            return false;
+        };
+        if !p.pointer_in_popout {
+            return false;
+        }
+        let list_y = p.list_screen_y.get();
+        let list_h = p.list_screen_h.get();
+        if list_h <= 1.0 {
+            return false;
+        }
+        let rel_y = win_y - list_y;
+        let next_jid = if rel_y >= 0.0 && rel_y <= list_h {
+            let content_y = rel_y + p.scroll_y - MERGE_POPOUT_LIST_PAD;
+            if content_y >= 0.0 {
+                let idx = (content_y / MERGE_POPOUT_ROW_H).floor() as usize;
+                p.sorted_join_idxs.get(idx).copied()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if p.hovered_join == next_jid {
+            return false;
+        }
+        p.hovered_join = next_jid;
+        let target_jids = match next_jid {
+            Some(jid) => vec![jid],
+            None => p.join_idxs.clone(),
+        };
+        self.hover_gen = self.hover_gen.wrapping_add(1);
+        self.hover_card_raw = None;
+        self.hover_target = Some(FocusTarget::Connector {
+            join_idxs: target_jids,
+            is_horizontal: true,
+        });
+        true
+    }
+
+    fn maybe_start_merge_popout_autoscroll(&mut self, cx: &mut Context<Self>) {
+        let win_y = self.last_window_mouse_y;
+        let gen_id = {
+            let Some(p) = &mut self.merge_popout else {
+                return;
+            };
+            if !p.pointer_in_popout || p.max_scroll <= 0.5 || p.autoscroll_active {
+                return;
+            }
+            let list_y = p.list_screen_y.get();
+            let list_h = p.list_screen_h.get();
+            let vel = merge_popout_edge_velocity(win_y - list_y, list_h);
+            if vel.abs() <= 0.1
+                || (vel < 0.0 && p.scroll_y <= 0.01)
+                || (vel > 0.0 && p.scroll_y >= p.max_scroll - 0.01)
+            {
+                return;
+            }
+            p.autoscroll_active = true;
+            p.autoscroll_gen = p.autoscroll_gen.wrapping_add(1);
+            p.autoscroll_gen
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let Some(p) = &mut this.merge_popout else {
+                            return false;
+                        };
+                        if p.autoscroll_gen != gen_id {
+                            return false;
+                        }
+                        if !p.pointer_in_popout || p.max_scroll <= 0.5 {
+                            p.autoscroll_active = false;
+                            return false;
+                        }
+                        let list_y = p.list_screen_y.get();
+                        let list_h = p.list_screen_h.get();
+                        let vel =
+                            merge_popout_edge_velocity(this.last_window_mouse_y - list_y, list_h);
+                        if vel.abs() <= 0.1 {
+                            p.autoscroll_active = false;
+                            return false;
+                        }
+                        let dt = 0.016f32;
+                        let next = (p.scroll_y + vel * dt).clamp(0.0, p.max_scroll);
+                        if (next - p.scroll_y).abs() <= 0.01 {
+                            p.autoscroll_active = false;
+                            return false;
+                        }
+                        p.scroll_y = next;
+                        let cur_y = this.last_window_mouse_y;
+                        let _ = this.sync_merge_popout_hover_at_y(cur_y);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn schedule_close_merge_popout(&mut self, cx: &mut Context<Self>) {
         if self.merge_popout.as_ref().is_none_or(|m| m.pinned) {
             return;
@@ -2295,13 +2483,8 @@ impl EmdBoardView {
                     .is_some_and(|p| p.join_idxs == sorted_jids);
                 if !same_pop {
                     self.hover_card_raw = None;
-                    self.merge_popout = Some(MergePopoutState {
-                        join_idxs: sorted_jids,
-                        anchor: (pos_x, pos_y),
-                        hovered_join: None,
-                        pointer_in_popout: false,
-                        pinned: false,
-                    });
+                    self.merge_popout =
+                        Some(self.new_merge_popout_state(sorted_jids, (pos_x, pos_y), false));
                 }
             } else {
                 self.merge_popout = None;
@@ -2352,13 +2535,8 @@ impl EmdBoardView {
                     .is_some_and(|p| p.join_idxs == sorted_jids);
                 if !same_pop {
                     self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
-                    self.merge_popout = Some(MergePopoutState {
-                        join_idxs: sorted_jids,
-                        anchor: (pos_x, pos_y),
-                        hovered_join: None,
-                        pointer_in_popout: false,
-                        pinned: true,
-                    });
+                    self.merge_popout =
+                        Some(self.new_merge_popout_state(sorted_jids, (pos_x, pos_y), true));
                     self.schedule_hover(
                         Some(FocusTarget::Connector {
                             join_idxs: hit.join_idxs,
@@ -8739,6 +8917,8 @@ impl Render for EmdBoardView {
                 &items,
                 pop.hovered_join,
                 pop.anchor,
+                pop.scroll_y,
+                (pop.list_screen_y.clone(), pop.list_screen_h.clone()),
                 self.viewport_w,
                 self.viewport_h,
                 cx,
@@ -8749,8 +8929,11 @@ impl Render for EmdBoardView {
                             this.merge_popout_gen = this.merge_popout_gen.wrapping_add(1);
                             this.hover_gen = this.hover_gen.wrapping_add(1);
                             this.hover_card_raw = None;
+                            this.maybe_start_merge_popout_autoscroll(cx);
                         } else {
                             p.hovered_join = None;
+                            p.autoscroll_active = false;
+                            p.autoscroll_gen = p.autoscroll_gen.wrapping_add(1);
                             this.schedule_close_merge_popout(cx);
                         }
                     }
@@ -8766,6 +8949,7 @@ impl Render for EmdBoardView {
                             join_idxs: vec![jid],
                             is_horizontal: true,
                         });
+                        this.maybe_start_merge_popout_autoscroll(cx);
                         cx.notify();
                     } else if let Some(p) = &mut this.merge_popout
                         && p.hovered_join == Some(jid)
@@ -8781,6 +8965,9 @@ impl Render for EmdBoardView {
                 },
                 |this, jid, _w, cx| {
                     this.reveal_join_endpoints(&[jid], cx);
+                },
+                |this, ev, _w, cx| {
+                    this.scroll_merge_popout(ev, cx);
                 },
             )
         } else {
@@ -9072,6 +9259,13 @@ impl Render for EmdBoardView {
                 this.last_window_mouse_x = win_x;
                 this.last_window_mouse_y = win_y;
                 this.hover_pointer = (win_x, win_y - this.header_offset_y());
+                if this
+                    .merge_popout
+                    .as_ref()
+                    .is_some_and(|p| p.pointer_in_popout)
+                {
+                    this.maybe_start_merge_popout_autoscroll(cx);
+                }
                 if win_y > HEADER_BAR_H {
                     this.header_dismissed_top = false;
                 }
@@ -9234,6 +9428,14 @@ impl Render for EmdBoardView {
             )
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
                 if !ev.modifiers.control {
+                    if this
+                        .merge_popout
+                        .as_ref()
+                        .is_some_and(|p| p.pointer_in_popout)
+                    {
+                        this.scroll_merge_popout(ev, cx);
+                        return;
+                    }
                     if this.active_replay.is_some() {
                         this.handle_replay_scroll_event(ev, cx);
                         return;
@@ -12425,7 +12627,10 @@ pub(crate) fn event_focus_rect(
 
 #[cfg(test)]
 mod tests {
-    use super::event_focus_rect;
+    use super::{
+        MERGE_POPOUT_LIST_MAX_H, TouchPhase, event_focus_rect, merge_popout_edge_velocity,
+        update_replay_scroll_latch,
+    };
     use emd_core::{BoardEvent, BoardState, EventLog, GwtCard, Prop, RmoReplayIndex};
     use emd_layout::{BoardLayout, LayoutConfig};
 
@@ -12619,5 +12824,32 @@ mod tests {
         assert!(update_replay_scroll_latch(true, TouchPhase::Moved, false));
         assert!(!update_replay_scroll_latch(true, TouchPhase::Ended, false));
         assert!(!update_replay_scroll_latch(true, TouchPhase::Started, false));
+    }
+
+    #[test]
+    fn merge_popout_edge_velocity_scales_with_proximity() {
+        let list_h = MERGE_POPOUT_LIST_MAX_H;
+        assert_eq!(merge_popout_edge_velocity(list_h * 0.5, list_h), 0.0);
+        assert_eq!(merge_popout_edge_velocity(list_h * 0.4, list_h), 0.0);
+        assert_eq!(merge_popout_edge_velocity(list_h * 0.6, list_h), 0.0);
+        assert_eq!(merge_popout_edge_velocity(-5.0, list_h), 0.0);
+        assert_eq!(merge_popout_edge_velocity(list_h + 5.0, list_h), 0.0);
+        assert_eq!(merge_popout_edge_velocity(0.0, 0.0), 0.0);
+
+        let top_inner = merge_popout_edge_velocity(40.0, list_h);
+        let top_edge = merge_popout_edge_velocity(2.0, list_h);
+        assert!(top_inner < 0.0, "near top edge should scroll up");
+        assert!(
+            top_edge < top_inner,
+            "closer to top edge ({top_edge}) should scroll up faster than inner edge ({top_inner})"
+        );
+
+        let bot_inner = merge_popout_edge_velocity(list_h - 40.0, list_h);
+        let bot_edge = merge_popout_edge_velocity(list_h - 2.0, list_h);
+        assert!(bot_inner > 0.0, "near bottom edge should scroll down");
+        assert!(
+            bot_edge > bot_inner,
+            "closer to bottom edge ({bot_edge}) should scroll down faster than inner edge ({bot_inner})"
+        );
     }
 }
