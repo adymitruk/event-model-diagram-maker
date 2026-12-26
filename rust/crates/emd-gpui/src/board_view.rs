@@ -55,8 +55,8 @@ use gpui_kit::{
     AnyElement, Bounds, ClipboardItem, CursorStyle, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta, ScrollEvent,
-    StatefulInteractiveElement, Styled, UTF16Selection, Window, canvas, deferred, div, hsla, px,
-    rgb,
+    StatefulInteractiveElement, Styled, TouchPhase, UTF16Selection, Window, canvas, deferred, div,
+    hsla, px, rgb,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -172,6 +172,21 @@ struct ScrollbarDrag {
     max_scroll: f32,
 }
 
+fn update_replay_scroll_latch(latched: bool, phase: TouchPhase, replay_active: bool) -> bool {
+    if replay_active {
+        match phase {
+            TouchPhase::Started => true,
+            TouchPhase::Ended | TouchPhase::Cancelled => false,
+            TouchPhase::Moved => latched,
+        }
+    } else {
+        match phase {
+            TouchPhase::Started | TouchPhase::Ended | TouchPhase::Cancelled => false,
+            TouchPhase::Moved => latched,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum PendingClickAction {
     ClearBoardFocus,
@@ -258,6 +273,7 @@ pub struct EmdBoardView {
     hud_tooltip: Option<String>,
     export_toast: Option<String>,
     active_replay: Option<ActiveReplay>,
+    replay_scroll_latch: bool,
     lock_target: Option<FocusTarget>,
     lock_instances: Vec<usize>,
     lock_instance_idx: usize,
@@ -476,6 +492,7 @@ impl EmdBoardView {
             hud_tooltip: None,
             export_toast: None,
             active_replay: None,
+            replay_scroll_latch: false,
             lock_target: None,
             lock_instances: Vec::new(),
             lock_instance_idx: 0,
@@ -1721,6 +1738,19 @@ impl EmdBoardView {
         cx.notify();
     }
 
+    fn handle_replay_scroll_event(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        self.replay_scroll_latch = update_replay_scroll_latch(
+            self.replay_scroll_latch,
+            ev.touch_phase,
+            true,
+        );
+        let dy = match ev.delta {
+            ScrollDelta::Pixels(p) => -f32::from(p.y) * 0.6,
+            ScrollDelta::Lines(l) => -l.y * 28.0,
+        };
+        self.scroll_replay_tape(dy, cx);
+    }
+
     fn scroll_replay_tape(&mut self, delta_y: f32, cx: &mut Context<Self>) {
         let Some(ar) = &mut self.active_replay else {
             return;
@@ -1730,9 +1760,13 @@ impl EmdBoardView {
         };
         let max_y = ar.max_scroll(tape);
         ar.snap_pending = false;
+        let prev_scroll = ar.scroll_y;
+        let prev_step = ar.step_idx;
         ar.scroll_y = (ar.scroll_y + delta_y).clamp(0.0, max_y);
         ar.step_idx = ar.step_at_y(ar.scroll_y, tape);
-        cx.notify();
+        if (ar.scroll_y - prev_scroll).abs() > f32::EPSILON || ar.step_idx != prev_step {
+            cx.notify();
+        }
     }
 
     fn has_menu_dialog_open(&self) -> bool {
@@ -3624,11 +3658,7 @@ impl EmdBoardView {
                             {
                                 this.open_rmo_replay(card_idx, cx);
                             }
-                            let dy = match ev.delta {
-                                ScrollDelta::Pixels(p) => -f32::from(p.y) * 0.6,
-                                ScrollDelta::Lines(l) => -l.y * 28.0,
-                            };
-                            this.scroll_replay_tape(dy, cx);
+                            this.handle_replay_scroll_event(ev, cx);
                         }))
                         .child(paint_clock_icon(icon_sz, text_primary())),
                 )
@@ -8763,7 +8793,7 @@ impl Render for EmdBoardView {
                     this.start_replay_drag(mouse_y, cx);
                 },
                 |this, step_idx, _w, cx| this.click_replay_step(step_idx, cx),
-                |this, dy, _w, cx| this.scroll_replay_tape(dy, cx),
+                |this, ev, _w, cx| this.handle_replay_scroll_event(ev, cx),
             ))
         });
 
@@ -9181,6 +9211,23 @@ impl Render for EmdBoardView {
                 }),
             )
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
+                if !ev.modifiers.control {
+                    if this.active_replay.is_some() {
+                        this.handle_replay_scroll_event(ev, cx);
+                        return;
+                    }
+                    if this.replay_scroll_latch {
+                        let next_latch = update_replay_scroll_latch(
+                            this.replay_scroll_latch,
+                            ev.touch_phase,
+                            false,
+                        );
+                        this.replay_scroll_latch = next_latch;
+                        if ev.touch_phase != TouchPhase::Started {
+                            return;
+                        }
+                    }
+                }
                 let (dx, dy) = match ev.delta {
                     ScrollDelta::Pixels(p) => (-f32::from(p.x), -f32::from(p.y)),
                     ScrollDelta::Lines(l) => (-l.x * 48.0, -l.y * 48.0),
@@ -12535,5 +12582,20 @@ mod tests {
         assert_eq!(scale, 2.0);
         assert_eq!((scale * 5.0).clamp(0.2, 3.0), 3.0);
         assert_eq!((scale * 0.01).clamp(0.2, 3.0), 0.2);
+    }
+
+    #[test]
+    fn replay_scroll_latch_swallows_momentum_tail_without_sticking() {
+        // Active replay: Started latches, Moved keeps latched, Ended clears.
+        assert!(update_replay_scroll_latch(false, TouchPhase::Started, true));
+        assert!(update_replay_scroll_latch(true, TouchPhase::Moved, true));
+        assert!(!update_replay_scroll_latch(true, TouchPhase::Ended, true));
+        // Non-touch wheel Moved without prior Started must not stick latch.
+        assert!(!update_replay_scroll_latch(false, TouchPhase::Moved, true));
+        // Dismissed replay while coasting: Moved stays latched (swallowed), Ended clears (swallowed),
+        // and a fresh Started clears and allows normal canvas scrolling.
+        assert!(update_replay_scroll_latch(true, TouchPhase::Moved, false));
+        assert!(!update_replay_scroll_latch(true, TouchPhase::Ended, false));
+        assert!(!update_replay_scroll_latch(true, TouchPhase::Started, false));
     }
 }

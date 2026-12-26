@@ -7,7 +7,7 @@ use emd_layout::{Rect, RmoTapeLayout, collection_col_widths};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, PathBuilder, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    MouseDownEvent, ParentElement, PathBuilder, Pixels, Point, Render, ScrollEvent,
     StatefulInteractiveElement, Styled, Window, canvas, deferred, div, px, rgb,
 };
 use std::cell::{Cell, RefCell};
@@ -508,7 +508,7 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
     cx: &mut Context<V>,
     on_drag_start: impl Fn(&mut V, f32, &mut Window, &mut Context<V>) + Copy + 'static,
     on_seek_step: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + Copy + 'static,
-    on_scroll_tape: impl Fn(&mut V, f32, &mut Window, &mut Context<V>) + Copy + 'static,
+    on_scroll_tape: impl Fn(&mut V, &ScrollEvent, &mut Window, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
     let s = scale.max(0.4);
     let gap_px = 10.0f32;
@@ -714,11 +714,7 @@ pub fn render_rmo_scrubber<V: Render + 'static>(
         )
         .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
             cx.stop_propagation();
-            let dy = match ev.delta {
-                ScrollDelta::Pixels(p) => -f32::from(p.y) * 0.6,
-                ScrollDelta::Lines(l) => -l.y * 28.0,
-            };
-            on_scroll_tape(this, dy, window, cx);
+            on_scroll_tape(this, ev, window, cx);
         }))
         .children(tape_children);
 
