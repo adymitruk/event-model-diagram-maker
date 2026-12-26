@@ -205,10 +205,19 @@ struct MergePopoutState {
     pinned: bool,
     scroll_y: f32,
     max_scroll: f32,
+    popout_rect: Rc<Cell<(f32, f32, f32, f32)>>,
     list_screen_y: Rc<Cell<f32>>,
     list_screen_h: Rc<Cell<f32>>,
+    scroll_keepalive: bool,
     autoscroll_active: bool,
     autoscroll_gen: u64,
+}
+
+impl MergePopoutState {
+    fn contains_window_point(&self, x: f32, y: f32) -> bool {
+        let (rx, ry, rw, rh) = self.popout_rect.get();
+        rw > 1.0 && rh > 1.0 && x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+    }
 }
 
 pub struct EmdBoardView {
@@ -1834,8 +1843,10 @@ impl EmdBoardView {
             pinned,
             scroll_y: 0.0,
             max_scroll,
+            popout_rect: Rc::new(Cell::new((0.0, 0.0, 0.0, 0.0))),
             list_screen_y: Rc::new(Cell::new(0.0)),
             list_screen_h: Rc::new(Cell::new(0.0)),
+            scroll_keepalive: false,
             autoscroll_active: false,
             autoscroll_gen: 0,
         }
@@ -1847,6 +1858,9 @@ impl EmdBoardView {
             ScrollDelta::Lines(l) => -l.y * MERGE_POPOUT_ROW_H,
         };
         let scrolled = if let Some(p) = &mut self.merge_popout {
+            p.scroll_keepalive = true;
+            p.pointer_in_popout = true;
+            self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
             if p.max_scroll <= 0.5 {
                 false
             } else {
@@ -8918,19 +8932,30 @@ impl Render for EmdBoardView {
                 pop.hovered_join,
                 pop.anchor,
                 pop.scroll_y,
+                pop.popout_rect.clone(),
                 (pop.list_screen_y.clone(), pop.list_screen_h.clone()),
                 self.viewport_w,
                 self.viewport_h,
                 cx,
                 |this, inside, _w, cx| {
                     if let Some(p) = &mut this.merge_popout {
-                        p.pointer_in_popout = inside;
                         if inside {
+                            p.pointer_in_popout = true;
                             this.merge_popout_gen = this.merge_popout_gen.wrapping_add(1);
                             this.hover_gen = this.hover_gen.wrapping_add(1);
                             this.hover_card_raw = None;
                             this.maybe_start_merge_popout_autoscroll(cx);
+                        } else if p.scroll_keepalive
+                            && p.contains_window_point(
+                                this.last_window_mouse_x,
+                                this.last_window_mouse_y,
+                            )
+                        {
+                            // Ignore spurious hover-exit caused by gpui-pre overwriting
+                            // window.mouse_position on ScrollEvent while pointer stays inside.
+                            p.pointer_in_popout = true;
                         } else {
+                            p.pointer_in_popout = false;
                             p.hovered_join = None;
                             p.autoscroll_active = false;
                             p.autoscroll_gen = p.autoscroll_gen.wrapping_add(1);
@@ -9259,12 +9284,17 @@ impl Render for EmdBoardView {
                 this.last_window_mouse_x = win_x;
                 this.last_window_mouse_y = win_y;
                 this.hover_pointer = (win_x, win_y - this.header_offset_y());
-                if this
-                    .merge_popout
-                    .as_ref()
-                    .is_some_and(|p| p.pointer_in_popout)
-                {
-                    this.maybe_start_merge_popout_autoscroll(cx);
+                if let Some(p) = &mut this.merge_popout {
+                    p.scroll_keepalive = false;
+                    if p.pointer_in_popout && !p.contains_window_point(win_x, win_y) {
+                        p.pointer_in_popout = false;
+                        p.hovered_join = None;
+                        p.autoscroll_active = false;
+                        p.autoscroll_gen = p.autoscroll_gen.wrapping_add(1);
+                        this.schedule_close_merge_popout(cx);
+                    } else if p.pointer_in_popout {
+                        this.maybe_start_merge_popout_autoscroll(cx);
+                    }
                 }
                 if win_y > HEADER_BAR_H {
                     this.header_dismissed_top = false;
@@ -9428,11 +9458,13 @@ impl Render for EmdBoardView {
             )
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
                 if !ev.modifiers.control {
-                    if this
-                        .merge_popout
-                        .as_ref()
-                        .is_some_and(|p| p.pointer_in_popout)
-                    {
+                    if this.merge_popout.as_ref().is_some_and(|p| {
+                        p.pointer_in_popout
+                            || p.contains_window_point(
+                                this.last_window_mouse_x,
+                                this.last_window_mouse_y,
+                            )
+                    }) {
                         this.scroll_merge_popout(ev, cx);
                         return;
                     }

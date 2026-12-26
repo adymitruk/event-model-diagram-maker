@@ -1798,6 +1798,7 @@ pub fn render_merge_popout<V: Render + 'static>(
     hovered_join: Option<usize>,
     anchor: (f32, f32),
     scroll_y: f32,
+    popout_rect_out: Rc<Cell<(f32, f32, f32, f32)>>,
     list_bounds_out: (Rc<Cell<f32>>, Rc<Cell<f32>>),
     viewport_w: f32,
     viewport_h: f32,
@@ -1945,6 +1946,25 @@ pub fn render_merge_popout<V: Render + 'static>(
                     cx.stop_propagation();
                     on_scroll(this, ev, window, cx);
                 }))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(
+                            canvas(
+                                move |bounds: Bounds<Pixels>, _window: &mut Window, _cx| {
+                                    popout_rect_out.set((
+                                        f32::from(bounds.origin.x),
+                                        f32::from(bounds.origin.y),
+                                        f32::from(bounds.size.width),
+                                        f32::from(bounds.size.height),
+                                    ));
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .size_full(),
+                        ),
+                )
                 .child(
                     div()
                         .px(px(9.0))
