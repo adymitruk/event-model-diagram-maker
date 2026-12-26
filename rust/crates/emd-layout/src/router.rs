@@ -111,10 +111,11 @@ impl ConnectorPrimitive {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConnectorHit {
     pub join_idxs: Vec<usize>,
     pub is_horizontal: bool,
+    pub h_y: Option<f32>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -154,6 +155,7 @@ impl ConnectorBand {
                 return Some(ConnectorHit {
                     join_idxs: join_idxs.clone(),
                     is_horizontal: true,
+                    h_y: Some(*y),
                 });
             }
         }
@@ -177,16 +179,19 @@ impl ConnectorBand {
                     return Some(ConnectorHit {
                         join_idxs: h_join_idxs.clone(),
                         is_horizontal: true,
+                        h_y: Some(*y + *size * 0.5),
                     });
                 } else if !v_join_idxs.is_empty() {
                     return Some(ConnectorHit {
                         join_idxs: v_join_idxs.clone(),
                         is_horizontal: false,
+                        h_y: None,
                     });
                 } else if !h_join_idxs.is_empty() {
                     return Some(ConnectorHit {
                         join_idxs: h_join_idxs.clone(),
                         is_horizontal: true,
+                        h_y: Some(*y + *size * 0.5),
                     });
                 }
             }
@@ -214,6 +219,7 @@ impl ConnectorBand {
                     return Some(ConnectorHit {
                         join_idxs,
                         is_horizontal: true,
+                        h_y: Some(*y + *size * 0.5),
                     });
                 }
             }
@@ -235,6 +241,7 @@ impl ConnectorBand {
                 return Some(ConnectorHit {
                     join_idxs: join_idxs.clone(),
                     is_horizontal: true,
+                    h_y: Some(*y + *size * 0.5),
                 });
             }
         }
@@ -255,6 +262,7 @@ impl ConnectorBand {
                 return Some(ConnectorHit {
                     join_idxs: join_idxs.clone(),
                     is_horizontal: false,
+                    h_y: None,
                 });
             }
         }
@@ -274,6 +282,7 @@ impl ConnectorBand {
                 return Some(ConnectorHit {
                     join_idxs: join_idxs.clone(),
                     is_horizontal: false,
+                    h_y: None,
                 });
             }
         }
@@ -970,6 +979,7 @@ mod tests {
             Some(ConnectorHit {
                 join_idxs: vec![3],
                 is_horizontal: true,
+                h_y: Some(424.0),
             })
         );
         assert_eq!(
@@ -977,6 +987,7 @@ mod tests {
             Some(ConnectorHit {
                 join_idxs: vec![7],
                 is_horizontal: false,
+                h_y: None,
             })
         );
         assert_eq!(band.hit_test(10.0, 410.0, 4.0), None);

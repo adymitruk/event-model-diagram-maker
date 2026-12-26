@@ -298,6 +298,7 @@ pub struct EmdBoardView {
     hover_card_raw: Option<usize>,
     hover_gen: u64,
     hover_pointer: (f32, f32),
+    hover_connector_y: Option<f32>,
     merge_popout: Option<MergePopoutState>,
     merge_popout_gen: u64,
     last_revealed_end: HashMap<Vec<usize>, usize>,
@@ -517,6 +518,7 @@ impl EmdBoardView {
             hover_card_raw: None,
             hover_gen: 0,
             hover_pointer: (0.0, 0.0),
+            hover_connector_y: None,
             merge_popout: None,
             merge_popout_gen: 0,
             last_revealed_end: HashMap::new(),
@@ -1801,6 +1803,7 @@ impl EmdBoardView {
     fn clear_hover_state(&mut self) {
         self.hover_target = None;
         self.hover_card_raw = None;
+        self.hover_connector_y = None;
         self.hover_gen = self.hover_gen.wrapping_add(1);
         self.merge_popout = None;
         self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
@@ -2486,6 +2489,8 @@ impl EmdBoardView {
         let board_y = pos_y + self.scroll_y;
         let tol = (self.config.tile * 0.6).max(6.0);
         if let Some(hit) = band.hit_test(board_x, board_y, tol) {
+            self.hover_connector_y = hit.h_y;
+            let anchor_y = hit.h_y.map(|y| y - self.scroll_y).unwrap_or(pos_y);
             if self.config.merged_connectors && hit.join_idxs.len() >= 2 && self.lock_target.is_none() {
                 self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
                 let mut sorted_jids = hit.join_idxs.clone();
@@ -2498,7 +2503,7 @@ impl EmdBoardView {
                 if !same_pop {
                     self.hover_card_raw = None;
                     self.merge_popout =
-                        Some(self.new_merge_popout_state(sorted_jids, (pos_x, pos_y), false));
+                        Some(self.new_merge_popout_state(sorted_jids, (pos_x, anchor_y), false));
                 }
             } else {
                 self.merge_popout = None;
@@ -2515,10 +2520,13 @@ impl EmdBoardView {
             } else {
                 self.schedule_hover(Some(next), cx);
             }
-        } else if self.merge_popout.is_some() {
-            self.schedule_close_merge_popout(cx);
-        } else if matches!(self.hover_target, Some(FocusTarget::Connector { .. })) {
-            self.schedule_hover(None, cx);
+        } else {
+            self.hover_connector_y = None;
+            if self.merge_popout.is_some() {
+                self.schedule_close_merge_popout(cx);
+            } else if matches!(self.hover_target, Some(FocusTarget::Connector { .. })) {
+                self.schedule_hover(None, cx);
+            }
         }
     }
 
@@ -2536,6 +2544,8 @@ impl EmdBoardView {
         let board_y = pos_y + self.scroll_y;
         let tol = (self.config.tile * 0.6).max(6.0);
         if let Some(hit) = band.hit_test(board_x, board_y, tol) {
+            self.hover_connector_y = hit.h_y;
+            let anchor_y = hit.h_y.map(|y| y - self.scroll_y).unwrap_or(pos_y);
             if self.config.merged_connectors
                 && hit.join_idxs.len() >= 2
                 && self.lock_target.is_none()
@@ -2550,7 +2560,7 @@ impl EmdBoardView {
                 if !same_pop {
                     self.merge_popout_gen = self.merge_popout_gen.wrapping_add(1);
                     self.merge_popout =
-                        Some(self.new_merge_popout_state(sorted_jids, (pos_x, pos_y), true));
+                        Some(self.new_merge_popout_state(sorted_jids, (pos_x, anchor_y), true));
                     self.schedule_hover(
                         Some(FocusTarget::Connector {
                             join_idxs: hit.join_idxs,
@@ -8873,6 +8883,7 @@ impl Render for EmdBoardView {
             let cues = collect_clipped_cues(
                 &self.state,
                 &self.layout,
+                &self.replay_index,
                 join_idxs,
                 cue_pointer.0,
                 ox,
@@ -8882,7 +8893,27 @@ impl Render for EmdBoardView {
                 self.layout.config.lane_gutter,
                 self.layout.config.wfl_h,
             );
-            render_clipped_end_cues(&cues, cue_pointer, self.viewport_w, self.viewport_h)
+            let connector_y = if let Some(pop) = &self.merge_popout {
+                pop.anchor.1
+            } else {
+                self.hover_connector_y
+                    .map(|y| y - oy)
+                    .unwrap_or(cue_pointer.1)
+            };
+            let avoid_x_range = self.merge_popout.as_ref().map(|pop| {
+                let pop_w = 320.0f32.min((self.viewport_w - 24.0).max(200.0));
+                let pop_left =
+                    (pop.anchor.0 - 24.0).clamp(8.0, (self.viewport_w - pop_w - 8.0).max(8.0));
+                (pop_left, pop_left + pop_w)
+            });
+            render_clipped_end_cues(
+                &cues,
+                cue_pointer.0,
+                connector_y,
+                avoid_x_range,
+                self.viewport_w,
+                self.viewport_h,
+            )
         } else {
             None
         };

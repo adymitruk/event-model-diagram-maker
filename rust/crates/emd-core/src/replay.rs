@@ -400,4 +400,184 @@ impl RmoReplayIndex {
     pub fn get(&self, rmo_card_idx: usize) -> Option<&RmoFamilyReplay> {
         self.by_rmo_card_idx.get(&rmo_card_idx)
     }
+
+    /// Returns the RMO snapshot matching the state after `evt_card_idx` applied.
+    /// Prefers an exact `board_evt_idx` step match; otherwise falls back to the
+    /// last step whose board event is in a slice `<= evt.slc` (or the initial step).
+    pub fn snapshot_for_evt(
+        &self,
+        rmo_card_idx: usize,
+        evt_card_idx: usize,
+        state: &BoardState,
+    ) -> Option<&GwtCard> {
+        let fam = self.by_rmo_card_idx.get(&rmo_card_idx)?;
+        if let Some(step) = fam.steps.iter().find(|s| s.board_evt_idx == Some(evt_card_idx)) {
+            return Some(&step.rmo_snapshot);
+        }
+        let evt_slc = state.cards.get(evt_card_idx)?.slc;
+        let fallback = fam
+            .steps
+            .iter()
+            .filter(|s| {
+                s.board_evt_idx
+                    .and_then(|idx| state.cards.get(idx))
+                    .is_some_and(|c| c.slc <= evt_slc)
+            })
+            .last()
+            .or_else(|| fam.steps.first());
+        fallback.map(|s| &s.rmo_snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::BoardEvent;
+    use crate::EventLog;
+
+    #[test]
+    fn snapshot_for_evt_returns_progressive_rmo_states() {
+        let log = EventLog::from_events(vec![
+            BoardEvent::BoardTitleSet {
+                title: "Replay Lookup".into(),
+            },
+            BoardEvent::ServiceAdded {
+                name: "Core".into(),
+                lane: None,
+            },
+            BoardEvent::WorkflowAdded {
+                goal: "Flow".into(),
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: None,
+                at: None,
+                auto_placeholder: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("evt-1".into()),
+                slc: Some(1),
+                band: Some("lba".into()),
+                lane: Some("Core".into()),
+                kind: Some("evt".into()),
+                title: "First Happened".into(),
+                props: vec![Prop {
+                    name: "step".into(),
+                    value: "1".into(),
+                }],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: None,
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: None,
+                at: None,
+                auto_placeholder: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("evt-2".into()),
+                slc: Some(2),
+                band: Some("lba".into()),
+                lane: Some("Core".into()),
+                kind: Some("evt".into()),
+                title: "Second Happened".into(),
+                props: vec![Prop {
+                    name: "step".into(),
+                    value: "2".into(),
+                }],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: None,
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: None,
+                at: None,
+                auto_placeholder: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("rmo-1".into()),
+                slc: Some(3),
+                band: Some("mba".into()),
+                lane: Some("Core".into()),
+                kind: Some("rmo".into()),
+                title: "Summary".into(),
+                props: vec![],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: Some("gwt-1".into()),
+            },
+            BoardEvent::JoinAdded {
+                from_id: "evt-1".into(),
+                to_id: "rmo-1".into(),
+            },
+            BoardEvent::JoinAdded {
+                from_id: "evt-2".into(),
+                to_id: "rmo-1".into(),
+            },
+            BoardEvent::GwtTimelineAdded {
+                slc: Some(3),
+                id: Some("gwt-1".into()),
+                is_emd: true,
+                rmo_id: Some("rmo-1".into()),
+                cards: vec![
+                    GwtCard {
+                        kind: "rmo".into(),
+                        title: "Summary".into(),
+                        props: vec![],
+                        collections: vec![],
+                    },
+                    GwtCard {
+                        kind: "evt".into(),
+                        title: "First Happened".into(),
+                        props: vec![Prop {
+                            name: "step".into(),
+                            value: "1".into(),
+                        }],
+                        collections: vec![],
+                    },
+                    GwtCard {
+                        kind: "rmo".into(),
+                        title: "Summary".into(),
+                        props: vec![Prop {
+                            name: "step".into(),
+                            value: "1".into(),
+                        }],
+                        collections: vec![],
+                    },
+                    GwtCard {
+                        kind: "evt".into(),
+                        title: "Second Happened".into(),
+                        props: vec![Prop {
+                            name: "step".into(),
+                            value: "2".into(),
+                        }],
+                        collections: vec![],
+                    },
+                    GwtCard {
+                        kind: "rmo".into(),
+                        title: "Summary".into(),
+                        props: vec![Prop {
+                            name: "step".into(),
+                            value: "2".into(),
+                        }],
+                        collections: vec![],
+                    },
+                ],
+            },
+        ]);
+        let state = log.current_state();
+        let idx = RmoReplayIndex::build(state);
+        let evt1 = *state.card_by_id.get("evt-1").unwrap();
+        let evt2 = *state.card_by_id.get("evt-2").unwrap();
+        let rmo1 = *state.card_by_id.get("rmo-1").unwrap();
+
+        let s1 = idx.snapshot_for_evt(rmo1, evt1, state).expect("snap for evt1");
+        let s2 = idx.snapshot_for_evt(rmo1, evt2, state).expect("snap for evt2");
+        assert_eq!(s1.props.len(), 1);
+        assert_eq!(s1.props[0].value, "1");
+        assert_eq!(s2.props.len(), 1);
+        assert_eq!(s2.props[0].value, "2");
+    }
 }

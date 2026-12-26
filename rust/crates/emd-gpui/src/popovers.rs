@@ -21,12 +21,18 @@ use std::rc::Rc;
 pub struct ClippedCueItem {
     pub kind: String,
     pub title: String,
+    pub slc_label: String,
+    pub props: Vec<emd_core::Prop>,
+    pub collections: Vec<emd_core::Collection>,
+    pub wireframe: Option<emd_core::WireNode>,
     pub on_left: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn collect_clipped_cues(
     state: &BoardState,
     layout: &BoardLayout,
+    replay_index: &emd_core::RmoReplayIndex,
     join_idxs: &[usize],
     pointer_x: f32,
     scroll_x: f32,
@@ -51,6 +57,21 @@ pub fn collect_clipped_cues(
             }
         }
     }
+
+    // For a single EVT -> RMO join, show the RMO snapshot matching that EVT.
+    let single_evt_rmo = if join_idxs.len() == 1 {
+        state.joins.get(join_idxs[0]).and_then(|j| {
+            let f = *state.card_by_id.get(&j.from_id)?;
+            let t = *state.card_by_id.get(&j.to_id)?;
+            if state.cards.get(f)?.kind == "evt" && state.cards.get(t)?.kind == "rmo" {
+                Some((f, t))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
 
     let mut cues = Vec::new();
     for card_idx in seen_cards {
@@ -82,9 +103,21 @@ pub fn collect_clipped_cues(
         } else {
             card.title.clone()
         };
+        let (props, collections) = if let Some((evt_idx, rmo_idx)) = single_evt_rmo
+            && card_idx == rmo_idx
+            && let Some(snap) = replay_index.snapshot_for_evt(rmo_idx, evt_idx, state)
+        {
+            (snap.props.clone(), snap.collections.clone())
+        } else {
+            (card.props.clone(), card.collections.clone())
+        };
         cues.push(ClippedCueItem {
             kind: card.kind.clone(),
             title,
+            slc_label: state.slice_label(card.slc),
+            props,
+            collections,
+            wireframe: card.wire.clone(),
             on_left,
         });
     }
@@ -93,7 +126,9 @@ pub fn collect_clipped_cues(
 
 pub fn render_clipped_end_cues(
     cues: &[ClippedCueItem],
-    pointer: (f32, f32),
+    pointer_x: f32,
+    connector_y: f32,
+    avoid_x_range: Option<(f32, f32)>,
     viewport_w: f32,
     viewport_h: f32,
 ) -> Option<AnyElement> {
@@ -103,51 +138,157 @@ pub fn render_clipped_end_cues(
     let left: Vec<&ClippedCueItem> = cues.iter().filter(|c| c.on_left).collect();
     let right: Vec<&ClippedCueItem> = cues.iter().filter(|c| !c.on_left).collect();
 
-    let mut chips: Vec<AnyElement> = Vec::new();
-    let gap = 14.0f32;
-    let stack = 6.0f32;
-    let chip_h = 26.0f32;
+    let mut cards: Vec<AnyElement> = Vec::new();
+    let stack = 8.0f32;
+    let preview_scale = 0.9f32;
+    let base_top = connector_y.clamp(8.0, (viewport_h - 80.0).max(8.0));
 
     for (side_is_left, list) in [(true, left), (false, right)] {
         if list.is_empty() {
             continue;
         }
-        let total_h = (list.len() as f32) * chip_h + ((list.len().saturating_sub(1)) as f32) * stack;
-        let mut top = (pointer.1 - total_h * 0.5).clamp(8.0, (viewport_h - chip_h - 8.0).max(8.0));
+        let avail_w = match (side_is_left, avoid_x_range) {
+            (true, Some((pop_left, _))) => (pop_left - 18.0).max(160.0),
+            (false, Some((_, pop_right))) => (viewport_w - pop_right - 18.0).max(160.0),
+            (true, None) => (pointer_x - 24.0).max(160.0),
+            (false, None) => (viewport_w - pointer_x - 24.0).max(160.0),
+        };
+        let mut top = base_top;
         for item in list {
-            let text = if side_is_left {
+            let max_w = avail_w.min(460.0);
+            let min_w = 190.0f32.min(max_w);
+            let nat_w = if item.kind == "scr" && item.wireframe.is_some() {
+                240.0
+            } else {
+                let gwt = emd_core::GwtCard {
+                    kind: item.kind.clone(),
+                    title: item.title.clone(),
+                    props: item.props.clone(),
+                    collections: item.collections.clone(),
+                };
+                emd_layout::estimate_gwt_card_size(&gwt, preview_scale).0
+            };
+            let card_w = nat_w.clamp(min_w, max_w);
+            let est_h = if item.kind == "scr" && item.wireframe.is_some() {
+                180.0
+            } else {
+                let gwt = emd_core::GwtCard {
+                    kind: item.kind.clone(),
+                    title: item.title.clone(),
+                    props: item.props.clone(),
+                    collections: item.collections.clone(),
+                };
+                emd_layout::estimate_gwt_card_size(&gwt, preview_scale).1
+            };
+            let left_px = match (side_is_left, avoid_x_range) {
+                (true, Some((pop_left, _))) => (pop_left - 10.0 - card_w).max(8.0),
+                (false, Some((_, pop_right))) => (pop_right + 10.0)
+                    .min((viewport_w - card_w - 8.0).max(8.0)),
+                (true, None) => (pointer_x - 16.0 - card_w).max(8.0),
+                (false, None) => (pointer_x + 16.0)
+                    .min((viewport_w - card_w - 8.0).max(8.0)),
+            };
+            let max_card_h = (viewport_h - top - 12.0).max(120.0);
+            let (hdr_bg, body_bg) = card_colors(&item.kind);
+            let is_light_hdr = matches!(item.kind.as_str(), "scr" | "pro");
+            let hdr_fg: gpui_kit::Hsla = if is_light_hdr {
+                gpui_kit::rgb(0x1f242d).into()
+            } else {
+                gpui_kit::rgb(0xffffff).into()
+            };
+            let hdr_badge_bg: gpui_kit::Hsla = if is_light_hdr {
+                gpui_kit::hsla(0.0, 0.0, 0.0, 0.08)
+            } else {
+                gpui_kit::hsla(0.0, 0.0, 1.0, 0.18)
+            };
+            let title_text = if side_is_left {
                 format!("‹ {}", item.title)
             } else {
                 format!("{} ›", item.title)
             };
-            let approx_w = (text.chars().count() as f32 * 6.8 + 18.0).clamp(72.0, 260.0);
-            let left_px = if side_is_left {
-                (pointer.0 - gap - approx_w).clamp(8.0, (viewport_w - approx_w - 8.0).max(8.0))
-            } else {
-                (pointer.0 + gap).clamp(8.0, (viewport_w - approx_w - 8.0).max(8.0))
-            };
-            let (hdr_bg, body_bg) = card_colors(&item.kind);
-            chips.push(
-                div()
-                    .absolute()
-                    .left(px(left_px))
-                    .top(px(top))
-                    .h(px(chip_h))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(hdr_bg)
-                    .bg(body_bg)
-                    .shadow_md()
-                    .flex()
-                    .items_center()
-                    .text_size(px(11.5))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .text_color(text_primary())
-                    .child(text)
-                    .into_any_element(),
-            );
-            top = (top + chip_h + stack).min((viewport_h - chip_h - 8.0).max(8.0));
+            let has_body = (item.kind == "scr" && item.wireframe.is_some())
+                || !item.props.is_empty()
+                || !item.collections.is_empty();
+
+            let mut card_div = div()
+                .absolute()
+                .left(px(left_px))
+                .top(px(top))
+                .w(px(card_w))
+                .max_h(px(max_card_h))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(hdr_bg)
+                .bg(body_bg)
+                .text_color(text_primary())
+                .shadow_lg()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .bg(hdr_bg)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(hdr_fg)
+                                .truncate()
+                                .child(title_text),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(4.0))
+                                .py(px(0.5))
+                                .rounded(px(3.0))
+                                .bg(hdr_badge_bg)
+                                .text_size(px(9.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hdr_fg)
+                                .child(format!("SLC{}", item.slc_label)),
+                        ),
+                );
+
+            if has_body {
+                if item.kind == "scr"
+                    && let Some(wf) = &item.wireframe
+                {
+                    card_div = card_div.child(
+                        div()
+                            .w_full()
+                            .p(px(4.0))
+                            .overflow_hidden()
+                            .child(crate::wireframe::render_wireframe(wf, preview_scale)),
+                    );
+                } else {
+                    card_div = card_div.child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .children(crate::rmo_scrubber::render_card_data_body(
+                                &item.props,
+                                &item.collections,
+                                preview_scale,
+                            )),
+                    );
+                }
+            }
+
+            cards.push(card_div.into_any_element());
+            top = (top + est_h.min(max_card_h) + stack).min((viewport_h - 80.0).max(8.0));
         }
     }
 
@@ -157,9 +298,9 @@ pub fn render_clipped_end_cues(
                 .absolute()
                 .inset_0()
                 .text_color(text_primary())
-                .children(chips),
+                .children(cards),
         )
-        .with_priority(24)
+        .with_priority(21)
         .into_any_element(),
     )
 }
