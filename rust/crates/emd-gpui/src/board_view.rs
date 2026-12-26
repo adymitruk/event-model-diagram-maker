@@ -1829,6 +1829,11 @@ impl EmdBoardView {
             }
             return;
         }
+        if self.merge_popout.is_some()
+            && !matches!(target, Some(FocusTarget::Connector { .. }))
+        {
+            return;
+        }
         self.hover_gen = self.hover_gen.wrapping_add(1);
         if target.is_none() || self.hover_delay_ms == 0 {
             if self.hover_target != target {
@@ -1849,6 +1854,8 @@ impl EmdBoardView {
                     && this.active_replay.is_none()
                     && this.lock_target.is_none()
                     && !this.has_menu_dialog_open()
+                    && !(this.merge_popout.is_some()
+                        && !matches!(target, Some(FocusTarget::Connector { .. })))
                 {
                     this.hover_target = target;
                     cx.notify();
@@ -2287,6 +2294,7 @@ impl EmdBoardView {
                     .as_ref()
                     .is_some_and(|p| p.join_idxs == sorted_jids);
                 if !same_pop {
+                    self.hover_card_raw = None;
                     self.merge_popout = Some(MergePopoutState {
                         join_idxs: sorted_jids,
                         anchor: (pos_x, pos_y),
@@ -3449,7 +3457,10 @@ impl EmdBoardView {
             .opacity(opacity)
             .overflow_hidden()
             .on_hover(cx.listener(move |this, hovered, _window, cx| {
-                if this.active_replay.is_some() || this.has_menu_dialog_open() {
+                if this.active_replay.is_some()
+                    || this.has_menu_dialog_open()
+                    || this.merge_popout.is_some()
+                {
                     return;
                 }
                 if *hovered {
@@ -3854,7 +3865,7 @@ impl EmdBoardView {
                     error_sites,
                     cx,
                     |this, hovered, ci, prop, val, _window, cx| {
-                        if !this.hover_values {
+                        if !this.hover_values || this.merge_popout.is_some() {
                             return;
                         }
                         if hovered {
@@ -3948,7 +3959,7 @@ impl EmdBoardView {
                     error_sites,
                     cx,
                     |this, hovered, ci, prop, val, _window, cx| {
-                        if !this.hover_values {
+                        if !this.hover_values || this.merge_popout.is_some() {
                             return;
                         }
                         if hovered {
@@ -4038,7 +4049,7 @@ impl EmdBoardView {
                 error_sites,
                 cx,
                 |this, hovered, ci, prop, val, _window, cx| {
-                    if !this.hover_values {
+                    if !this.hover_values || this.merge_popout.is_some() {
                         return;
                     }
                     if hovered {
@@ -4375,7 +4386,10 @@ impl EmdBoardView {
                             .h(px(dock_h))
                             .cursor_pointer()
                             .on_hover(cx.listener(move |this, hovered, _window, cx| {
-                                        if this.active_replay.is_some() || this.has_menu_dialog_open() {
+                                        if this.active_replay.is_some()
+                                            || this.has_menu_dialog_open()
+                                            || this.merge_popout.is_some()
+                                        {
                                             return;
                                         }
                                         if *hovered {
@@ -4586,7 +4600,7 @@ impl EmdBoardView {
                         error_sites,
                         cx,
                         |this, hovered, ci, prop, val, _window, cx| {
-                            if !this.hover_values {
+                            if !this.hover_values || this.merge_popout.is_some() {
                                 return;
                             }
                             if hovered {
@@ -4648,7 +4662,10 @@ impl EmdBoardView {
                     .overflow_hidden()
                     .when(!self.editing, |d| d.cursor_pointer())
                     .on_hover(cx.listener(move |this, hovered, _window, cx| {
-                        if this.active_replay.is_some() || this.has_menu_dialog_open() {
+                        if this.active_replay.is_some()
+                            || this.has_menu_dialog_open()
+                            || this.merge_popout.is_some()
+                        {
                             return;
                         }
                         if *hovered {
@@ -5119,7 +5136,7 @@ impl EmdBoardView {
                     } else if self.active_replay.is_none() {
                         map_el = map_el
                             .on_hover(cx.listener(move |this, hovered, _window, cx| {
-                                if !this.hover_values {
+                                if !this.hover_values || this.merge_popout.is_some() {
                                     return;
                                 }
                                 if *hovered {
@@ -8730,6 +8747,8 @@ impl Render for EmdBoardView {
                         p.pointer_in_popout = inside;
                         if inside {
                             this.merge_popout_gen = this.merge_popout_gen.wrapping_add(1);
+                            this.hover_gen = this.hover_gen.wrapping_add(1);
+                            this.hover_card_raw = None;
                         } else {
                             p.hovered_join = None;
                             this.schedule_close_merge_popout(cx);
@@ -8738,6 +8757,8 @@ impl Render for EmdBoardView {
                 },
                 |this, jid, hovered, _w, cx| {
                     if hovered {
+                        this.hover_gen = this.hover_gen.wrapping_add(1);
+                        this.hover_card_raw = None;
                         if let Some(p) = &mut this.merge_popout {
                             p.hovered_join = Some(jid);
                         }
