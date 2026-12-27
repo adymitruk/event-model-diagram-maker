@@ -155,6 +155,32 @@ pub fn collect_clipped_cues(
     cues
 }
 
+/// Computes the shared top Y for clipped-end preview card stacks so both sides
+/// remain top-aligned with the connector while shifting up together when near
+/// the bottom of the viewport so tall cards stay on-screen whenever possible.
+pub fn clipped_cues_common_top(connector_y: f32, tallest_side_h: f32, viewport_h: f32) -> f32 {
+    const MIN_TOP: f32 = 48.0;
+    const BOTTOM_PAD: f32 = 12.0;
+    let max_top = (viewport_h - BOTTOM_PAD - tallest_side_h).max(MIN_TOP);
+    connector_y.clamp(MIN_TOP, max_top)
+}
+
+fn estimate_cue_card_size(item: &ClippedCueItem, scale: f32) -> (f32, f32) {
+    if let Some((fw, fh)) = item.fixed_size {
+        (fw, fh)
+    } else if item.kind == "scr" && item.wireframe.is_some() {
+        (240.0, 180.0)
+    } else {
+        let gwt = emd_core::GwtCard {
+            kind: item.kind.clone(),
+            title: item.title.clone(),
+            props: item.props.clone(),
+            collections: item.collections.clone(),
+        };
+        emd_layout::estimate_gwt_card_size(&gwt, scale)
+    }
+}
+
 pub fn render_clipped_end_cues(
     cues: &[ClippedCueItem],
     pointer_x: f32,
@@ -172,9 +198,26 @@ pub fn render_clipped_end_cues(
     let mut cards: Vec<AnyElement> = Vec::new();
     let stack = 8.0f32;
     let preview_scale = CLIPPED_CUE_PREVIEW_SCALE;
-    let base_top = connector_y.clamp(8.0, (viewport_h - 80.0).max(8.0));
 
-    for (side_is_left, list) in [(true, left), (false, right)] {
+    let left_sizes: Vec<(f32, f32)> = left
+        .iter()
+        .map(|it| estimate_cue_card_size(it, preview_scale))
+        .collect();
+    let right_sizes: Vec<(f32, f32)> = right
+        .iter()
+        .map(|it| estimate_cue_card_size(it, preview_scale))
+        .collect();
+    let stack_height = |sizes: &[(f32, f32)]| -> f32 {
+        if sizes.is_empty() {
+            0.0
+        } else {
+            sizes.iter().map(|&(_, h)| h).sum::<f32>() + stack * (sizes.len() - 1) as f32
+        }
+    };
+    let tallest_side_h = stack_height(&left_sizes).max(stack_height(&right_sizes));
+    let base_top = clipped_cues_common_top(connector_y, tallest_side_h, viewport_h);
+
+    for (side_is_left, list, sizes) in [(true, left, left_sizes), (false, right, right_sizes)] {
         if list.is_empty() {
             continue;
         }
@@ -185,22 +228,9 @@ pub fn render_clipped_end_cues(
             (false, None) => (viewport_w - pointer_x - 24.0).max(160.0),
         };
         let mut top = base_top;
-        for item in list {
+        for (item, (nat_w, est_h)) in list.into_iter().zip(sizes.into_iter()) {
             let max_w = avail_w.min(460.0);
             let min_w = 190.0f32.min(max_w);
-            let (nat_w, est_h) = if let Some((fw, fh)) = item.fixed_size {
-                (fw, fh)
-            } else if item.kind == "scr" && item.wireframe.is_some() {
-                (240.0, 180.0)
-            } else {
-                let gwt = emd_core::GwtCard {
-                    kind: item.kind.clone(),
-                    title: item.title.clone(),
-                    props: item.props.clone(),
-                    collections: item.collections.clone(),
-                };
-                emd_layout::estimate_gwt_card_size(&gwt, preview_scale)
-            };
             let card_w = nat_w.clamp(min_w, max_w);
             let left_px = match (side_is_left, avoid_x_range) {
                 (true, Some((pop_left, _))) => (pop_left - 10.0 - card_w).max(8.0),
@@ -1974,7 +2004,7 @@ pub fn merge_popout_rect(
     } else {
         (anchor.0 - OFFSET_X - pop_w).clamp(8.0, max_left)
     };
-    let top_px = (anchor.1 - ABOVE_LINE_Y).clamp(48.0, (viewport_h - est_h - 8.0).max(48.0));
+    let top_px = (anchor.1 - ABOVE_LINE_Y).clamp(48.0, (viewport_h - est_h - 12.0).max(48.0));
     (left_px, top_px, pop_w)
 }
 
@@ -2582,9 +2612,21 @@ pub fn render_analyzer_popover<V: Render + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::collect_clipped_cues;
+    use super::{clipped_cues_common_top, collect_clipped_cues};
     use emd_core::{BoardEvent, EventLog, GwtCard, Prop, RmoReplayIndex};
     use emd_layout::{BoardLayout, LayoutConfig};
+
+    #[test]
+    fn clipped_cues_common_top_keeps_tall_cards_on_screen() {
+        // Plenty of room below: stay top-aligned to connector.
+        assert_eq!(clipped_cues_common_top(300.0, 200.0, 900.0), 300.0);
+        // Near bottom: shift up so card bottom lands 12px above viewport bottom.
+        assert_eq!(clipped_cues_common_top(700.0, 500.0, 900.0), 388.0);
+        // Taller than viewport: clamp to top bar clearance (48px).
+        assert_eq!(clipped_cues_common_top(600.0, 1200.0, 900.0), 48.0);
+        // Very close to top: clamp to 48px.
+        assert_eq!(clipped_cues_common_top(10.0, 200.0, 900.0), 48.0);
+    }
 
     #[test]
     fn clipped_cue_rmo_fixed_size_stays_constant_across_snapshots() {

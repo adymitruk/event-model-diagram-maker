@@ -8893,21 +8893,21 @@ impl Render for EmdBoardView {
                 self.layout.config.lane_gutter,
                 self.layout.config.wfl_h,
             );
-            let connector_y = if let Some(pop) = &self.merge_popout {
-                pop.anchor.1
-            } else {
-                self.hover_connector_y
-                    .map(|y| y - oy)
-                    .unwrap_or(cue_pointer.1)
-            };
-            let avoid_x_range = self.merge_popout.as_ref().map(|pop| {
+            let (connector_y, avoid_x_range) = if let Some(pop) = &self.merge_popout {
                 let content_h = (pop.sorted_join_idxs.len() as f32) * MERGE_POPOUT_ROW_H
                     + MERGE_POPOUT_LIST_PAD * 2.0;
                 let est_h = content_h.min(MERGE_POPOUT_LIST_MAX_H) + 30.0;
-                let (pop_left, _, pop_w) =
+                let (pop_left, pop_top, pop_w) =
                     merge_popout_rect(pop.anchor, est_h, self.viewport_w, self.viewport_h);
-                (pop_left, pop_left + pop_w)
-            });
+                (pop.anchor.1.min(pop_top + 12.0), Some((pop_left, pop_left + pop_w)))
+            } else {
+                (
+                    self.hover_connector_y
+                        .map(|y| y - oy)
+                        .unwrap_or(cue_pointer.1),
+                    None,
+                )
+            };
             render_clipped_end_cues(
                 &cues,
                 cue_pointer.0,
