@@ -316,6 +316,39 @@ fn write_wire_node(out: &mut String, node: &WireNode) {
             push_esc(out, if text.is_empty() { "Action" } else { text });
             out.push_str("</button>");
         }
+        WireNode::GameScene { title, elements } => {
+            out.push_str(r#"<div class="game-scene" data-game-scene="1""#);
+            if !title.trim().is_empty() {
+                out.push_str(r#" data-title=""#);
+                push_esc(out, title);
+                out.push('"');
+            }
+            out.push_str(r#" style="position:relative;width:100%;min-height:140px;background:#111827;border:1px solid #334155;border-radius:4px;overflow:hidden;">"#);
+            for el in elements {
+                let cls = match el.kind.as_str() {
+                    "floor" | "ceiling" | "wall" => "#475569",
+                    "stairs" => "#64748b",
+                    "hitbox" => "#ef4444",
+                    "map" => "#0f172a",
+                    "character" => "#38bdf8",
+                    _ => "#f59e0b",
+                };
+                out.push_str(r#"<div data-kind=""#);
+                push_esc(out, &el.kind);
+                out.push('"');
+                write_attrs(out, &el.data_class, &el.data_prop);
+                out.push_str(&format!(
+                    r#" style="position:absolute;left:{:.1}%;top:{:.1}%;width:{:.1}%;height:{:.1}%;border:1px solid {cls};background:{cls}44;color:#f8fafc;font-size:9px;display:flex;align-items:center;justify-content:center;">"#,
+                    (el.x.clamp(0, 1000) as f32) / 10.0,
+                    (el.y.clamp(0, 1000) as f32) / 10.0,
+                    (el.w.clamp(10, 1000) as f32) / 10.0,
+                    (el.h.clamp(10, 1000) as f32) / 10.0,
+                ));
+                push_esc(out, &el.label);
+                out.push_str("</div>");
+            }
+            out.push_str("</div>");
+        }
         WireNode::Table { headers, rows } => {
             out.push_str("<table><thead><tr>");
             for h in headers {

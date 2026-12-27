@@ -202,6 +202,22 @@ fn wire_node_lines(node: &WireNode, depth: usize, out: &mut Vec<String>) {
                 wire_node_lines(ch, depth + 1, out);
             }
         }
+        WireNode::GameScene { title, elements } => {
+            let hdr = if title.trim().is_empty() {
+                "Game Scene".to_string()
+            } else {
+                format!("Game Scene: {}", clean_text(title))
+            };
+            out.push(format!("{pad}[{hdr}]"));
+            for el in elements {
+                let lbl = clean_text(&el.label);
+                if lbl.is_empty() {
+                    out.push(format!("{pad}  {} ({})", el.kind, el.variant));
+                } else {
+                    out.push(format!("{pad}  {}: {}", el.kind, lbl));
+                }
+            }
+        }
         WireNode::Area { legend, children } => {
             if !legend.trim().is_empty() {
                 out.push(format!("{pad}[{}]", clean_text(legend)));

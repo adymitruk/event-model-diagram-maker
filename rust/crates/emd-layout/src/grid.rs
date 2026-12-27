@@ -172,6 +172,7 @@ fn estimate_wire_size(node: &WireNode, scale: f32) -> (f32, f32) {
             }
             (w, h + 10.0 * scale)
         }
+        WireNode::GameScene { .. } => (264.0 * scale, 168.0 * scale),
         WireNode::Table { headers, rows } => {
             let cols = headers.len().max(1);
             let w = (cols as f32 * 76.0 + 16.0) * scale;

@@ -13,7 +13,8 @@ pub mod trace;
 pub use analyzer::{AnalysisIssue, AnalysisReport, analyze_board};
 pub use ast::state_to_emd_markdown;
 pub use events::{
-    BoardEvent, Collection, GwtCard, Prop, StoredEvent, TableCell, WireNode, describe_event,
+    BoardEvent, Collection, GameSceneElement, GwtCard, Prop, StoredEvent, TableCell, WireNode,
+    describe_event,
 };
 pub use export::{
     ExportCard, ExportFlow, ExportGwt, ExportLane, ExportMap, ExportModel, ExportWfl,

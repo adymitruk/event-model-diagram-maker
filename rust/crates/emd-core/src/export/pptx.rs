@@ -149,6 +149,7 @@ pub(crate) fn wire_node_box_size(node: &WireNode) -> (i32, i32) {
             let w = (clean_text(text).chars().count() as f32 * 7.8 + 26.0) as i32;
             (w.clamp(72, 240), 24)
         }
+        WireNode::GameScene { .. } => (264, 168),
         WireNode::Table { headers, rows } => {
             let cols = headers
                 .len()
@@ -679,6 +680,28 @@ impl SlideBuilder {
                     (4.0, 1.0),
                 );
                 y + 24.0
+            }
+            WireNode::GameScene { title, elements } => {
+                let lbl = if title.trim().is_empty() {
+                    format!("Game Scene ({} items)", elements.len())
+                } else {
+                    format!("Game Scene: {}", clean_text(title))
+                };
+                self.push_rect_shape(
+                    "rect",
+                    &format!("{card_title} GameScene"),
+                    x,
+                    y,
+                    w,
+                    156.0,
+                    Some("111827"),
+                    Some("38BDF8"),
+                    1.2,
+                    &[(&lbl, true, "F8FAFC", 950, "ctr")],
+                    "ctr",
+                    (6.0, 4.0),
+                );
+                y + 162.0
             }
             WireNode::Table { headers, rows } => {
                 let hdr_strs: Vec<String> = headers.iter().map(table_cell_str).collect();

@@ -51,6 +51,13 @@ fn collect_wire_props(node: &WireNode, out: &mut HashSet<String>) {
             }
         }
         WireNode::Heading { .. } => {}
+        WireNode::GameScene { elements, .. } => {
+            for el in elements {
+                if !el.data_prop.trim().is_empty() {
+                    out.insert(el.data_prop.trim().to_string());
+                }
+            }
+        }
         WireNode::Table { headers, rows } => {
             for cell in headers {
                 collect_table_cell_props(cell, out);
@@ -318,6 +325,14 @@ pub fn rename_prop_in_wire(node: &mut WireNode, old_name: &str, new_name: &str) 
             }
         }
         WireNode::Heading { .. } => {}
+        WireNode::GameScene { elements, .. } => {
+            for el in elements {
+                if el.data_prop.trim() == old_t {
+                    el.data_prop = new_t.to_string();
+                    count += 1;
+                }
+            }
+        }
         WireNode::Table { headers, rows } => {
             for h in headers {
                 count += rename_prop_in_table_cell(h, old_t, new_t);
@@ -654,6 +669,18 @@ fn wire_search_entries(node: &WireNode, out: &mut Vec<(String, String, String)>)
         } => {
             let val = value.as_deref().unwrap_or("").trim().to_string();
             out.push((data_prop.trim().to_string(), val.clone(), format!("{name} {val}")));
+        }
+        WireNode::GameScene { title, elements } => {
+            if !title.trim().is_empty() {
+                out.push((String::new(), title.trim().to_string(), title.trim().to_string()));
+            }
+            for el in elements {
+                let lbl = el.label.trim().to_string();
+                let prop = el.data_prop.trim().to_string();
+                if !lbl.is_empty() || !prop.is_empty() {
+                    out.push((prop, lbl.clone(), format!("{} {} {}", el.kind, el.variant, lbl)));
+                }
+            }
         }
         WireNode::Table { headers, rows } => {
             for h in headers {

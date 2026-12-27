@@ -325,6 +325,19 @@ fn collect_explicit_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                 });
             }
         }
+        WireNode::GameScene { elements, .. } => {
+            for el in elements {
+                if !el.data_prop.trim().is_empty() {
+                    out.push(PropSite {
+                        card_idx,
+                        prop: el.data_prop.trim().to_string(),
+                        value: el.label.trim().to_string(),
+                        data_class: el.data_class.clone(),
+                        row_idx: None,
+                    });
+                }
+            }
+        }
         WireNode::Table { headers, rows } => {
             for h in headers {
                 collect_explicit_table_cell(h, card_idx, out);
@@ -396,6 +409,19 @@ fn collect_inferred_wire_sites(node: &WireNode, card_idx: usize, out: &mut Vec<P
                     data_class: data_class.clone(),
                     row_idx: None,
                 });
+            }
+        }
+        WireNode::GameScene { elements, .. } => {
+            for el in elements {
+                if !el.data_prop.trim().is_empty() {
+                    out.push(PropSite {
+                        card_idx,
+                        prop: el.data_prop.trim().to_string(),
+                        value: el.label.trim().to_string(),
+                        data_class: el.data_class.clone(),
+                        row_idx: None,
+                    });
+                }
             }
         }
         WireNode::Table { headers, rows } => {

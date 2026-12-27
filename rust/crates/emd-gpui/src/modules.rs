@@ -13,6 +13,7 @@ pub struct ModuleMeta {
     pub optional_dependency_effects: Vec<(String, String)>,
     pub help_summary: String,
     pub help_details: Vec<String>,
+    pub default_enabled: bool,
     pub enabled: bool,
 }
 
@@ -39,6 +40,7 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
                 "Click cards to edit titles, lane assignment, properties, collections, and screen wireframes; use Link to connect cards and attach MAP notes.".to_string(),
                 "Includes the History scrubber with event-sourced forking and selectable branch heads.".to_string(),
             ],
+            default_enabled: true,
             enabled: true,
         },
         ModuleMeta {
@@ -58,6 +60,7 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
                 "Hermes setup: add emd (`command: node`, `args: [\"/path/to/modules/mcp/server.mjs\"]`) under `mcp_servers` in `~/.hermes/config.yaml` and enable `API_SERVER_ENABLED=true` in `~/.hermes/.env`.".to_string(),
                 "Antigravity setup: add the same stdio `node modules/mcp/server.mjs` entry under `mcpServers` in your Antigravity `mcp_config.json`.".to_string(),
             ],
+            default_enabled: true,
             enabled: true,
         },
         ModuleMeta {
@@ -74,6 +77,7 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
                 "Google Drawings & Slides: export editable vector .pptx (open in Google Slides, copy/paste into Google Drawings).".to_string(),
                 "Miro, draw.io, Excalidraw & Mermaid: copy native board/diagram payloads or download standalone .svg.".to_string(),
             ],
+            default_enabled: true,
             enabled: true,
         },
         ModuleMeta {
@@ -89,6 +93,7 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
                 "Paints broken, backward, multi-service, or unsourced data-flow connectors red.".to_string(),
                 "Adds an Issues badge in the top toolbar listing every violation ('No source for this data in the EMD'); click an issue to jump straight to it.".to_string(),
             ],
+            default_enabled: true,
             enabled: true,
         },
         ModuleMeta {
@@ -109,7 +114,30 @@ pub fn builtin_defaults() -> Vec<ModuleMeta> {
                 "Optional +Analyzer: exposes Information Correctness diagnostics and quick-fix prompts in chat.".to_string(),
                 "Hermes & Antigravity: open Setup inside the AI drawer to copy ~/.hermes/.env, ~/.hermes/config.yaml, and Antigravity mcp_config.json snippets.".to_string(),
             ],
+            default_enabled: true,
             enabled: true,
+        },
+        ModuleMeta {
+            id: "video-games".to_string(),
+            name: "Video Games".to_string(),
+            description: "Replace UI mockup screens with 2D video game scene mockups: character renderings, drawings, hit boxes, maps, platform floors, ceilings, walls, and stairs.".to_string(),
+            dependencies: Vec::new(),
+            optional_dependencies: vec!["edit".to_string(), "ai".to_string()],
+            optional_dependency_effects: vec![
+                ("edit".to_string(), "Adds a Game Scene element palette (+ Char, + HitBox, + Floor, + Ceiling, + Wall, + Stairs, + Map, + Draw) to SCR cards in Edit mode.".to_string()),
+                ("ai".to_string(), "Lets AI chat author and refine game scene mockups on SCR cards.".to_string()),
+            ],
+            help_summary: "Swaps standard UI wireframe mockups on SCR cards for 2D video game scene mockups tailored to platformers, action games, and level design.".to_string(),
+            help_details: vec![
+                "Character renderings: hero, enemy, NPC, and jumping silhouette vector sprites.".to_string(),
+                "Drawings: trajectory/slash arcs, collectible stars, crates, doors, and custom polylines.".to_string(),
+                "Hit boxes: translucent hurt boxes (cyan), attack hit boxes (red), and trigger zones (amber).".to_string(),
+                "Mini-map: top-right room grid with corridors, player marker, and goal dot.".to_string(),
+                "Architecture: platform floors, overhead ceilings with beams, brick walls, and stepped stairs.".to_string(),
+                "Optional +Edit: adds a Game Scene palette to SCR cards to add, cycle variants, or remove elements.".to_string(),
+            ],
+            default_enabled: false,
+            enabled: false,
         },
     ]
 }
@@ -243,6 +271,10 @@ fn discover_from_dir(dir: &Path) -> Vec<ModuleMeta> {
                     .collect()
             })
             .unwrap_or_default();
+        let default_enabled = val
+            .get("defaultEnabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         out.push(ModuleMeta {
             id,
             name,
@@ -252,7 +284,8 @@ fn discover_from_dir(dir: &Path) -> Vec<ModuleMeta> {
             optional_dependency_effects,
             help_summary,
             help_details,
-            enabled: true,
+            default_enabled,
+            enabled: default_enabled,
         });
     }
     out
@@ -296,6 +329,19 @@ fn default_config_path() -> Option<PathBuf> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn on_config_path(off_path: &Path) -> PathBuf {
+    let fname = off_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("modules-off.json");
+    if fname == "modules-off.json" {
+        off_path.with_file_name("modules-on.json")
+    } else {
+        off_path.with_file_name(format!("{fname}.on.json"))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn load_off_set(path: &Path) -> HashSet<String> {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return HashSet::new();
@@ -310,7 +356,12 @@ fn load_off_set(path: &Path) -> HashSet<String> {
 fn save_off_set(path: &Path, modules: &[ModuleMeta]) {
     let off: Vec<&str> = modules
         .iter()
-        .filter(|m| !m.enabled)
+        .filter(|m| m.default_enabled && !m.enabled)
+        .map(|m| m.id.as_str())
+        .collect();
+    let on: Vec<&str> = modules
+        .iter()
+        .filter(|m| !m.default_enabled && m.enabled)
         .map(|m| m.id.as_str())
         .collect();
     if let Some(parent) = path.parent() {
@@ -318,6 +369,12 @@ fn save_off_set(path: &Path, modules: &[ModuleMeta]) {
     }
     if let Ok(json) = serde_json::to_string_pretty(&off) {
         let _ = std::fs::write(path, json);
+    }
+    let on_path = on_config_path(path);
+    if on.is_empty() {
+        let _ = std::fs::remove_file(on_path);
+    } else if let Ok(json) = serde_json::to_string_pretty(&on) {
+        let _ = std::fs::write(on_path, json);
     }
 }
 
@@ -333,9 +390,14 @@ impl ModuleRegistry {
             .unwrap_or_else(builtin_defaults);
         if let Some(cfg) = &config_path {
             let off = load_off_set(cfg);
+            let on = load_off_set(&on_config_path(cfg));
             for m in &mut modules {
+                m.enabled = m.default_enabled;
                 if off.contains(&m.id) {
                     m.enabled = false;
+                }
+                if on.contains(&m.id) {
+                    m.enabled = true;
                 }
             }
         }
@@ -355,12 +417,24 @@ impl ModuleRegistry {
     #[cfg(target_arch = "wasm32")]
     pub fn discover_and_load(_modules_dir: Option<&Path>) -> Self {
         let mut modules = builtin_defaults();
+        for m in &mut modules {
+            m.enabled = m.default_enabled;
+        }
         if let Some(raw) = crate::web_io::storage_get("emd:v2:modules_off")
             && let Ok(off) = serde_json::from_str::<Vec<String>>(&raw)
         {
             for m in &mut modules {
                 if off.iter().any(|id| id == &m.id) {
                     m.enabled = false;
+                }
+            }
+        }
+        if let Some(raw) = crate::web_io::storage_get("emd:v2:modules_on")
+            && let Ok(on) = serde_json::from_str::<Vec<String>>(&raw)
+        {
+            for m in &mut modules {
+                if on.iter().any(|id| id == &m.id) {
+                    m.enabled = true;
                 }
             }
         }
@@ -488,11 +562,20 @@ impl ModuleRegistry {
             let off: Vec<&str> = self
                 .modules
                 .iter()
-                .filter(|m| !m.enabled)
+                .filter(|m| m.default_enabled && !m.enabled)
+                .map(|m| m.id.as_str())
+                .collect();
+            let on: Vec<&str> = self
+                .modules
+                .iter()
+                .filter(|m| !m.default_enabled && m.enabled)
                 .map(|m| m.id.as_str())
                 .collect();
             if let Ok(json) = serde_json::to_string(&off) {
                 crate::web_io::storage_set("emd:v2:modules_off", &json);
+            }
+            if let Ok(json) = serde_json::to_string(&on) {
+                crate::web_io::storage_set("emd:v2:modules_on", &json);
             }
         }
         self.modules.get(index)
@@ -558,6 +641,7 @@ mod tests {
             optional_dependency_effects: Vec::new(),
             help_summary: String::new(),
             help_details: Vec::new(),
+            default_enabled: false,
             enabled: false,
         });
         let hard_idx = with_hard.modules.len() - 1;
@@ -575,5 +659,35 @@ mod tests {
         assert!(reloaded.is_enabled("analyzer"));
 
         let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(on_config_path(&tmp));
+    }
+
+    #[test]
+    fn video_games_module_defaults_off_and_persists_on() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mods_dir = manifest_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .map(|p| p.join("modules"))
+            .expect("workspace modules path");
+
+        let tmp = std::env::temp_dir().join(format!("emd-vg-test-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(on_config_path(&tmp));
+
+        let mut reg = ModuleRegistry::discover_with_config(Some(&mods_dir), Some(tmp.clone()));
+        assert!(reg.modules.iter().any(|m| m.id == "video-games"));
+        assert!(!reg.is_enabled("video-games"));
+
+        let vg_idx = reg.modules.iter().position(|m| m.id == "video-games").unwrap();
+        reg.toggle(vg_idx);
+        assert!(reg.is_enabled("video-games"));
+
+        let reloaded = ModuleRegistry::discover_with_config(Some(&mods_dir), Some(tmp.clone()));
+        assert!(reloaded.is_enabled("video-games"));
+
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(on_config_path(&tmp));
     }
 }

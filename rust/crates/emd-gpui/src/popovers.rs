@@ -186,6 +186,7 @@ pub fn render_clipped_end_cues(
     pointer_x: f32,
     connector_y: f32,
     avoid_x_range: Option<(f32, f32)>,
+    video_games_on: bool,
     viewport_w: f32,
     viewport_h: f32,
 ) -> Option<AnyElement> {
@@ -258,7 +259,7 @@ pub fn render_clipped_end_cues(
             } else {
                 format!("{} ›", item.title)
             };
-            let has_body = (item.kind == "scr" && item.wireframe.is_some())
+            let has_body = (item.kind == "scr" && (video_games_on || item.wireframe.is_some()))
                 || !item.props.is_empty()
                 || !item.collections.is_empty();
 
@@ -314,7 +315,33 @@ pub fn render_clipped_end_cues(
                 );
 
             if has_body {
-                if item.kind == "scr"
+                if item.kind == "scr" && video_games_on {
+                    let scene = match &item.wireframe {
+                        Some(emd_core::WireNode::GameScene { title, elements }) => {
+                            crate::game_scene::render_game_scene_canvas(
+                                if title.trim().is_empty() {
+                                    &item.title
+                                } else {
+                                    title
+                                },
+                                elements,
+                                preview_scale,
+                            )
+                        }
+                        _ => crate::game_scene::render_game_scene_canvas(
+                            &item.title,
+                            &crate::game_scene::default_game_scene_for_title(&item.title),
+                            preview_scale,
+                        ),
+                    };
+                    card_div = card_div.child(
+                        div()
+                            .w_full()
+                            .p(px(4.0))
+                            .overflow_hidden()
+                            .child(scene),
+                    );
+                } else if item.kind == "scr"
                     && let Some(wf) = &item.wireframe
                 {
                     card_div = card_div.child(

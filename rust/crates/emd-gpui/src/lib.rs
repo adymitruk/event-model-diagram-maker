@@ -1,6 +1,7 @@
 pub mod ai_chat;
 pub mod board_view;
 pub mod connectors_view;
+pub mod game_scene;
 pub mod inline_edit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp_bridge;

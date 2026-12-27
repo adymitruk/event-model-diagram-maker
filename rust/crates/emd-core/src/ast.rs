@@ -240,6 +240,28 @@ fn collect_wire_bits(node: &WireNode, bits: &mut Vec<String>) {
                 bits.extend(area_bits);
             }
         }
+        WireNode::GameScene { title, elements } => {
+            let mut parts: Vec<String> = elements
+                .iter()
+                .map(|el| {
+                    if !el.data_prop.is_empty() && !el.label.is_empty() {
+                        format!("{} {} ({})", el.kind, el.label, el.data_prop)
+                    } else if !el.label.is_empty() {
+                        format!("{} {}", el.kind, el.label)
+                    } else {
+                        el.kind.clone()
+                    }
+                })
+                .collect();
+            if parts.is_empty() {
+                parts.push("default platformer scene".to_string());
+            }
+            if title.trim().is_empty() {
+                bits.push(format!("game scene: {}", parts.join(", ")));
+            } else {
+                bits.push(format!("game scene {}: {}", title.trim(), parts.join(", ")));
+            }
+        }
         WireNode::Col { children }
         | WireNode::Row { children, .. }
         | WireNode::Group { children, .. } => {

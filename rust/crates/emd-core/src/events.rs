@@ -81,8 +81,42 @@ pub enum TableCell {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSceneElement {
+    /// "character" | "drawing" | "hitbox" | "map" | "floor" | "ceiling" | "wall" | "stairs"
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    /// Normalized 0..1000 scene coordinates
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    #[serde(default)]
+    pub w: i32,
+    #[serde(default)]
+    pub h: i32,
+    /// Variant/style (e.g. "hero"|"enemy"|"npc"|"jump", "hurt"|"attack"|"trigger",
+    /// "right"|"left", "arc"|"crate"|"star"|"door", or polyline points `"x1,y1 x2,y2 ..."`)
+    #[serde(default)]
+    pub variant: String,
+    #[serde(default)]
+    pub data_prop: String,
+    #[serde(default)]
+    pub data_class: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum WireNode {
+    #[serde(rename = "gameScene", rename_all = "camelCase")]
+    GameScene {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        elements: Vec<GameSceneElement>,
+    },
     #[serde(rename = "col")]
     Col {
         #[serde(default)]

@@ -14,7 +14,7 @@ use crate::connectors_view::{
 use crate::inline_edit::{
     EditTarget, InlineCardAction, InlineEdit, append_wire_node, apply_wire_slot_edit,
     cycle_wire_data_class_at, remove_wire_node_at, render_editable_card_body,
-    render_editable_wireframe, render_target_text,
+    render_editable_game_scene, render_editable_wireframe, render_target_text,
 };
 use crate::mcp_bridge::McpBridgeHandle;
 use crate::modules::ModuleRegistry;
@@ -2881,7 +2881,11 @@ impl EmdBoardView {
                 cx.notify();
             }
             SettingsAction::ToggleModule(idx) => {
-                if self.modules.toggle(idx).is_some() {
+                if let Some(meta) = self.modules.toggle(idx) {
+                    let toggled_id = meta.id.clone();
+                    if toggled_id == "video-games" {
+                        self.recompute_layout();
+                    }
                     if !self.modules.is_enabled("edit") {
                         self.editing = false;
                         self.inline_edit = None;
@@ -3281,6 +3285,84 @@ impl EmdBoardView {
                         }],
                         cx,
                     );
+                }
+            }
+            InlineCardAction::AddGameElement { card_id, kind } => {
+                if let Some(card) = self.state.card(&card_id).cloned() {
+                    let (scene_title, mut elements) = match &card.wire {
+                        Some(WireNode::GameScene { title, elements }) if !elements.is_empty() => {
+                            (title.clone(), elements.clone())
+                        }
+                        _ => (
+                            card.title.clone(),
+                            crate::game_scene::default_game_scene_for_title(&card.title),
+                        ),
+                    };
+                    let next_el =
+                        crate::game_scene::next_game_element_template(&kind, elements.len());
+                    elements.push(next_el);
+                    self.append_events(
+                        vec![BoardEvent::ScreenWireSet {
+                            card_id,
+                            wire: Some(WireNode::GameScene {
+                                title: scene_title,
+                                elements,
+                            }),
+                        }],
+                        cx,
+                    );
+                }
+            }
+            InlineCardAction::RemoveGameElement { card_id, index } => {
+                if let Some(card) = self.state.card(&card_id).cloned() {
+                    let (scene_title, mut elements) = match &card.wire {
+                        Some(WireNode::GameScene { title, elements }) if !elements.is_empty() => {
+                            (title.clone(), elements.clone())
+                        }
+                        _ => (
+                            card.title.clone(),
+                            crate::game_scene::default_game_scene_for_title(&card.title),
+                        ),
+                    };
+                    if index < elements.len() {
+                        elements.remove(index);
+                        self.append_events(
+                            vec![BoardEvent::ScreenWireSet {
+                                card_id,
+                                wire: Some(WireNode::GameScene {
+                                    title: scene_title,
+                                    elements,
+                                }),
+                            }],
+                            cx,
+                        );
+                    }
+                }
+            }
+            InlineCardAction::CycleGameElementVariant { card_id, index } => {
+                if let Some(card) = self.state.card(&card_id).cloned() {
+                    let (scene_title, mut elements) = match &card.wire {
+                        Some(WireNode::GameScene { title, elements }) if !elements.is_empty() => {
+                            (title.clone(), elements.clone())
+                        }
+                        _ => (
+                            card.title.clone(),
+                            crate::game_scene::default_game_scene_for_title(&card.title),
+                        ),
+                    };
+                    if let Some(el) = elements.get_mut(index) {
+                        crate::game_scene::cycle_game_element_variant(el);
+                        self.append_events(
+                            vec![BoardEvent::ScreenWireSet {
+                                card_id,
+                                wire: Some(WireNode::GameScene {
+                                    title: scene_title,
+                                    elements,
+                                }),
+                            }],
+                            cx,
+                        );
+                    }
                 }
             }
         }
@@ -4118,19 +4200,47 @@ impl EmdBoardView {
                 );
             }
         } else if card.kind == "scr" {
+            let video_games_on = self.modules.is_enabled("video-games");
             if self.editing {
-                let wf = render_editable_wireframe(
-                    card,
-                    card_idx,
-                    s_scale,
-                    self.inline_edit.as_ref(),
-                    cx,
-                    |this, act, window, cx| {
+                let wf = if video_games_on {
+                    render_editable_game_scene(card, card_idx, s_scale, cx, |this, act, window, cx| {
                         this.focus_handle.focus(window, cx);
                         this.handle_inline_card_action(act, window, cx);
-                    },
-                );
+                    })
+                } else {
+                    render_editable_wireframe(
+                        card,
+                        card_idx,
+                        s_scale,
+                        self.inline_edit.as_ref(),
+                        cx,
+                        |this, act, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.handle_inline_card_action(act, window, cx);
+                        },
+                    )
+                };
                 card_div = card_div.child(div().p(px(6.0 * s_scale)).child(wf));
+            } else if video_games_on {
+                let scene = match &card.wire {
+                    Some(WireNode::GameScene { title, elements }) => {
+                        crate::game_scene::render_game_scene_canvas(
+                            if title.trim().is_empty() {
+                                &card.title
+                            } else {
+                                title
+                            },
+                            elements,
+                            s_scale,
+                        )
+                    }
+                    _ => crate::game_scene::render_game_scene_canvas(
+                        &card.title,
+                        &crate::game_scene::default_game_scene_for_title(&card.title),
+                        s_scale,
+                    ),
+                };
+                card_div = card_div.child(div().p(px(5.0 * s_scale)).child(scene));
             } else if let Some(wire) = &card.wire {
                 let mut err_props: HashSet<(String, String)> = HashSet::new();
                 for j in &self.state.joins {
@@ -8913,6 +9023,7 @@ impl Render for EmdBoardView {
                 cue_pointer.0,
                 connector_y,
                 avoid_x_range,
+                self.modules.is_enabled("video-games"),
                 self.viewport_w,
                 self.viewport_h,
             )

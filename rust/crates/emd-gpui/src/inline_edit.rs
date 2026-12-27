@@ -118,6 +118,9 @@ pub enum InlineCardAction {
     AddWireButton { card_id: String },
     RemoveWireNode { card_id: String, path: Vec<usize> },
     CycleWireDataClass { card_id: String, path: Vec<usize> },
+    AddGameElement { card_id: String, kind: String },
+    RemoveGameElement { card_id: String, index: usize },
+    CycleGameElementVariant { card_id: String, index: usize },
 }
 
 fn wire_children_mut(node: &mut WireNode) -> Option<&mut Vec<WireNode>> {
@@ -1388,6 +1391,23 @@ fn render_wire_node_editable<V: Render + 'static>(
                 .child(format!("{mark} {txt}"))
                 .into_any_element()
         }
+        WireNode::GameScene { title, elements } => {
+            let scene_title = if title.trim().is_empty() {
+                "Game Scene".to_string()
+            } else {
+                title.clone()
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0 * scale))
+                .child(crate::game_scene::render_game_scene_canvas(
+                    &scene_title,
+                    elements,
+                    scale,
+                ))
+                .into_any_element()
+        }
         WireNode::Table { headers, rows } => div()
             .border_1()
             .border_color(border_subtle())
@@ -1417,4 +1437,160 @@ fn wire_table_cell_text(c: &TableCell) -> String {
         TableCell::CellWrapper { content, .. } => wire_table_cell_text(content),
         TableCell::Node(_) => String::new(),
     }
+}
+
+pub fn render_editable_game_scene<V: Render + 'static>(
+    card: &Card,
+    card_idx: usize,
+    scale: f32,
+    cx: &mut Context<V>,
+    on_action: impl Fn(&mut V, InlineCardAction, &mut Window, &mut Context<V>) + Copy + 'static,
+) -> AnyElement {
+    let (scene_title, elements) = match &card.wire {
+        Some(WireNode::GameScene { title, elements }) if !elements.is_empty() => (
+            if title.trim().is_empty() {
+                card.title.clone()
+            } else {
+                title.clone()
+            },
+            elements.clone(),
+        ),
+        _ => (
+            card.title.clone(),
+            crate::game_scene::default_game_scene_for_title(&card.title),
+        ),
+    };
+
+    let palette = crate::game_scene::GAME_ELEMENT_KINDS
+        .iter()
+        .enumerate()
+        .map(|(ki, &(kind, label))| {
+            let cid = card.id.clone();
+            let kind_s = kind.to_string();
+            div()
+                .id(("ed-gs-add", card_idx * 32 + ki))
+                .px(px(5.0))
+                .py(px(1.5))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(border_subtle())
+                .bg(surface_bg())
+                .text_size(px(9.0))
+                .text_color(text_primary())
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        on_action(
+                            this,
+                            InlineCardAction::AddGameElement {
+                                card_id: cid.clone(),
+                                kind: kind_s.clone(),
+                            },
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(label)
+        });
+
+    let chips = elements.iter().enumerate().map(|(ei, el)| {
+        let cid_v = card.id.clone();
+        let cid_d = card.id.clone();
+        let chip_txt = if el.label.trim().is_empty() {
+            format!("{} ({})", el.kind, el.variant)
+        } else {
+            format!("{}: {}", el.kind, el.label)
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .px(px(4.0))
+            .py(px(1.0))
+            .rounded(px(3.0))
+            .border_1()
+            .border_color(border_subtle())
+            .bg(surface_elevated())
+            .text_size(px(8.5))
+            .text_color(text_muted())
+            .child(
+                div()
+                    .id(("ed-gs-var", card_idx * 256 + ei))
+                    .cursor_pointer()
+                    .text_color(text_primary())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            on_action(
+                                this,
+                                InlineCardAction::CycleGameElementVariant {
+                                    card_id: cid_v.clone(),
+                                    index: ei,
+                                },
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(chip_txt),
+            )
+            .child(
+                div()
+                    .id(("ed-gs-del", card_idx * 256 + ei))
+                    .px(px(2.0))
+                    .cursor_pointer()
+                    .text_color(err_hdr())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            on_action(
+                                this,
+                                InlineCardAction::RemoveGameElement {
+                                    card_id: cid_d.clone(),
+                                    index: ei,
+                                },
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+                    .child("×"),
+            )
+    });
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(4.0 * scale))
+        .child(crate::game_scene::render_game_scene_canvas(
+            &scene_title,
+            &elements,
+            scale,
+        ))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(3.0))
+                .children(palette),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(3.0))
+                .children(chips),
+        )
+        .into_any_element()
 }

@@ -210,7 +210,7 @@ fn has_explicit_data_prop(node: &WireNode) -> bool {
                 TableCell::Text(_) => false,
             })
         }
-        WireNode::Heading { .. } => false,
+        WireNode::Heading { .. } | WireNode::GameScene { .. } => false,
     }
 }
 
@@ -322,6 +322,9 @@ fn render_wireframe_inner(node: &WireNode, scale: f32) -> AnyElement {
     let sm_font = (11.5 * scale).clamp(8.0, 19.0);
 
     match node {
+        WireNode::GameScene { title, elements } => {
+            crate::game_scene::render_game_scene_canvas(title, elements, scale)
+        }
         WireNode::Col { children } => div()
             .flex()
             .flex_col()
@@ -642,6 +645,9 @@ where
     let sm_font = (11.5 * scale).clamp(8.0, 19.0);
 
     match node {
+        WireNode::GameScene { title, elements } => {
+            crate::game_scene::render_game_scene_canvas(title, elements, scale)
+        }
         WireNode::Col { children } => {
             let items: Vec<AnyElement> = children
                 .iter()
