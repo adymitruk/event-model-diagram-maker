@@ -21,7 +21,7 @@ use crate::modules::ModuleRegistry;
 use crate::popovers::{
     AstAction, AstViewerState, ExportAction, MERGE_POPOUT_LIST_MAX_H, MERGE_POPOUT_LIST_PAD,
     MERGE_POPOUT_ROW_H, MergePopoutItem, SettingsAction, SettingsViewData, collect_clipped_cues,
-    merge_popout_edge_velocity, render_analyzer_popover, render_ast_popover,
+    merge_popout_edge_velocity, merge_popout_rect, render_analyzer_popover, render_ast_popover,
     render_clipped_end_cues, render_export_popover, render_help_popover, render_merge_popout,
     render_module_help_popover, render_settings_popover, render_unlock_bar, word_bounds_at,
 };
@@ -8901,9 +8901,11 @@ impl Render for EmdBoardView {
                     .unwrap_or(cue_pointer.1)
             };
             let avoid_x_range = self.merge_popout.as_ref().map(|pop| {
-                let pop_w = 320.0f32.min((self.viewport_w - 24.0).max(200.0));
-                let pop_left =
-                    (pop.anchor.0 - 24.0).clamp(8.0, (self.viewport_w - pop_w - 8.0).max(8.0));
+                let content_h = (pop.sorted_join_idxs.len() as f32) * MERGE_POPOUT_ROW_H
+                    + MERGE_POPOUT_LIST_PAD * 2.0;
+                let est_h = content_h.min(MERGE_POPOUT_LIST_MAX_H) + 30.0;
+                let (pop_left, _, pop_w) =
+                    merge_popout_rect(pop.anchor, est_h, self.viewport_w, self.viewport_h);
                 (pop_left, pop_left + pop_w)
             });
             render_clipped_end_cues(
@@ -12692,7 +12694,7 @@ pub(crate) fn event_focus_rect(
 mod tests {
     use super::{
         MERGE_POPOUT_LIST_MAX_H, TouchPhase, event_focus_rect, merge_popout_edge_velocity,
-        update_replay_scroll_latch,
+        merge_popout_rect, update_replay_scroll_latch,
     };
     use emd_core::{BoardEvent, BoardState, EventLog, GwtCard, Prop, RmoReplayIndex};
     use emd_layout::{BoardLayout, LayoutConfig};
@@ -12913,6 +12915,25 @@ mod tests {
         assert!(
             bot_edge > bot_inner,
             "closer to bottom edge ({bot_edge}) should scroll down faster than inner edge ({bot_inner})"
+        );
+    }
+
+    #[test]
+    fn merge_popout_rect_places_above_line_and_picks_side_by_space() {
+        let (left_r, top_r, w_r) = merge_popout_rect((400.0, 300.0), 200.0, 1280.0, 800.0);
+        assert!(top_r < 300.0, "top edge ({top_r}) should be above line y=300");
+        assert!(
+            left_r > 400.0,
+            "should open to the right ({left_r}) when space is available"
+        );
+        assert_eq!(w_r, 320.0);
+
+        let (left_l, top_l, w_l) = merge_popout_rect((1100.0, 300.0), 200.0, 1280.0, 800.0);
+        assert!(top_l < 300.0, "top edge ({top_l}) should be above line y=300");
+        assert!(
+            left_l + w_l < 1100.0,
+            "should open to the left ({left_l}..{}) near right edge",
+            left_l + w_l
         );
     }
 }

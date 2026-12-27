@@ -1933,6 +1933,27 @@ pub struct MergePopoutItem {
     pub to_title: String,
 }
 
+pub fn merge_popout_rect(
+    anchor: (f32, f32),
+    est_h: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> (f32, f32, f32) {
+    let pop_w = 320.0f32.min((viewport_w - 24.0).max(200.0));
+    const OFFSET_X: f32 = 12.0;
+    const ABOVE_LINE_Y: f32 = 12.0;
+    let right_space = viewport_w - (anchor.0 + OFFSET_X) - 8.0;
+    let left_space = (anchor.0 - OFFSET_X) - 8.0;
+    let max_left = (viewport_w - pop_w - 8.0).max(8.0);
+    let left_px = if right_space >= pop_w || right_space >= left_space {
+        (anchor.0 + OFFSET_X).clamp(8.0, max_left)
+    } else {
+        (anchor.0 - OFFSET_X - pop_w).clamp(8.0, max_left)
+    };
+    let top_px = (anchor.1 - ABOVE_LINE_Y).clamp(48.0, (viewport_h - est_h - 8.0).max(48.0));
+    (left_px, top_px, pop_w)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_merge_popout<V: Render + 'static>(
     items: &[MergePopoutItem],
@@ -1952,19 +1973,13 @@ pub fn render_merge_popout<V: Render + 'static>(
     if items.is_empty() {
         return None;
     }
-    let pop_w = 320.0f32.min((viewport_w - 24.0).max(200.0));
     let content_h = (items.len() as f32) * MERGE_POPOUT_ROW_H + MERGE_POPOUT_LIST_PAD * 2.0;
     let list_h = content_h.min(MERGE_POPOUT_LIST_MAX_H);
     let max_scroll = (content_h - list_h).max(0.0);
     let clamped_scroll = scroll_y.clamp(0.0, max_scroll);
     let has_scrollbar = max_scroll > 0.5;
     let est_h = list_h + 30.0;
-    let left_px = (anchor.0 - 24.0).clamp(8.0, (viewport_w - pop_w - 8.0).max(8.0));
-    let top_px = if anchor.1 + 8.0 + est_h <= viewport_h - 8.0 {
-        anchor.1 + 6.0
-    } else {
-        (anchor.1 - est_h - 6.0).clamp(48.0, (viewport_h - est_h - 8.0).max(48.0))
-    };
+    let (left_px, top_px, pop_w) = merge_popout_rect(anchor, est_h, viewport_w, viewport_h);
     let dest_title = items
         .first()
         .map(|i| i.to_title.clone())
