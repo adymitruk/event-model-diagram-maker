@@ -17,6 +17,8 @@ use gpui_kit::{
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+const CLIPPED_CUE_PREVIEW_SCALE: f32 = 0.9;
+
 #[derive(Clone)]
 pub struct ClippedCueItem {
     pub kind: String,
@@ -25,6 +27,7 @@ pub struct ClippedCueItem {
     pub props: Vec<emd_core::Prop>,
     pub collections: Vec<emd_core::Collection>,
     pub wireframe: Option<emd_core::WireNode>,
+    pub fixed_size: Option<(f32, f32)>,
     pub on_left: bool,
 }
 
@@ -103,13 +106,40 @@ pub fn collect_clipped_cues(
         } else {
             card.title.clone()
         };
-        let (props, collections) = if let Some((evt_idx, rmo_idx)) = single_evt_rmo
+        let (props, collections, fixed_size) = if let Some((evt_idx, rmo_idx)) = single_evt_rmo
             && card_idx == rmo_idx
-            && let Some(snap) = replay_index.snapshot_for_evt(rmo_idx, evt_idx, state)
         {
-            (snap.props.clone(), snap.collections.clone())
+            let full_gwt = emd_core::GwtCard {
+                kind: card.kind.clone(),
+                title: title.clone(),
+                props: card.props.clone(),
+                collections: card.collections.clone(),
+            };
+            let (mut max_w, mut max_h) =
+                emd_layout::estimate_gwt_card_size(&full_gwt, CLIPPED_CUE_PREVIEW_SCALE);
+            if let Some(fam) = replay_index.get(rmo_idx) {
+                for step in &fam.steps {
+                    let (sw, sh) = emd_layout::estimate_gwt_card_size(
+                        &step.rmo_snapshot,
+                        CLIPPED_CUE_PREVIEW_SCALE,
+                    );
+                    if sw > max_w {
+                        max_w = sw;
+                    }
+                    if sh > max_h {
+                        max_h = sh;
+                    }
+                }
+            }
+            let (p, c) = if let Some(snap) = replay_index.snapshot_for_evt(rmo_idx, evt_idx, state)
+            {
+                (snap.props.clone(), snap.collections.clone())
+            } else {
+                (card.props.clone(), card.collections.clone())
+            };
+            (p, c, Some((max_w, max_h)))
         } else {
-            (card.props.clone(), card.collections.clone())
+            (card.props.clone(), card.collections.clone(), None)
         };
         cues.push(ClippedCueItem {
             kind: card.kind.clone(),
@@ -118,6 +148,7 @@ pub fn collect_clipped_cues(
             props,
             collections,
             wireframe: card.wire.clone(),
+            fixed_size,
             on_left,
         });
     }
@@ -140,7 +171,7 @@ pub fn render_clipped_end_cues(
 
     let mut cards: Vec<AnyElement> = Vec::new();
     let stack = 8.0f32;
-    let preview_scale = 0.9f32;
+    let preview_scale = CLIPPED_CUE_PREVIEW_SCALE;
     let base_top = connector_y.clamp(8.0, (viewport_h - 80.0).max(8.0));
 
     for (side_is_left, list) in [(true, left), (false, right)] {
@@ -157,8 +188,10 @@ pub fn render_clipped_end_cues(
         for item in list {
             let max_w = avail_w.min(460.0);
             let min_w = 190.0f32.min(max_w);
-            let nat_w = if item.kind == "scr" && item.wireframe.is_some() {
-                240.0
+            let (nat_w, est_h) = if let Some((fw, fh)) = item.fixed_size {
+                (fw, fh)
+            } else if item.kind == "scr" && item.wireframe.is_some() {
+                (240.0, 180.0)
             } else {
                 let gwt = emd_core::GwtCard {
                     kind: item.kind.clone(),
@@ -166,20 +199,9 @@ pub fn render_clipped_end_cues(
                     props: item.props.clone(),
                     collections: item.collections.clone(),
                 };
-                emd_layout::estimate_gwt_card_size(&gwt, preview_scale).0
+                emd_layout::estimate_gwt_card_size(&gwt, preview_scale)
             };
             let card_w = nat_w.clamp(min_w, max_w);
-            let est_h = if item.kind == "scr" && item.wireframe.is_some() {
-                180.0
-            } else {
-                let gwt = emd_core::GwtCard {
-                    kind: item.kind.clone(),
-                    title: item.title.clone(),
-                    props: item.props.clone(),
-                    collections: item.collections.clone(),
-                };
-                emd_layout::estimate_gwt_card_size(&gwt, preview_scale).1
-            };
             let left_px = match (side_is_left, avoid_x_range) {
                 (true, Some((pop_left, _))) => (pop_left - 10.0 - card_w).max(8.0),
                 (false, Some((_, pop_right))) => (pop_right + 10.0)
@@ -215,6 +237,7 @@ pub fn render_clipped_end_cues(
                 .left(px(left_px))
                 .top(px(top))
                 .w(px(card_w))
+                .when_some(item.fixed_size, |d, (_, fh)| d.h(px(fh.min(max_card_h))))
                 .max_h(px(max_card_h))
                 .rounded(px(6.0))
                 .border_1()
@@ -275,6 +298,7 @@ pub fn render_clipped_end_cues(
                     card_div = card_div.child(
                         div()
                             .w_full()
+                            .when(item.fixed_size.is_some(), |d| d.flex_1().min_h(px(0.0)))
                             .overflow_hidden()
                             .flex()
                             .flex_col()
@@ -2554,6 +2578,228 @@ pub fn render_analyzer_popover<V: Render + 'static>(
     )
     .with_priority(22)
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_clipped_cues;
+    use emd_core::{BoardEvent, EventLog, GwtCard, Prop, RmoReplayIndex};
+    use emd_layout::{BoardLayout, LayoutConfig};
+
+    #[test]
+    fn clipped_cue_rmo_fixed_size_stays_constant_across_snapshots() {
+        let log = EventLog::from_events(vec![
+            BoardEvent::BoardTitleSet {
+                title: "Fixed Cue Test".into(),
+            },
+            BoardEvent::ServiceAdded {
+                name: "Core".into(),
+                lane: None,
+            },
+            BoardEvent::WorkflowAdded {
+                goal: "Flow".into(),
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: None,
+                at: None,
+                auto_placeholder: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("evt-1".into()),
+                slc: Some(1),
+                band: Some("lba".into()),
+                lane: Some("Core".into()),
+                kind: Some("evt".into()),
+                title: "Early".into(),
+                props: vec![Prop {
+                    name: "a".into(),
+                    value: "1".into(),
+                }],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: None,
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: None,
+                at: None,
+                auto_placeholder: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("evt-2".into()),
+                slc: Some(2),
+                band: Some("lba".into()),
+                lane: Some("Core".into()),
+                kind: Some("evt".into()),
+                title: "Late".into(),
+                props: vec![
+                    Prop {
+                        name: "longPropertyName".into(),
+                        value: "a much longer value string".into(),
+                    },
+                    Prop {
+                        name: "extra".into(),
+                        value: "more data".into(),
+                    },
+                ],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: None,
+            },
+            BoardEvent::SliceAdded {
+                wfl_index: Some(0),
+                slice_type: None,
+                at: None,
+                auto_placeholder: None,
+            },
+            BoardEvent::CardAdded {
+                id: Some("rmo-1".into()),
+                slc: Some(3),
+                band: Some("mba".into()),
+                lane: Some("Core".into()),
+                kind: Some("rmo".into()),
+                title: "Summary".into(),
+                props: vec![
+                    Prop {
+                        name: "a".into(),
+                        value: "1".into(),
+                    },
+                    Prop {
+                        name: "longPropertyName".into(),
+                        value: "a much longer value string".into(),
+                    },
+                    Prop {
+                        name: "extra".into(),
+                        value: "more data".into(),
+                    },
+                ],
+                collections: vec![],
+                wire: None,
+                emd_gwt_id: Some("gwt-1".into()),
+            },
+            BoardEvent::JoinAdded {
+                from_id: "evt-1".into(),
+                to_id: "rmo-1".into(),
+            },
+            BoardEvent::JoinAdded {
+                from_id: "evt-2".into(),
+                to_id: "rmo-1".into(),
+            },
+            BoardEvent::GwtTimelineAdded {
+                slc: Some(3),
+                id: Some("gwt-1".into()),
+                is_emd: true,
+                rmo_id: Some("rmo-1".into()),
+                cards: vec![
+                    GwtCard {
+                        kind: "rmo".into(),
+                        title: "Summary".into(),
+                        props: vec![],
+                        collections: vec![],
+                    },
+                    GwtCard {
+                        kind: "evt".into(),
+                        title: "Early".into(),
+                        props: vec![Prop {
+                            name: "a".into(),
+                            value: "1".into(),
+                        }],
+                        collections: vec![],
+                    },
+                    GwtCard {
+                        kind: "rmo".into(),
+                        title: "Summary".into(),
+                        props: vec![Prop {
+                            name: "a".into(),
+                            value: "1".into(),
+                        }],
+                        collections: vec![],
+                    },
+                    GwtCard {
+                        kind: "evt".into(),
+                        title: "Late".into(),
+                        props: vec![
+                            Prop {
+                                name: "longPropertyName".into(),
+                                value: "a much longer value string".into(),
+                            },
+                            Prop {
+                                name: "extra".into(),
+                                value: "more data".into(),
+                            },
+                        ],
+                        collections: vec![],
+                    },
+                    GwtCard {
+                        kind: "rmo".into(),
+                        title: "Summary".into(),
+                        props: vec![
+                            Prop {
+                                name: "a".into(),
+                                value: "1".into(),
+                            },
+                            Prop {
+                                name: "longPropertyName".into(),
+                                value: "a much longer value string".into(),
+                            },
+                            Prop {
+                                name: "extra".into(),
+                                value: "more data".into(),
+                            },
+                        ],
+                        collections: vec![],
+                    },
+                ],
+            },
+        ]);
+        let state = log.current_state();
+        let cfg = LayoutConfig::default();
+        let replay_index = RmoReplayIndex::build(state);
+        let layout = BoardLayout::compute(state, &replay_index, &cfg);
+
+        // Force all cards off-screen by using a tiny viewport far below.
+        let cues_early = collect_clipped_cues(
+            state,
+            &layout,
+            &replay_index,
+            &[0],
+            50.0,
+            10000.0,
+            10000.0,
+            100.0,
+            100.0,
+            cfg.lane_gutter,
+            cfg.wfl_h,
+        );
+        let cues_late = collect_clipped_cues(
+            state,
+            &layout,
+            &replay_index,
+            &[1],
+            50.0,
+            10000.0,
+            10000.0,
+            100.0,
+            100.0,
+            cfg.lane_gutter,
+            cfg.wfl_h,
+        );
+
+        let rmo_early = cues_early
+            .iter()
+            .find(|c| c.kind == "rmo")
+            .expect("early rmo cue");
+        let rmo_late = cues_late
+            .iter()
+            .find(|c| c.kind == "rmo")
+            .expect("late rmo cue");
+
+        assert!(rmo_early.fixed_size.is_some());
+        assert_eq!(rmo_early.fixed_size, rmo_late.fixed_size);
+        assert_eq!(rmo_early.props.len(), 1);
+        assert_eq!(rmo_late.props.len(), 3);
+    }
 }
 
 
